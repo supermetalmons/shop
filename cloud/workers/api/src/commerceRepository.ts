@@ -24,6 +24,7 @@ import {
   deliveryRecoveryStateQuery,
   deliveryRecoveryPageQuery,
   type DeliveryRecoveryPageQuery,
+  dmxCheckoutsQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
   fulfillmentFigureInputsQuery,
@@ -39,7 +40,7 @@ import {
   type ManualReviewCheckoutsQueryArgs,
 } from './commerceQueries.js';
 import {
-  commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
+  assertDocumentIdentity, commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
 } from './commerceDocumentCodec.js';
 import {
   parseReadyNotificationCandidate, parseStripeCheckoutRequeueCandidate, parseStripeTerminalNotificationCandidate,
@@ -173,8 +174,34 @@ export class D1CommerceRepository {
     });
   }
 
+  async getDmxCheckouts(args: { dropId: string; owner: string; sessionIds: readonly string[]; history: boolean }) {
+    if (!args.sessionIds.length) return [];
+    if (args.sessionIds.length > MAX_SHIPMENT_PAGE_LIMIT) throw new CommerceRepositoryError('invalid-argument', 'Too many DMX sessions.');
+    const keys = args.sessionIds.map(id => commerceKeys.stripeCheckout(args.dropId, id));
+    const byPath = documentKeysByPath(keys);
+    const query = dmxCheckoutsQuery(deliveryOwner(args.owner), [...byPath.keys()]);
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
+    reportInefficientQuery('dmx-checkouts', 'stripe_checkout', result, result.results.length);
+    const documents = new Map<string, CommerceDocumentRecord & { conflictingShipments: boolean }>();
+    for (const row of result.results) {
+      if (row.conflicting_shipments !== 0 && row.conflicting_shipments !== 1) throw unavailableCommerceData();
+      let document;
+      try {
+        document = parseRow(row);
+      } catch (error) {
+        if (args.history && error instanceof CommerceRepositoryError) continue;
+        throw error;
+      }
+      const key = byPath.get(document.key.path);
+      if (!key || documents.has(key.path)) throw unavailableCommerceData();
+      assertDocumentIdentity(document.key, key);
+      documents.set(key.path, { ...publicRecord(document), conflictingShipments: row.conflicting_shipments === 1 });
+    }
+    return keys.map(key => documents.get(key.path) ?? null);
+  }
+
   async queryShipmentHistoryPage(args: {
-    owner: string; limit: number; dropId?: string; allowPaused?: boolean; startAfter?: ShipmentHistoryCursor;
+    owner: string; limit: number; dropId?: string; dmxGuest?: boolean; allowPaused?: boolean; startAfter?: ShipmentHistoryCursor;
   }): Promise<ShipmentHistoryPage> {
     const owner = deliveryOwner(args.owner);
     const limit = positiveQueryLimit(args.limit);
@@ -194,8 +221,9 @@ export class D1CommerceRepository {
     }
     reportInefficientQuery('shipment-history-page', 'delivery_order', result, result.results.length);
     return {
-      orders: documents.flatMap((document) => {
+      orders: documents.flatMap((document, index) => {
         const summary = deliveryOrderSummaryFromDocument(document);
+        if (args.dmxGuest && !summary?.stripeCheckoutSessionId && page[index].legacy_dmx_shipment !== 1) return [];
         return summary ? [summary] : [];
       }),
       nextCursor: result.results.length > limit && last ? {

@@ -1,39 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { onlineManager, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
-import type { DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
-import { dmxOrdersRoute } from '../../shared/api/dmxOrders';
-import { endpoint } from '../api/endpoint';
+import { DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { createStripeCheckoutSession } from '../api/commerce';
-import { getDmxStripeDeliveryHistory } from '../api/profile';
-import { callProfileApi, ProfileApiError } from '../api/transport';
-import { useShipmentHistory, type ShipmentHistoryIdentity } from '../hooks/useShipmentHistory';
+import { ProfileApiError } from '../api/transport';
 import { useStripeCheckoutLaunch } from '../hooks/useStripeCheckoutLaunch';
 import { currentDmxGuestSubject, subscribeDmxGuestSession, ensureDmxGuestSession } from '../lib/dmxGuestSession';
 import { dmxStripeMarkerStorage as markerStorage } from '../lib/dmxStripeCheckoutMarkers';
 import { rememberStripeCheckoutStarted } from '../lib/stripeCheckoutMarkers';
 import { useDmxCheckoutReturns } from './useDmxCheckoutReturns';
+import { DMX_LOOKUP_LIMIT, useDmxOrderHistory, useDmxShipmentRecheck } from './useDmxOrderHistory';
 import { dmxSaleConfigKey } from './dmxSale';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { abortableEthereumOperation } from './wallet';
-import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
 import type { DmxVendingReveal } from './DmxVendingPreview';
-import { checkoutFailure, reconcileDmxShipments } from './dmxShipmentReconciliation';
-import { useDmxShipmentDisputes } from './useDmxShipmentDisputes';
+import { checkoutFailure, dmxOrderView } from './dmxOrderView';
 
-const readDmxOrders = endpoint(dmxOrdersRoute, 'Invalid DMX order response.');
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
 const PAYMENT_RECOVERY_WINDOW_MS = 30 * 60_000;
-
-type OrderSnapshot = {
-  chainId: DmxSaleChainId;
-  authSubject: string | null;
-  orders: DmxStripeOrderSummary[];
-  requested: string[];
-  updatedAt: number;
-};
 
 async function checkSale(client: QueryClient, chainId: DmxSaleChainId) {
   const offline = 'You’re offline. Reconnect and choose Checkout again.';
@@ -45,43 +30,13 @@ async function checkSale(client: QueryClient, chainId: DmxSaleChainId) {
   } finally { unsubscribe(); }
 }
 
-function withoutProvisionalCards(order: DmxStripeOrderSummary): DmxStripeOrderSummary {
-  const { provisionalCardIds: _provisionalCardIds, ...confirmed } = order;
-  return confirmed;
-}
-
-function mergeOrders(previous: DmxStripeOrderSummary[], next: DmxStripeOrderSummary[] | undefined, requested: readonly string[]) {
-  if (!next) return previous;
-  const orders = new Map(previous.map(order => [order.sessionId, order]));
-  const returned = new Set(next.map(order => order.sessionId));
-  for (const sessionId of requested) {
-    if (!returned.has(sessionId)) orders.delete(sessionId);
-  }
-  for (const order of next) {
-    const known = orders.get(order.sessionId);
-    if (order.state === 'unavailable' && known &&
-      ['allocating', 'manual_review', 'ready_to_ship'].includes(known.state)) {
-      orders.set(order.sessionId, withoutProvisionalCards(known));
-      continue;
-    }
-    orders.set(order.sessionId, order);
-  }
-  return [...orders.values()];
-}
-
 export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleConfig | undefined, showToast: (message: string) => void) {
   const client = useQueryClient();
   const network = dmxStripeNetwork(chainId);
   const dropId = network.dropId;
   const unitAmountCents = config?.stripeCheckout?.unitAmountCents ?? network.unitAmountCentsDefault;
-  const historyRuntime = useMemo(() => ({
-    loadPage: (identity: ShipmentHistoryIdentity, page: ShipmentPageRequest) => getDmxStripeDeliveryHistory(page, chainId, identity.authSubject),
-  }), [chainId]);
   const authSubject = useSyncExternalStore(subscribeSubject, currentDmxGuestSubject, () => null);
   const recoveryStartedAt = useMemo(() => Date.now(), [chainId, authSubject]);
-  const [observed, setObserved] = useState<OrderSnapshot>({ chainId, authSubject: null, orders: [], requested: [], updatedAt: 0 });
-  const sameBuyer = observed.chainId === chainId && observed.authSubject === authSubject;
-  const knownOrders = sameBuyer ? observed.orders : [];
   const { launch, busy, stopWaiting } = useStripeCheckoutLaunch(dropId);
   const [sessionError, setSessionError] = useState<Error | null>();
   useEffect(() => {
@@ -97,40 +52,32 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   const buyerMarkers = useMemo(() => markers.filter(marker =>
     marker.authSubject === authSubject && marker.dropId === dropId && isDmxStripeSessionId(marker.sessionId, chainId)), [markers, authSubject, dropId, chainId]);
   const markersBySession = useMemo(() => new Map(buyerMarkers.map(marker => [marker.sessionId, marker])), [buyerMarkers]);
-  const selection = useMemo(() => {
-    const states = new Map(knownOrders.map(order => [order.sessionId, order.state]));
+  const historyPage = useDmxOrderHistory(chainId, authSubject, pending, markersBySession, returnSession);
+  const { buyer, history, queryKey: historyKey, readOrders, orderFor } = historyPage;
+  const sessions = useMemo(() => {
     const priority = (sessionId: string) => {
-      const state = states.get(sessionId);
+      const state = orderFor(sessionId)?.state;
       if (state === 'allocating' || state === 'manual_review') return 0;
       return state === 'ready_to_ship' || state === 'expired' || markersBySession.get(sessionId)?.cancelledAt ? 2 : 1;
     };
     return [...new Set([...(returnSession ? [returnSession] : []),
       ...buyerMarkers.map(marker => marker.sessionId).sort((left, right) => priority(left) - priority(right)),
-    ])].slice(0, 20).sort().join(',');
-  }, [buyerMarkers, markersBySession, knownOrders, returnSession]);
-  const sessions = useMemo(() => selection ? selection.split(',') : [], [selection]);
+    ])].slice(0, DMX_LOOKUP_LIMIT).sort();
+  }, [buyerMarkers, markersBySession, orderFor, returnSession]);
   const orderKey = ['dmx-stripe-orders', chainId, authSubject, sessions] as const;
   const query = useQuery({
     queryKey: orderKey,
     enabled: !pending && Boolean(authSubject) && sessions.length > 0,
-    queryFn: async () => {
-      const { orders } = await readDmxOrders(callProfileApi, {
-        sessionIds: sessions, ...(chainId === 1 ? { chainId } : {}),
-      }, undefined, {
-        dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject: authSubject,
-      });
-      if (currentDmxGuestSubject() !== authSubject) throw new Error('Your checkout session changed.');
-      return orders;
-    },
-    refetchInterval: query => {
-      const bySession = new Map((sameBuyer ? knownOrders : query.state.data ?? []).map(order => [order.sessionId, order]));
+    queryFn: ({ signal }) => readOrders(sessions, signal),
+    structuralSharing: false,
+    refetchInterval: () => {
       const now = Date.now();
       let interval: number | false = false;
       for (const sessionId of sessions) {
-        const order = bySession.get(sessionId);
+        const marker = markersBySession.get(sessionId);
+        const order = orderFor(sessionId);
         if (order?.state === 'ready_to_ship' || order?.state === 'expired') continue;
         if (order?.state === 'allocating' || order?.retrying) return 10_000;
-        const marker = markersBySession.get(sessionId);
         if (marker?.cancelledAt && order?.state !== 'manual_review') continue;
         const startedAt = payment?.sessionId === sessionId ? payment.receivedAt : marker?.completedAt ?? marker?.createdAt ?? 0;
         if (order?.state !== 'manual_review' &&
@@ -142,72 +89,28 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     retry: 1,
   });
   const freshLookup = !pending && query.isSuccess && query.isFetchedAfterMount && !client.getQueryState(orderKey)?.isInvalidated;
-  const latestData = !sameBuyer || freshLookup ? query.data : undefined;
-  useEffect(() => {
-    if (!latestData) return;
-    setObserved(previous => ({
-      chainId, authSubject, requested: sessions, updatedAt: query.dataUpdatedAt,
-      orders: mergeOrders(previous.chainId === chainId && previous.authSubject === authSubject ? previous.orders : [], latestData, sessions),
-    }));
-  }, [latestData, query.dataUpdatedAt, authSubject, chainId, sessions]);
-  const orderUpdates = useMemo(() => mergeOrders(knownOrders, latestData, sessions)
-    .map(order => order.provisionalCardIds && (!freshLookup || !sessions.includes(order.sessionId)) ? withoutProvisionalCards(order) : order),
-  [knownOrders, latestData, sessions, freshLookup]);
+  useDmxShipmentRecheck(historyPage, sessions, pending || query.isPaused || query.isFetching);
+  const { orders: orderUpdates, deliveries, unresolved } = useMemo(() =>
+    dmxOrderView(buyer, markersBySession, returnSession, freshLookup ? query.data : undefined),
+  [buyer, markersBySession, returnSession, freshLookup, query.data]);
   const orders = useMemo(() => orderUpdates.filter(order => order.state !== 'expired' &&
     !(order.state === 'awaiting_payment' && markersBySession.get(order.sessionId)?.cancelledAt)), [orderUpdates, markersBySession]);
-  const readyKey = orders.filter(order => order.state === 'ready_to_ship').map(order => order.sessionId).join(',');
-  const historyKey = useMemo(() => ['dmx-stripe-shipments', chainId, authSubject] as const, [authSubject, chainId]);
-  const historyPage = useQuery({
-    queryKey: historyKey,
-    enabled: Boolean(authSubject),
-    queryFn: async () => {
-      const page = await getDmxStripeDeliveryHistory({ limit: 50 }, chainId, authSubject);
-      if (currentDmxGuestSubject() !== authSubject) throw new Error('Your checkout session changed.');
-      return page;
-    },
-    refetchInterval: 60_000,
-    retry: 1,
-  });
+  const readyKey = freshLookup && query.data?.filter(order => order.delivery).map(order => order.sessionId).join(',');
   useEffect(() => {
     if (!readyKey) return;
     void client.invalidateQueries({ queryKey: historyKey });
     void client.invalidateQueries({ queryKey: dmxSaleConfigKey(chainId) });
   }, [client, readyKey, historyKey, chainId]);
-  const identity = useMemo(() => authSubject
-    ? { authSubject, sessionWallet: null, scope: 'anonymous' as const, owner: authSubject } : null, [authSubject]);
-  const history = useShipmentHistory({ identity, initialPage: historyPage.data, revision: historyPage.dataUpdatedAt, namespace: chainId === 1 ? 'dmx-mainnet' : 'dmx' }, historyRuntime);
-  const checkedSessions = latestData ? sessions : sameBuyer ? observed.requested : undefined;
-  const checkedAt = latestData ? query.dataUpdatedAt : observed.updatedAt;
   const returnedOrder = orderUpdates.find(order => order.sessionId === returnSession);
-  const omittedReturn = returnSession && !returnedOrder && checkedSessions?.includes(returnSession);
+  const omittedReturn = returnSession && buyer.sessions.get(returnSession)?.checkoutQuantity === null;
   const confirmedOmission = omittedReturn && freshLookup;
-  const seenShipments = useRef(new Set<string>());
-  const missingShipment = confirmedOmission && historyPage.isFetchedAfterMount && historyPage.isSuccess &&
-    history.orders.find(shipment => shipment.dropId === dropId && shipment.stripeCheckoutSessionId === returnSession);
-  const shipmentEvidence = missingShipment && JSON.stringify([chainId, authSubject, returnSession, missingShipment.deliveryId,
-    missingShipment.items.map(item => item.refId)]);
-  const refetchOrders = query.refetch;
-  useEffect(() => {
-    if (!shipmentEvidence || seenShipments.current.has(shipmentEvidence)) return;
-    seenShipments.current.add(shipmentEvidence);
-    void refetchOrders({cancelRefetch: false});
-  }, [shipmentEvidence, refetchOrders]);
-  const { disputed: rejectedHistory, save: saveDisputes } = useDmxShipmentDisputes(chainId, authSubject);
-  const { deliveries, ambiguous, rejected } = useMemo(() => reconcileDmxShipments({
-    dropId, orders: orderUpdates, freshOrders: freshLookup ? query.data : undefined,
-    shipments: history.orders, historyUpdatedAt: historyPage.dataUpdatedAt,
-    checkedSessions, checkedAt, revealSession, omittedSession: omittedReturn ? returnSession : undefined,
-    markersBySession, rejectedHistory,
-  }), [history.orders, historyPage.dataUpdatedAt, orderUpdates, markersBySession, dropId, revealSession,
-    returnSession, omittedReturn, checkedAt, checkedSessions, rejectedHistory, freshLookup, query.data]);
-  useLayoutEffect(() => saveDisputes(rejected), [rejected, saveDisputes]);
   function refresh() {
     setSessionError(undefined);
     void ensureDmxGuestSession().then(session => {
       setSessionError(null);
       if (session.subject !== authSubject) return;
-      void query.refetch({cancelRefetch: false});
-      void historyPage.refetch({cancelRefetch: false});
+      if (sessions.length) void query.refetch({cancelRefetch: false});
+      void historyPage.refresh(sessions);
     }, error => setSessionError(error instanceof Error ? error : new Error('Could not load your card order session.')));
   }
 
@@ -215,11 +118,11 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   if (revealSession) {
     const marker = markersBySession.get(revealSession);
     const order = returnedOrder;
-    const delivery = deliveries.find(delivery => delivery.stripeCheckoutSessionId === revealSession);
+    const delivery = order?.delivery;
     const quantity = order?.quantity ?? marker?.quantity;
     if (quantity && quantity <= DMX_SALE_MAX_QUANTITY) {
       const terminalError = freshLookup ? checkoutFailure(order) : undefined;
-      const error = terminalError ?? (ambiguous.has(revealSession) || !order && (confirmedOmission || sessionError || query.isError)
+      const error = terminalError ?? (order?.assignment === 'disputed' || !order && (confirmedOmission || sessionError || query.isError)
         ? 'Order status is unavailable. Please try again.' : undefined);
       const cardIds = delivery?.items.map(item => item.refId) ?? (error ? [] : order?.provisionalCardIds ?? []);
       const assignmentUncertain = !cardIds.length && !error && (query.isError || order?.state === 'allocating' ||
@@ -298,11 +201,10 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
       stopWatchingSale?.();
     }
   }, [launch, authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal]);
-  const hasSavedOrders = orders.length > 0 || sessions.some(sessionId =>
-    !markersBySession.get(sessionId)?.cancelledAt && !knownOrders.some(order => order.sessionId === sessionId && order.state === 'expired'));
-  const missingOrder = Boolean(omittedReturn || ambiguous.size || hasSavedOrders && !orders.length && !deliveries.length);
-  const visibleOrders = ambiguous.size ? orders.map(order => ambiguous.has(order.sessionId) ? withoutProvisionalCards(order) : order) : orders;
-  return { busy, start, stopWaiting, unitAmountCents, orders: visibleOrders, deliveries, history, reveal, dismissReveal, resolvingReturn, missingOrder,
+  const hasSavedOrders = orders.length > 0 || sessions.some(id =>
+    !markersBySession.get(id)?.cancelledAt && orderFor(id)?.state !== 'expired');
+  const missingOrder = Boolean(omittedReturn || unresolved || hasSavedOrders && !orders.length && !deliveries.length);
+  return { busy, start, stopWaiting, unitAmountCents, orders, deliveries, history, reveal, dismissReveal, resolvingReturn, missingOrder,
     hasSavedOrders, loading: query.isFetching || (resolvingReturn && !query.isPaused), error: sessionError || query.error || historyPage.error,
     refresh };
 }

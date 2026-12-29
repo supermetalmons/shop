@@ -21,6 +21,7 @@ import { ordinaryRevealCatalogSource } from '../../scripts/ethereum-metadata/own
 import { archiveCatalogs, readCatalogArchive } from '../../scripts/ethereum-metadata/catalogArchive.ts';
 import { updateReleaseIndex } from '../../scripts/generateReleaseIndex.ts';
 import { discoverMixedArtifacts } from '../../scripts/shared/ethereumMixedReleaseArtifacts.ts';
+import { releaseInput } from '../../scripts/shared/workerReleaseInputs.ts';
 import { runEthereumRevealControl } from '../../scripts/ops/ethereumRevealControl.ts';
 import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixedAllocation.ts';
 import { getOwnerHatchingGrails } from '../../shared/ethereum/ownerHatchingCatalog.ts';
@@ -34,6 +35,7 @@ import type { EthereumRevealDeployment } from '../../shared/ethereum/revealDeplo
 import { scheduledJobGroups } from '../../shared/scheduledJobs.ts';
 
 const { definition: installed, targetCatalog } = getInstalledMixedAllocation('mainnet-toy-wife-machine-v18-20261224');
+const v18Input = releaseInput('111k-catalog-v18', 'original-input.json');
 assert.ok(installed.version === 2);
 const mainnet = installed;
 const versionId = '65c449af-9cd7-4001-9afd-1de2a27ec4b2';
@@ -379,7 +381,7 @@ test('a shared input conflict blocks automatic and restarted activation retries 
   const root = await temporaryRoot(t);
   const releases = join(root, 'releases');
   const archive = join(releases, '111k-catalog-v18');
-  const rows = JSON.parse(await readFile('releases/111k-catalog-v18/original-input.json', 'utf8'));
+  const rows = JSON.parse(await readFile(v18Input, 'utf8'));
   const gif = getOwnerHatchingGrails().find(asset => asset.animation_url.endsWith('.gif'))!;
   const source = (scale: number) => JSON.stringify({ ...rows,
     [`animated/${gif.assetId}.gif`]: [gif.aspectRatio.width * scale, gif.aspectRatio.height * scale, gif.collectionBlock] });
@@ -394,7 +396,9 @@ test('a shared input conflict blocks automatic and restarted activation retries 
   run.state.promotionMedia = media;
   run.save();
   await mkdir(archive, { recursive: true });
-  for (const name of ['source.json.gz', 'manifest.json.gz']) await cp(join('releases/111k-catalog-v18', name), join(archive, name));
+  for (const name of ['source.json.gz', 'manifest.json.gz'] as const) {
+    await cp(releaseInput('111k-catalog-v18', name), join(archive, name));
+  }
   await writeFile(join(archive, 'preflight.json'), JSON.stringify({ sourceSha256: definition.sourceSha256 }));
   const original = join(archive, 'original-input.json');
   await writeFile(original, source(1));
@@ -461,7 +465,7 @@ test('Sepolia and mainnet share an archive across different predecessor historie
   const root = await temporaryRoot(t);
   const releases = join(root, 'releases');
   const archive = join(releases, '111k-catalog-v18');
-  const originalInput = await readFile('releases/111k-catalog-v18/original-input.json', 'utf8');
+  const originalInput = await readFile(v18Input, 'utf8');
   const normalized = Buffer.from(ordinaryRevealCatalogSource(originalInput));
   const entries = Object.entries(JSON.parse(originalInput));
   const exportFamily = async (family: string, name: string) => {
@@ -697,7 +701,7 @@ test('an interrupted mainnet archive can recover its checksum only from the matc
   const releases = join(root, 'releases');
   await mkdir(releases);
   await writeFile(join(releases, 'README.md'), '| 111K mainnet artwork catalog | [historical](other/) |\n');
-  const original = await readFile('releases/111k-catalog-v18/original-input.json', 'utf8');
+  const original = await readFile(v18Input, 'utf8');
   const { input, dependencies, calls } = await preparedFixture(root, mainnet, original);
   input.sources.push({ path: join(input.bundle, 'original-input.json'), sha256: sha256(original) });
   const { directory } = await finalizeMixedRelease(input, dependencies);
@@ -733,7 +737,7 @@ test('verified archive replay can rebuild a missing installed version but reject
   const releases = join(root, 'releases');
   await mkdir(releases);
   await writeFile(join(releases, 'README.md'), '| 111K mainnet artwork catalog | [historical](other/) |\n');
-  const originalSource = await readFile('releases/111k-catalog-v18/original-input.json', 'utf8');
+  const originalSource = await readFile(v18Input, 'utf8');
   const normalizedSource = ordinaryRevealCatalogSource(originalSource);
   const manifest = { ...targetCatalog, catalogVersion: '111k-v987654321' };
   const target = computeRevealCatalogDescriptor(manifest);
@@ -782,7 +786,7 @@ test('verified archive replay can rebuild a missing installed version but reject
 });
 
 test('historical source files remain immutable and each v5–9 batch has both verified archives', async t => {
-  const previous = 'releases/111k-catalog-v9/source.json.gz';
+  const previous = releaseInput('111k-catalog-v9', 'source.json.gz');
   for (const version of [5, 6, 7, 8, 9]) {
     const root = await temporaryRoot(t);
     const releases = join(root, 'releases');

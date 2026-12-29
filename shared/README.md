@@ -55,9 +55,39 @@ and applies the same deployment checks before issuing receipts.
 Fulfillment retries a collection mismatch only when all other deployment
 checks pass. A supply, metadata or payment routing mismatch takes priority.
 
-DMX shipment history checks each continuation cursor against the requested
-network's drop. Requests without a chain ID use Sepolia. The storefront
-still filters orders from older responses that contain multiple drops.
+DMX [checkout lookups](api/dmxOrders.ts) and [shipment history](api/profile.ts)
+share the [Worker's order projection](../cloud/workers/api/src/dmxStripeOrderProjection.ts).
+The guest, network and Stripe session identify an order. Only the fulfilled
+checkout's linked delivery can confirm the cards. The Worker checks the buyer,
+quantity, card sequence and any stored allocation proof before returning them.
+If the delivery has an `offchainOrderHash`, it must match the Stripe session
+and payment mode.
+Explicit lookups can also query Stripe or return a provisional allocation.
+History reads use only Commerce, with at most three batches per page.
+
+Compare `revision.checkout` first, then positive `revision.delivery` values
+within that checkout version. A dispute with delivery version zero withdraws
+the link even if a cached delivery has a higher number. Only a checkout read
+started after that dispute can restore a watched order at the same checkout
+version. A live allocation preview can change at the same persisted version.
+The order's `assignment` is `none`, `provisional`, `confirmed` or `disputed`.
+A disputed order contains no cards.
+
+History carries the same pair in `orderRevision` on confirmed shipments.
+An owned checkout with a missing or mismatched delivery link reports a
+dispute with delivery version zero. Before fulfillment, an indexed lookup
+checks for multiple shipments for the same buyer, drop and session, even
+across history pages. Conflicting shipments block previews until the
+checkout identifies the delivery.
+
+Malformed checkout records are omitted from history individually. Explicit
+lookups still reject malformed data, and database failures fail the request.
+Continue through empty pages until `nextCursor` is null. Each cursor belongs
+to the buyer and the requested network's drop. Requests without a chain ID
+use Sepolia. Genuine legacy shipments retain their original shape.
+A Stripe shipment that loses its session ID stays hidden. The Worker
+checks for the original session field, fulfillment mode, allocation proof
+and offchain order hash before treating a row as legacy.
 
 Exercise new endpoints with a local Worker response in
 [`tests/integration/`](../tests/integration/). Both release checks run these

@@ -7,6 +7,7 @@ import v18 from '../../../../releases/111k-catalog-v18/preflight.json';
 import type { MixedReleasePolicy } from '../../../../scripts/ethereum-metadata/mixedAllocation.ts';
 import type { ArtworkSource } from '../../../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
 import { mixedReleaseFileCommand } from '../../../../scripts/ethereum-metadata/promoteMixedRelease.ts';
+import { releaseInput } from '../../../../scripts/shared/workerReleaseInputs.ts';
 import releases from '../../../../shared/ethereum/mixedAllocationReleases.json';
 import { getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 
@@ -24,7 +25,7 @@ async function familyFixture(t: TestContext, archive: string, family: string, po
 }
 
 test('v5 family inspection uses the source archived with v6 and honors an explicit predecessor source', async t => {
-  const archive = 'releases/111k-catalog-v6/predecessor-source.json';
+  const archive = releaseInput('111k-catalog-v6', 'predecessor-source.json');
   const predecessor = getRevealCatalogDescriptor('111k-v5')!;
   const { inspect } = await familyFixture(t, archive, '3d', {
     batchId: 'v5-ordinary', deploymentId: 'replay', chainId: 11155111, contractAddress: '0x' + 'a'.repeat(40),
@@ -36,13 +37,13 @@ test('v5 family inspection uses the source archived with v6 and honors an explic
   assert.deepEqual(explicit.catalog, predecessor);
   assert.equal(explicit.ordinaryCount, 1);
   assert.deepEqual(await inspect(), explicit);
-  await assert.rejects(inspect('--predecessor-source', 'releases/111k-catalog-v6/source.json'), /checksum|does not match|differs/i);
+  await assert.rejects(inspect('--predecessor-source', releaseInput('111k-catalog-v6', 'source.json')), /checksum|does not match|differs/i);
 });
 
 test('v18 painting replay restores the published source order and rejects edits to the added block', async t => {
   const release = releases.find(row => row.batchId === v18.batchId)!;
   const { batchId, deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock, originCatalogVersion, predecessor } = release;
-  const { rows, source, inspect } = await familyFixture(t, 'releases/111k-catalog-v18/original-input.json', 'paintings', {
+  const { rows, source, inspect } = await familyFixture(t, releaseInput('111k-catalog-v18', 'original-input.json'), 'paintings', {
     batchId, deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock, originCatalogVersion, predecessor,
     targetVersion: release.target.catalogVersion, quotas: [{ collections: ['Toy Wife Machine'], ownerCount: 81 }],
   });

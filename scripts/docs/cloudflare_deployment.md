@@ -54,9 +54,10 @@ operations and publication. A dry run cannot be resumed or promoted.
 The paired runner copies the current source into a disposable workspace in
 `cloud/workers/api/.cache/`. The copy includes uncommitted changes, nonignored
 new files and public assets, excluding Finder's `.DS_Store` files. Under
-`releases/`, it copies only the [declared build and test inputs](../shared/workerReleaseSource.mjs)
-and release index inputs. Add any new release files needed by a build or
-test to `releaseInputs`. The runner includes the release index and numbered
+`releases/`, it copies only the [declared build and test inputs](../shared/workerReleaseInputs.ts)
+and release index inputs. Declare each new fixture in that file and use
+`releaseInput(directory, file)` for test reads so TypeScript checks the path.
+The runner includes the release index and numbered
 111K catalog READMEs and verification summaries automatically. Other historical
 evidence stays in the checkout and changes to it do not invalidate the build.
 Adding undeclared evidence to the build copy fails verification.

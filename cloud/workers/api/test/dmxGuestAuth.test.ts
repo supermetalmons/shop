@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
 import {DMX_GUEST_SESSION_PATH, DMX_STRIPE_HISTORY_PATH} from '../../../../shared/ethereum/dmxGuest.ts';
-import {DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_DROP_ID, DMX_STRIPE_QUOTE_HEADER, resolveDmxStripeCheckoutProduct} from '../../../../shared/ethereum/dmxStripe.ts';
+import {DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_QUOTE_HEADER,
+  resolveDmxStripeCheckoutProduct} from '../../../../shared/ethereum/dmxStripe.ts';
 import {DMX_CLAIM_FENCE} from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
-import type {ShipmentHistoryPage} from '../../../../shared/shipmentHistory.ts';
+import type {DmxShipmentPage} from '../../../../shared/ethereum/dmxShipment.ts';
 import {createStripeCheckoutIdentity} from '../../../../shared/checkoutIdentity.ts';
 import {handleAnonymousAuthRequest, cleanupExpiredAnonymousAuthSessions} from '../src/anonymousAuth.ts';
 import {verifyDmxGuestRequestIdentity, verifyRequestIdentity, RequestIdentityError} from '../src/requestIdentity.ts';
@@ -159,7 +160,7 @@ for (const chainId of [11155111, 1]) test(`DMX ${chainId} reads reject a guest c
     const current = await run(path, second.subject);
     assert.equal(current.response.status, 200);
     if (path === DMX_STRIPE_HISTORY_PATH) {
-      assert.deepEqual((await current.response.json() as ShipmentHistoryPage).orders.map(order => order.deliveryId), [42]);
+      assert.deepEqual((await current.response.json() as DmxShipmentPage).orders.map(order => order.deliveryId), [42]);
     }
   }
 });
@@ -179,11 +180,12 @@ test('guest shipment history pages only its own DMX orders and rejects other sco
     {...f.env, COMMERCE_DB: commerce.db}, {}, {nowMs: () => NOW});
   const first = await run({shipmentsPage: {limit: 1}});
   assert.equal(first.response.status, 200);
-  const page = await first.response.json() as ShipmentHistoryPage;
+  const page = await first.response.json() as DmxShipmentPage;
   assert.deepEqual(page.orders.map(order => order.deliveryId), [2]);
+  assert.equal(page.orders[0].orderRevision, undefined);
   assert.ok(page.nextCursor);
   const next = await run({shipmentsPage: {limit: 1, cursor: page.nextCursor}});
-  const nextPage = await next.response.json() as ShipmentHistoryPage;
+  const nextPage = await next.response.json() as DmxShipmentPage;
   assert.deepEqual(nextPage.orders.map(order => order.deliveryId), [1]);
   assert.equal(nextPage.nextCursor, null);
   assert.doesNotMatch(JSON.stringify([page, nextPage]), /private@example|never-expose/);
@@ -195,10 +197,44 @@ test('guest shipment history pages only its own DMX orders and rejects other sco
   const wrongNetwork = await handleDmxStripeHistory(request(DMX_STRIPE_HISTORY_PATH, guest.cookie, {chainId: 1}),
     {...f.env, COMMERCE_DB: commerce.db}, {}, {
       nowMs: () => NOW,
-      createRepository: () => ({queryShipmentHistoryPage: async () => page}),
+      createRepository: () => ({queryShipmentHistoryPage: async () => page,
+        getDmxCheckouts: async () => assert.fail('Unexpected checkout lookup'), getMany: async () => assert.fail('Unexpected delivery lookup')}),
     });
   assert.equal(wrongNetwork.response.status, 500);
   assert.deepEqual(await wrongNetwork.response.json(), {ok: false, error: {code: 'internal', message: 'Profile request failed.'}});
   const ordinary = await f.bootstrap('/auth/anonymous/session');
   assert.equal((await run({}, ordinary.cookie)).response.status, 401);
+});
+
+test('guest history advances past a filtered duplicate and returns the canonical delivery on the next page', async t => {
+  const auth = fixture(t);
+  const guest = await auth.bootstrap();
+  const commerce = createCommerceD1Harness();
+  t.after(() => commerce.database.close());
+  const dropId = DMX_STRIPE_DROP_ID;
+  const sessionId = 'cs_test_guest_page';
+  const identity = {...createStripeCheckoutIdentity(guest.subject), dropId, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE};
+  seedCommerceDocument(commerce, {key: commerceKeys.stripeCheckout(dropId, sessionId), version: 6, data: {
+    ...identity, sessionId, status: 'fulfilled', deliveryId: 1, paymentStatus: 'paid', livemode: false, quantity: 1,
+    dmx: {chainId: 11155111, collectionAddress: DMX_CLAIM_FENCE.collection, controllerAddress: `0x${'55'.repeat(20)}`},
+  }});
+  for (const id of [1, 2]) {
+    seedCommerceDocument(commerce, {key: commerceKeys.deliveryOrder(dropId, String(id)), version: id + 2, data: {
+      ...identity, deliveryId: id, stripeCheckoutSessionId: sessionId, source: 'stripe_offchain', status: 'ready_to_ship',
+      createdAt: id, items: [{kind: 'dude', refId: id}],
+    }});
+  }
+  const page = async (cursor: DmxShipmentPage['nextCursor']) => {
+    const req = request(DMX_STRIPE_HISTORY_PATH, guest.cookie, {shipmentsPage: {limit: 1, cursor}});
+    req.headers.set(DMX_CHECKOUT_GUEST_HEADER, guest.subject);
+    const result = await handleDmxStripeHistory(req, {...auth.env, COMMERCE_DB: commerce.db}, {}, {nowMs: () => NOW});
+    assert.equal(result.response.status, 200);
+    return await result.response.json() as DmxShipmentPage;
+  };
+  const first = await page(null);
+  assert.deepEqual(first.orders, []);
+  assert.equal(first.nextCursor?.documentPath, commerceKeys.deliveryOrder(dropId, '2').path);
+  const next = await page(first.nextCursor);
+  assert.deepEqual(next.orders.map(order => [order.deliveryId, order.orderRevision]), [[1, {checkout: 6, delivery: 3}]]);
+  assert.equal(next.nextCursor, null);
 });

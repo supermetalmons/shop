@@ -1,0 +1,120 @@
+import { normalizeStripeCheckoutIdentity, stripeCheckoutAnonymousOwnerId } from '../../../../shared/checkoutIdentity.js';
+import { DMX_SALE_MAX_QUANTITY } from '../../../../shared/ethereum/dmxSale.js';
+import { validDmxShipment } from '../../../../shared/ethereum/dmxShipment.js';
+import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation, parseDmxStripeIdentity, type dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
+import type { DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
+import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
+import { isPositiveSafeInteger, parsePositiveSafeInteger } from '../../../../shared/positiveInteger.js';
+import { raceReadWithSignal } from './boundedRequest.js';
+import { commerceKeys, type CommerceDocumentData, type CommerceDocumentRecord, type D1CommerceRepository } from './commerceRepository.js';
+import { buyerShipmentSummary } from './deliveryOrderSummaries.js';
+import { dmxAllocationOrderId, type DmxStripeAllocationInput } from './dmxStripeAllocation.js';
+import { stripeCheckoutSessionOrderHash } from './stripeCheckout/contract.js';
+import { toMillisMaybe } from './time.js';
+
+type ProjectedOrder = DmxStripeOrderSummary & Required<Pick<DmxStripeOrderSummary, 'assignment' | 'revision'>>;
+type Checkout = { fields: CommerceDocumentData; input: DmxStripeAllocationInput; order: ProjectedOrder };
+
+function sameCards(value: unknown, ids: readonly number[]) {
+  return Array.isArray(value) && value.length === ids.length && value.every((id, i) => id === ids[i]);
+}
+
+function matchesMetadata(fields: CommerceDocumentData, ids: readonly number[]) {
+  return (fields.metadataIds === undefined || sameCards(fields.metadataIds, ids)) &&
+    (fields.metadataId === undefined || ids.length === 1 && fields.metadataId === ids[0]);
+}
+
+function projectDelivery({ fields, input, order }: Checkout, record: CommerceDocumentRecord | null) {
+  if (!record) return;
+  const shipment = record.data;
+  if (shipment.stripeCheckoutSessionId !== order.sessionId || shipment.dropId !== fields.dropId ||
+    shipment.deliveryId !== fields.deliveryId || shipment.source !== STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE ||
+    shipment.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return;
+  try {
+    const owner = normalizeStripeCheckoutIdentity(shipment);
+    if (owner.ownerKind !== 'anonymous' || owner.authSubject !== fields.authSubject) return;
+  } catch {
+    return;
+  }
+  order.revision.delivery = record.version;
+  if (shipment.offchainOrderHash !== undefined &&
+    shipment.offchainOrderHash !== stripeCheckoutSessionOrderHash(order.sessionId, fields.livemode === true).toString('hex')) return;
+  if (shipment.status !== 'ready_to_ship' || shipment.dmxRedemption !== undefined ||
+    (shipment.quantity !== undefined && shipment.quantity !== order.quantity)) return;
+  const delivery = buyerShipmentSummary({ ...shipment, createdAt: toMillisMaybe(shipment.createdAt),
+    processedAt: toMillisMaybe(shipment.processedAt), fulfillmentUpdatedAt: toMillisMaybe(shipment.fulfillmentUpdatedAt) });
+  if (!delivery || delivery.items.length !== order.quantity || !validDmxShipment(shipment, delivery, input.chainId)) return;
+  const ids = delivery.items.map(item => item.refId);
+  if (!matchesMetadata(fields, ids) || !matchesMetadata(shipment, ids)) return;
+  if (shipment.dmx !== undefined) {
+    const proof = parseDmxStripeAllocation(shipment.dmx);
+    if (!proof || proof.chainId !== input.chainId || proof.collectionAddress !== input.collectionAddress ||
+      proof.controllerAddress !== input.controllerAddress || proof.orderId !== dmxAllocationOrderId(input) ||
+      !sameCards(proof.cardIds, ids)) return;
+  }
+  order.delivery = delivery;
+  order.state = 'ready_to_ship';
+  order.assignment = 'confirmed';
+}
+
+export type DmxOrderRepository = Pick<D1CommerceRepository, 'getDmxCheckouts' | 'getMany'>;
+
+export async function readDmxOrderProjections(
+  repository: DmxOrderRepository,
+  network: ReturnType<typeof dmxStripeNetwork>,
+  sessionIds: readonly string[],
+  subject: string,
+  signal: AbortSignal,
+  mode: 'orders' | 'history',
+): Promise<Checkout[]> {
+  signal.throwIfAborted();
+  const ids = [...new Set(sessionIds)];
+  if (!ids.length) return [];
+  const records = await raceReadWithSignal(repository.getDmxCheckouts({
+    dropId: network.dropId, owner: stripeCheckoutAnonymousOwnerId(subject), sessionIds: ids, history: mode === 'history',
+  }), signal);
+  signal.throwIfAborted();
+  const checkouts = records.flatMap((record, index): Checkout[] => {
+    if (!record || record.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return [];
+    const fields = record.data;
+    let owner;
+    try {
+      owner = normalizeStripeCheckoutIdentity(fields);
+    } catch (error) {
+      if (mode === 'history') return [];
+      throw error;
+    }
+    if (owner.ownerKind !== 'anonymous' || owner.authSubject !== subject) return [];
+    const sessionId = ids[index];
+    const dmx = parseDmxStripeIdentity(fields.dmx);
+    if (fields.dropId !== network.dropId || fields.sessionId !== sessionId || fields.livemode !== network.livemode ||
+      !dmx || dmx.chainId !== network.chainId || dmx.collectionAddress !== network.collectionAddress) {
+      if (mode === 'history') return [];
+      throw new Error('Invalid stored DMX checkout identity.');
+    }
+    const quantity = parsePositiveSafeInteger(fields.quantity);
+    if (!quantity || quantity > DMX_SALE_MAX_QUANTITY) {
+      if (mode === 'history') return [];
+      throw new Error('Invalid stored DMX quantity.');
+    }
+    const fulfilled = fields.status === 'fulfilled';
+    const retrying = fields.dmxAllocationAttention === true && !fulfilled && fields.status !== 'fulfillment_failed';
+    const manualReview = fields.status === 'fulfillment_failed' || retrying;
+    const disputed = fulfilled || (!manualReview && record.conflictingShipments);
+    const order: ProjectedOrder = {
+      sessionId, quantity, revision: { checkout: record.version, delivery: 0 }, assignment: disputed ? 'disputed' : 'none',
+      state: manualReview ? 'manual_review' : fields.paymentStatus === 'paid' || disputed ? 'allocating' : 'awaiting_payment',
+      ...(retrying ? { retrying: true } : {}),
+    };
+    return [{ fields, input: { ...dmx, sessionId, quantity }, order }];
+  });
+  const fulfilled = checkouts.filter(({ fields }) => fields.status === 'fulfilled' && isPositiveSafeInteger(fields.deliveryId));
+  if (fulfilled.length) {
+    const deliveries = await raceReadWithSignal(repository.getMany(
+      fulfilled.map(({ fields }) => commerceKeys.deliveryOrder(network.dropId, String(fields.deliveryId))),
+    ), signal);
+    signal.throwIfAborted();
+    fulfilled.forEach((checkout, index) => projectDelivery(checkout, deliveries[index]));
+  }
+  return checkouts;
+}

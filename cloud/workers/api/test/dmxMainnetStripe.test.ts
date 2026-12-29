@@ -12,6 +12,7 @@ import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFenc
 import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID, DMX_STRIPE_QUOTE_HEADER, DMX_STRIPE_PRICE_CHANGED,
   dmxStripeNetwork, resolveDmxStripeCheckoutProduct, type DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.ts';
 import { parseDmxStripeOrders } from '../../../../shared/ethereum/dmxStripeOrders.ts';
+import type { DmxShipmentPage } from '../../../../shared/ethereum/dmxShipment.ts';
 import { buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity,
   type StripeCheckoutProviderRequest } from '../../../../shared/stripeCheckoutSession.ts';
 import { resolveStripeWebhookAction, stripeWebhookTransition } from '../../../../shared/stripeWebhook.ts';
@@ -530,6 +531,17 @@ test('a USD 200 order paid before repricing fulfills at its recorded price after
   const completedCalls = calls;
   assert.equal((await processDmxStripeCheckoutFulfillment(args)).status, 'ignored');
   assert.equal(calls, completedCalls);
+  const verifyIdentity = async () => ({ kind: 'anonymous' as const, authSubject: SUBJECT });
+  const checkout = await f.repository.get(key);
+  const orders = await handleDmxStripeOrders(request('/checkout/dmx/orders', { chainId: 1, sessionIds: [SESSION] }), f.env, {}, {
+    verifyIdentity, fetchSession: async () => assert.fail('Unexpected Stripe lookup'), readPreview: async () => assert.fail('Unexpected preview lookup'),
+  });
+  const [summary] = parseDmxStripeOrders(await orders.response.json(), 1);
+  assert.equal(summary.assignment, 'confirmed');
+  assert.deepEqual(summary.revision, { checkout: checkout?.version, delivery: order?.version });
+  assert.deepEqual(summary.delivery?.items.map(item => item.refId), IDS);
+  const history = await handleDmxStripeHistory(request('/checkout/dmx/history', { chainId: 1 }), f.env, {}, { verifyIdentity });
+  assert.deepEqual(await history.response.json(), { orders: [{ ...summary.delivery, orderRevision: summary.revision }], nextCursor: null });
 });
 
 test('mainnet customer orders use live provider keys and reject a testnet request scope', async context => {
@@ -548,7 +560,8 @@ test('mainnet customer orders use live provider keys and reject a testnet reques
   };
   const result = await handleDmxStripeOrders(request('/checkout/dmx/orders', { chainId: 1, sessionIds: [SESSION] }), f.env, {}, deps);
   assert.equal(result.response.status, 200);
-  assert.deepEqual(parseDmxStripeOrders(await result.response.json(), 1), [{ sessionId: SESSION, quantity: 2, state: 'awaiting_payment' }]);
+  assert.deepEqual(parseDmxStripeOrders(await result.response.json(), 1), [{ sessionId: SESSION, quantity: 2, state: 'awaiting_payment',
+    assignment: 'none', revision: { checkout: 1, delivery: 0 } }]);
   for (const body of [{ sessionIds: [SESSION] }, { chainId: 11155111, sessionIds: [SESSION] },
     { chainId: 1, sessionIds: ['cs_test_other'] }]) {
     assert.equal((await handleDmxStripeOrders(request('/checkout/dmx/orders', body), f.env, {}, deps)).response.status, 400);
@@ -733,13 +746,14 @@ test('V2 and V3 deliveries stay in the same guest history and legacy orders use 
       ...document(), dmx, sessionId, paymentStatus: 'paid', ...(i < 2 ? {status: 'fulfilled', deliveryId} : {status: 'processing'}),
     })});
     if (i < 2) seedCommerceDocument(f.harness, {key: commerceKeys.deliveryOrder(DROP, String(deliveryId)), data: {
-      ...IDENTITY, dmx: {...dmx, ...PROOF}, deliveryId, dropId: DROP, source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
+      ...IDENTITY, dmx: {...dmx, ...PROOF, orderId: dmxAllocationOrderId({...dmx, sessionId, quantity: IDS.length})},
+      deliveryId, dropId: DROP, source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
       status: 'ready_to_ship', stripeCheckoutSessionId: sessionId, createdAt: 100 + i, items: IDS.map(refId => ({kind: 'dude', refId})),
     }});
   }
   const history = await handleDmxStripeHistory(request('/checkout/dmx/history', {chainId: 1}), f.env, {}, {verifyIdentity});
   assert.equal(history.response.status, 200);
-  const page = await history.response.json() as {orders: Array<{deliveryId: number}>};
+  const page = await history.response.json() as DmxShipmentPage;
   assert.deepEqual(page.orders.map(order => order.deliveryId).sort(), [100, 101]);
   const orders = await handleDmxStripeOrders(request('/checkout/dmx/orders', {chainId: 1, sessionIds: sessions}), f.env, {}, {
     verifyIdentity,
@@ -747,6 +761,11 @@ test('V2 and V3 deliveries stay in the same guest history and legacy orders use 
   });
   const result = parseDmxStripeOrders(await orders.response.json(), 1);
   assert.deepEqual(result.map(order => order.state), ['ready_to_ship', 'ready_to_ship', 'allocating']);
+  assert.deepEqual(result.map(order => order.assignment), ['confirmed', 'confirmed', 'provisional']);
+  for (const order of result.slice(0, 2)) {
+    assert.deepEqual(page.orders.find(row => row.stripeCheckoutSessionId === order.sessionId),
+      {...order.delivery, orderRevision: order.revision});
+  }
   assert.deepEqual(result[2].provisionalCardIds, IDS);
 });
 

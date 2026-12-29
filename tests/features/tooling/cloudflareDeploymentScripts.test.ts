@@ -42,7 +42,8 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     'scripts/shared/pairedWorkerRelease.ts', 'scripts/shared/workerDeployment.ts', 'scripts/shared/localArtifacts.ts',
     'scripts/shared/durableJsonJournal.ts', 'scripts/shared/durableFile.ts', 'scripts/shared/ownershipFile.ts',
     'scripts/ethereum-metadata/lock.ts', 'scripts/shared/workerPublication.ts',
-    'scripts/shared/workerReleaseSource.mjs', 'scripts/shared/checkoutGit.ts', 'scripts/shared/d1MigrationReplay.ts',
+    'scripts/shared/workerReleaseSource.mjs', 'scripts/shared/workerReleaseInputs.ts',
+    'scripts/shared/checkoutGit.ts', 'scripts/shared/d1MigrationReplay.ts',
     'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json']) {
     write(file, readFileSync(new URL('../../../' + file, import.meta.url), 'utf8'));
   }

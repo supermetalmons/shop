@@ -149,3 +149,39 @@ test('presence batches cannot combine results from different authenticated subje
   }), (error: unknown) => error instanceof Error && 'code' in error && error.code === 'auth-subject-changed');
   assert.equal(calls, 2);
 });
+
+test('DMX history preserves only confirmed order revisions bound to this network and valid card rows', () => {
+  const { decode } = profileRoutes.dmxHistory;
+  const entry = { dropId: DMX_PRODUCTS.mainnet.dropId, deliveryId: 7, stripeCheckoutSessionId: 'cs_live_test',
+    orderRevision: { checkout: 2, delivery: 3 }, status: 'ready_to_ship', items: [{ kind: 'dude', refId: 17 }] };
+  const page = { orders: [entry], nextCursor: null };
+  assert.deepEqual(decode(page, { chainId: 1 }), page);
+  assert.equal(decode(page, {}), null);
+  for (const changes of [
+    { orderRevision: null }, { orderRevision: { checkout: 1, delivery: 0 } },
+    { stripeCheckoutSessionId: undefined }, { stripeCheckoutSessionId: 'cs_test_test' },
+    { items: [] }, { items: [...entry.items, ...entry.items] }, { items: [...entry.items, null] },
+    { items: [{ kind: 'box', refId: 1 }] }, { items: [{ kind: 'dude', refId: 778 }] },
+  ]) assert.equal(decode({ orders: [{ ...entry, ...changes }], nextCursor: null }, { chainId: 1 }), null);
+});
+
+test('DMX shipment disputes are scoped, versioned and cannot contradict a confirmed row on the same page', () => {
+  const { decode } = profileRoutes.dmxHistory;
+  const sessionId = 'cs_test_disputed';
+  const revision = { checkout: 1, delivery: 2 };
+  const dispute = { sessionId, revision };
+  const page = { orders: [], nextCursor: null, disputes: [dispute] };
+  assert.deepEqual(decode(page, {}), page);
+  assert.equal(decode(page, { chainId: 1 }), null);
+  const brokenLink = { ...page, disputes: [{ sessionId, revision: { checkout: 1, delivery: 0 } }] };
+  assert.deepEqual(decode(brokenLink, {}), brokenLink);
+  for (const disputes of [null, [dispute, dispute], [{ sessionId, revision: { checkout: 1, delivery: -1 } }],
+    [{ sessionId, revision: { checkout: 0, delivery: 0 } }]]) {
+    assert.equal(decode({ ...page, disputes }, {}), null);
+  }
+  const shipment = { dropId: DMX_PRODUCTS.sepolia.dropId, deliveryId: 1, stripeCheckoutSessionId: sessionId,
+    orderRevision: revision, status: 'ready_to_ship', items: [{ kind: 'dude', refId: 17 }] };
+  assert.equal(decode({ ...page, orders: [shipment] }, {}), null);
+  const cursor = { ...CURSOR, documentPath: `drops/${shipment.dropId}/deliveryOrders/1` };
+  assert.equal(decode({ ...page, nextCursor: cursor }, { shipmentsPage: { cursor } }), null);
+});

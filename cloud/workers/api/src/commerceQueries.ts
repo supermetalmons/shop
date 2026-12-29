@@ -125,11 +125,17 @@ export function shipmentHistoryPageQuery(args: {
   owner: string;
   limit: number;
   dropId?: string;
+  dmxGuest?: boolean;
   allowPaused?: boolean;
   startAfter?: ShipmentHistoryCursor;
 }): CommerceSqlQuery {
+  const legacy = args.dmxGuest ? `,
+      (json_type(document_json, '$.stripeCheckoutSessionId') IS NULL
+        AND json_type(document_json, '$.fulfillmentMode') IS NULL
+        AND json_type(document_json, '$.dmx') IS NULL
+        AND json_type(document_json, '$.offchainOrderHash') IS NULL) AS legacy_dmx_shipment` : '';
   return {
-    sql: `SELECT ${SHIPMENT_COLUMNS}, shipment_sort_at_ms
+    sql: `SELECT ${SHIPMENT_COLUMNS}, shipment_sort_at_ms${legacy}
       FROM commerce_documents INDEXED BY commerce_delivery_orders_shipment_cursor
       WHERE ${SHIPMENT_PREDICATE} AND owner = ?
         ${args.dropId === undefined ? '' : 'AND drop_id = ?'}
@@ -139,6 +145,26 @@ export function shipmentHistoryPageQuery(args: {
       ORDER BY shipment_sort_at_ms DESC, document_path DESC LIMIT ?`,
     bindings: [args.owner, ...(args.dropId === undefined ? [] : [args.dropId]),
       ...(args.startAfter ? [args.startAfter.sortAtMs, args.startAfter.documentPath] : []), args.limit],
+  };
+}
+
+export function dmxCheckoutsQuery(owner: string, paths: readonly string[]): CommerceSqlQuery {
+  return {
+    sql: `WITH checkouts AS MATERIALIZED (
+        SELECT ${COMMERCE_DOCUMENT_COLUMNS}, owner
+        FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
+        WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
+          AND document_path IN (SELECT value FROM json_each(?)) AND owner = ?
+      )
+      SELECT checkouts.*, CASE WHEN json_extract(checkout_state_json, '$.status') = 'fulfilled' THEN 0 ELSE EXISTS (
+        SELECT 1 FROM commerce_documents INDEXED BY commerce_delivery_orders_shipment_session
+        WHERE ${SHIPMENT_PREDICATE} AND owner = checkouts.owner AND drop_id = checkouts.drop_id
+          AND json_extract(document_json, '$.stripeCheckoutSessionId') = json_extract(checkouts.document_json, '$.sessionId')
+          AND source = ? AND json_extract(document_json, '$.authSubject') = json_extract(checkouts.document_json, '$.authSubject')
+          AND json_extract(document_json, '$.fulfillmentMode') = json_extract(checkouts.document_json, '$.fulfillmentMode')
+        LIMIT 1 OFFSET 1
+      ) END AS conflicting_shipments FROM checkouts`,
+    bindings: [JSON.stringify(paths), owner, STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE],
   };
 }
 

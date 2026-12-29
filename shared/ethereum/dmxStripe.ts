@@ -35,10 +35,7 @@ export function isDmxStripeDropId(dropId: unknown): dropId is DmxStripeDropId {
   return dmxStripeChainIdForDropId(dropId) !== null;
 }
 
-export function isDmxStripeSessionId(sessionId: unknown, chainId?: DmxStripeChainId): sessionId is string {
-  return typeof sessionId === 'string' && (chainId === 1 ? /^cs_live_[A-Za-z0-9_]{1,240}$/
-    : chainId === 11155111 ? /^cs_test_[A-Za-z0-9_]{1,240}$/ : /^cs_(?:test|live)_[A-Za-z0-9_]{1,240}$/).test(sessionId);
-}
+export { isDmxStripeSessionId } from './dmxShipment.ts';
 
 export type DmxStripeIdentity = {
   chainId: DmxStripeChainId;

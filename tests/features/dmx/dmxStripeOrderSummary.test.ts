@@ -34,3 +34,18 @@ test('provisional assignments require matching quantity, distinct valid cards an
   }
   assert.throws(() => parseDmxStripeOrders({orders: [{...order, delivery: {}}]}), /provisional/);
 });
+
+test('the order decoder checks revisions against the actual assignment', () => {
+  const revision = { checkout: 3, delivery: 0 };
+  const preview = { ...order, assignment: 'provisional', revision };
+  const disputed = { sessionId: order.sessionId, quantity: 2, state: 'allocating', assignment: 'disputed',
+    revision: { checkout: 4, delivery: 2 } };
+  for (const value of [preview, disputed]) assert.deepEqual(parseDmxStripeOrders({ orders: [value] }), [value]);
+  for (const bad of [undefined, null, {}, { checkout: 0, delivery: 0 }, { checkout: 1.1, delivery: 0 },
+    { checkout: 1, delivery: -1 }, { checkout: 1, delivery: 1 }, { checkout: Number.MAX_SAFE_INTEGER + 1, delivery: 0 }]) {
+    assert.throws(() => parseDmxStripeOrders({ orders: [{ ...preview, revision: bad }] }), /revision/);
+  }
+  for (const assignment of [undefined, 'none', 'disputed', 'confirmed', 'unknown']) {
+    assert.throws(() => parseDmxStripeOrders({ orders: [{ ...preview, assignment }] }), /revision/);
+  }
+});

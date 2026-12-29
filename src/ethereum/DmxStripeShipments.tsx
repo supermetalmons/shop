@@ -10,8 +10,7 @@ export function DmxStripeShipments({ checkout, showRecovery, chainId, openImageV
   chainId: DmxStripeChainId;
   openImageViewer?: ShopRevealController['openImageViewer'];
 }) {
-  const pending = checkout.orders.filter(order => order.provisionalCardIds?.length &&
-    !checkout.deliveries.some(delivery => delivery.stripeCheckoutSessionId === order.sessionId));
+  const pending = checkout.orders.filter(order => order.provisionalCardIds?.length);
   return <>
     {pending.length || checkout.deliveries.length ? <ShopShipmentList orders={checkout.deliveries}
       renderItems={order => <DmxShipmentItems cardIds={order.items.map(item => item.refId)}

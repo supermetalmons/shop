@@ -64,7 +64,23 @@ Stopping a redirect on the same page keeps the operation ID and original return 
 
 The browser can stop unrelated downloads while canceling a redirect. Each interruption allows one retry of affected routes, showcase modules, reveal scenes and WIP viewers. Because browser Stop can go undetected, a failed module also gets one retry per active redirect if no interruption was reported. Further failures follow normal error recovery. Checkout tracks pending images from the start of the redirect so “Stop waiting” can also restore previews interrupted earlier by the browser.
 
-DMX keeps one order cache per network, buyer and session list. A successful return cancels older reads and starts a fresh lookup. Confirmed deliveries remain available while provisional cards wait for that lookup. Guest validation can finish after navigation, so marker updates notify the currently mounted page in the same tab.
+DMX keeps one order per network, guest and Stripe session in memory.
+[Checkout and history reads](../ethereum/useDmxOrderHistory.ts) use the
+[same rules](../ethereum/dmxOrderView.ts) to select the newest assignment.
+A newer confirmation wins over an older preview in either response order.
+A broken link withdraws the cards. At the same checkout revision, a watched
+order needs a checkout lookup started after the latest dispute to restore them.
+
+The vending machine, shipment list and polling share a visibility check.
+A returning checkout needs a matching purchased quantity from a saved
+marker or checkout lookup. An omitted lookup hides the cards until a
+successful lookup supplies that quantity. A preview also requires a fresh
+response for the active checkout list.
+
+Each page reports disputes immediately. The shop waits for the last page
+before checking for missing shipments. A changed listing can trigger a
+fresh verification in batches of up to 20. Buyers can retry unresolved
+orders outside the active poll.
 
 Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for shop presentation and lifecycle resets. Claim links and suspended WIP backgrounds display Home while retaining their original URLs. Keep the shop and wallet provider mounted across shop routes so recovery continues.
 

@@ -11,6 +11,7 @@ import { parseAssetCliArgs } from '../../../../scripts/ethereum-metadata/assetCl
 import { archiveCatalogs, catalogArchivePath, readCatalogArchive } from '../../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { buildMixedReleasePackage } from '../../../../scripts/ethereum-metadata/mixedReleasePackage.ts';
 import { withMetadataLock } from '../../../../scripts/ethereum-metadata/lock.ts';
+import { catalogArchiveFixtures, releaseInput } from '../../../../scripts/shared/workerReleaseInputs.ts';
 import { getInstalledMixedAllocation } from '../../../../shared/ethereum/installedMixedAllocation.ts';
 import { validateOwnerHatchingCatalog } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import { revealCatalogPackageHash } from '../../../../shared/ethereum/revealCatalogPackage.ts';
@@ -28,8 +29,8 @@ async function fixture(t: TestContext) {
   const directory = join(root, release);
   await mkdir(directory);
   const file = (name: string) => join(directory, name);
-  const source = await readCatalogArchive(join('releases', release, 'source.json.gz'));
-  const manifest = await readCatalogArchive(join('releases', release, 'manifest.json.gz'));
+  const source = await readCatalogArchive(releaseInput(release, 'source.json.gz'));
+  const manifest = await readCatalogArchive(releaseInput(release, 'manifest.json.gz'));
   await writeFile(file('source.json'), source);
   await writeFile(file('manifest.json'), manifest);
   for (const name of ['original-input.json', 'supplied-input.json', 'verification.json']) await writeFile(file(name), JSON.stringify({ name }));
@@ -81,16 +82,17 @@ test('legacy root checks use the recorded input digest and never infer a missing
   await assert.rejects(check, /Catalog preflight checksum mismatch/);
 });
 
-async function packageFixture(t: TestContext, revision = 23) {
+type ArchiveVersion = keyof typeof catalogArchiveFixtures extends `111k-catalog-v${infer V extends number}` ? V : never;
+
+async function packageFixture(t: TestContext, revision: ArchiveVersion = 23) {
   const root = await mkdtemp(join(tmpdir(), 'catalog-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const archive = '111k-catalog-v' + revision;
+  const archive = `111k-catalog-v${revision}` as const;
   const directory = join(root, archive);
   await mkdir(directory);
   const file = (name: string) => join(directory, name);
-  for (const name of ['source.json.gz', 'manifest.json.gz', 'original-input.json', 'collection-blocks.json',
-    ...(revision >= 15 ? ['supplied-input.json'] : []), 'preflight.json', 'verification.json']) {
-    await copyFile(join('releases', archive, name), file(name));
+  for (const name of catalogArchiveFixtures[archive]) {
+    await copyFile(releaseInput(archive, name), file(name));
   }
   const check = () => archiveCatalogs(root, { check: true });
   return { file, check };
@@ -199,7 +201,7 @@ test('historical mainnet exports require both the supplied file and its recorded
   await rm(earlier.file('supplied-input-1.json'));
   await writeFile(earlier.file('supplied-input.json'), '{}');
   await assert.rejects(earlier.check, /supplied-input/);
-  for (const revision of [15, 22]) {
+  for (const revision of [15, 22] as const) {
     const { file, check } = await packageFixture(t, revision);
     const preflight = await readFile(file('preflight.json'));
     const receipt = JSON.parse(preflight.toString('utf8'));
@@ -251,7 +253,7 @@ test('pre-package mainnet policies and publication counts must match their insta
   await assert.rejects(check, /Installed allocation counts differ/);
 });
 
-for (const revision of [22, 23]) test(`v${revision} archived block history must match the installed allocation`, async t => {
+for (const revision of [22, 23] as const) test(`v${revision} archived block history must match the installed allocation`, async t => {
   const { file, check } = await packageFixture(t, revision);
   const path = file('collection-blocks.json');
   const blocks = JSON.parse(await readFile(path, 'utf8'));

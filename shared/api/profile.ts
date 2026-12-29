@@ -5,11 +5,12 @@ import type {
 } from '../contracts.ts';
 import { parseDeliveryOrderSummary } from '../deliveryOrderSummary.ts';
 import { DMX_STRIPE_HISTORY_PATH } from '../ethereum/dmxGuest.ts';
+import { isDmxStripeSessionId, parseOrderRevision, validDmxShipment, type DmxShipmentPage } from '../ethereum/dmxShipment.ts';
 import { DMX_PRODUCTS, dmxProduct } from '../ethereum/dmxProducts.ts';
 import type { DmxSaleChainId } from '../ethereum/dmxSale.ts';
 import { parseProfileAddress } from '../profileD1.ts';
 import {
-  isShipmentHistoryCursor,
+  isShipmentHistoryCursor, DEFAULT_SHIPMENT_PAGE_LIMIT,
   type ShipmentHistoryPage, type ShipmentPageRequest,
   type ShipmentPresenceRequest, type ShipmentPresenceResponse,
 } from '../shipmentHistory.ts';
@@ -30,12 +31,7 @@ export const profileRoutes = {
   shipments: validatedRoute('/profile/shipments', parseShipments),
   shipmentPresence: validatedRoute('/profile/shipment-presence', parseShipmentPresence),
   anonymousHistory: validatedRoute('/profile/anonymous-stripe-delivery-history', parseGuestHistory),
-  dmxHistory: validatedRoute(DMX_STRIPE_HISTORY_PATH, (value, request: HistoryRequest & { chainId?: DmxSaleChainId }) => {
-    const page = parseGuestHistory(value, request);
-    const { dropId } = dmxProduct(request.chainId ?? DMX_PRODUCTS.sepolia.chainId);
-    if (page?.nextCursor && page.nextCursor.documentPath.split('/')[1] !== dropId) return null;
-    return page;
-  }),
+  dmxHistory: validatedRoute(DMX_STRIPE_HISTORY_PATH, parseDmxHistory),
   adminProfile: validatedRoute('/admin/profile', parseAdminProfile),
   deliveryOrderOwners: validatedRoute('/admin/delivery-order-owners', parseDeliveryOrderOwners),
 };
@@ -204,6 +200,41 @@ function parseGuestHistory(value: unknown, _request: HistoryRequest): ShipmentHi
   if (!isRecord(value)) return null;
   const orders = profileOrders(value.orders);
   return orders ? shipmentPage(value, orders) : null;
+}
+
+function parseDmxHistory(value: unknown, request: HistoryRequest & { chainId?: DmxSaleChainId }): DmxShipmentPage | null {
+  if (!isRecord(value) || !Array.isArray(value.orders)) return null;
+  const { dropId, chainId } = dmxProduct(request.chainId ?? DMX_PRODUCTS.sepolia.chainId);
+  const page: DmxShipmentPage | null = parseGuestHistory(value, request);
+  if (!page) return null;
+  if (page.nextCursor && page.nextCursor.documentPath.split('/')[1] !== dropId) return null;
+  const cursor = request.shipmentsPage?.cursor;
+  if (page.nextCursor && cursor && (page.nextCursor.owner !== cursor.owner || page.nextCursor.sortAtMs > cursor.sortAtMs ||
+    page.nextCursor.sortAtMs === cursor.sortAtMs && page.nextCursor.documentPath >= cursor.documentPath)) return null;
+  const sessions = new Set<string>();
+  for (const [index, delivery] of page.orders.entries()) {
+    const raw = value.orders[index];
+    if (raw.orderRevision === undefined) continue;
+    const revision = parseOrderRevision(raw.orderRevision);
+    const id = delivery.stripeCheckoutSessionId;
+    if (!id || sessions.has(id) || !revision?.delivery || delivery.status !== 'ready_to_ship' ||
+      !validDmxShipment(raw, delivery, chainId)) return null;
+    sessions.add(id);
+    delivery.orderRevision = revision;
+  }
+  if (value.disputes !== undefined) {
+    if (!Array.isArray(value.disputes) || value.disputes.length + page.orders.length >
+      (request.shipmentsPage?.limit ?? DEFAULT_SHIPMENT_PAGE_LIMIT)) return null;
+    page.disputes = [];
+    for (const entry of value.disputes) {
+      if (!isRecord(entry) || !isDmxStripeSessionId(entry.sessionId, chainId) || sessions.has(entry.sessionId)) return null;
+      const revision = parseOrderRevision(entry.revision);
+      if (!revision) return null;
+      sessions.add(entry.sessionId);
+      page.disputes.push({ sessionId: entry.sessionId, revision });
+    }
+  }
+  return page;
 }
 
 function parseShipments(value: unknown, { ownerWallet }: HistoryRequest & { ownerWallet: string }): GetProfileShipmentsResponse | null {

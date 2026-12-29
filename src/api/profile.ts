@@ -1,5 +1,6 @@
 import { profileRoutes, type DeliveryOrderOwnersRequest, type DeliveryOrderOwnersResponse } from '../../shared/api/profile.ts';
 import type { DmxSaleChainId } from '../../shared/ethereum/dmxSale';
+import type { DmxShipmentPage } from '../../shared/ethereum/dmxShipment';
 import { DMX_CHECKOUT_GUEST_HEADER } from '../../shared/ethereum/dmxStripe';
 import type {
   GetAdminProfileViewResponse,
@@ -134,9 +135,9 @@ export function createProfileApiClient(
   }
 
   async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, chainId: DmxSaleChainId = 11155111,
-    expectedAuthSubject?: string | null): Promise<ShipmentHistoryPage> {
+    expectedAuthSubject?: string | null, signal?: AbortSignal): Promise<DmxShipmentPage> {
     return dmxHistory(callProfileApi, { shipmentsPage, ...(chainId === 1 ? { chainId } : {}) },
-      undefined, { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject });
+      undefined, { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject, signal });
   }
 
   async function getProfileShipments(ownerWallet: string, page: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {

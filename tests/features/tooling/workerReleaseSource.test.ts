@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { readCatalogOriginal } from '../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { runCheckoutGit } from '../../../scripts/shared/checkoutGit.ts';
+import { releaseInputs } from '../../../scripts/shared/workerReleaseInputs.ts';
 import { checkReleaseImports, snapshotReleaseSource } from '../../../scripts/shared/workerReleaseSource.mjs';
 
 function write(root: string, path: string, value = path) {
@@ -34,22 +36,20 @@ test('paired snapshots isolate release history while retaining catalog fixtures 
   const root = checkout.path;
   fixture(root);
   const required = [
-    'releases/111k-catalog-v6/predecessor-source.json', 'releases/111k-catalog-v6/source.json',
-    'releases/111k-catalog-v17/original-input.json', 'releases/111k-catalog-v17/source.json.gz',
-    'releases/111k-catalog-v18/original-input.json', 'releases/111k-catalog-v18/preflight.json',
-    'releases/111k-catalog-v7/batch.json', 'releases/111k-catalog-v9/original-input.json', 'releases/111k-catalog-v9/source.json.gz',
-    'releases/111k-catalog-v10/source.json.gz', 'releases/111k-catalog-v10/manifest.json.gz',
-    'releases/111k-catalog-v10/definition.json', 'releases/111k-catalog-v10/predecessor-owner-supplement.json',
+    ...releaseInputs,
     'releases/111k-catalog-v123/README.md', 'releases/111k-catalog-v123/verification.json', 'releases/README.md',
-    'releases/mi-note-cards/inventory.json', 'releases/dmx-sale-mainnet-v2/deployment.json',
     'public/releases/111k-catalog-v123/source.json',
   ];
   const evidence = ['releases/111k-catalog-v10/preflight/evidence.json', 'releases/111k-catalog-v123/source.json',
+    'releases/111k-catalog-v18/supplied-input.json',
     'releases/111k-catalog-v123/source.json.gz', 'releases/111k-catalog-v123/manifest.json.gz', 'releases/unrelated/deployment.json'];
   for (const path of [...required, ...evidence]) write(root, path);
   runCheckoutGit(root, ['add', '-f', 'releases/111k-catalog-v7/batch.json', evidence[0]]);
   using snapshot = snapshotReleaseSource(root);
   for (const path of required) assert.equal(readFileSync(join(snapshot.path, path), 'utf8'), path);
+  for (const name of ['source.json.gz', 'manifest.json.gz']) {
+    assert.ok(existsSync(join(snapshot.path, 'releases/111k-catalog-v18', name)), name);
+  }
   for (const path of evidence) {
     assert.equal(existsSync(join(snapshot.path, path)), false);
     assert.equal(readFileSync(join(root, path), 'utf8'), path);
@@ -60,6 +60,17 @@ test('paired snapshots isolate release history while retaining catalog fixtures 
   snapshot.verify();
   write(snapshot.path, 'releases/111k-catalog-v124/batch.json');
   assert.throws(() => snapshot.verify(), /Source changed .*111k-catalog-v124\/batch\.json/);
+});
+
+test('catalog originals in the paired snapshot retain the records needed to verify their checksums', async () => {
+  using checkout = mkdtempDisposableSync(join(tmpdir(), 'paired-catalogs-'));
+  fixture(checkout.path);
+  const catalogs = new Set([...releaseInputs].filter(path => path.endsWith('/original-input.json')).map(dirname));
+  for (const path of releaseInputs) {
+    if (catalogs.has(dirname(path))) cpSync(path, join(checkout.path, path));
+  }
+  using snapshot = snapshotReleaseSource(checkout.path);
+  for (const directory of catalogs) assert.ok(await readCatalogOriginal(join(snapshot.path, directory)), directory);
 });
 
 test('paired verification still catches new, modified and removed declared release inputs', () => {
