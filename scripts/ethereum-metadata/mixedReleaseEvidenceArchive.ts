@@ -117,8 +117,12 @@ export async function checkSharedCatalogInput(releases: string, release: Catalog
   const version = release.definition.target.catalogVersion;
   const directory = join(releases, version.replace('111k-', '111k-catalog-'));
   const original = await readCatalogOriginal(directory);
+  if (original === undefined) {
+    assert.ok(Number(version.slice(6)) < 10 || !stat(directory), `Missing original input for ${version}.`);
+    return false;
+  }
   await checkPinnedCatalogBlocks(directory, expectedBlocks);
-  if (original === undefined || original === release.originalSource) return false;
+  if (original === release.originalSource) return false;
   assert.ok(compatibleInputs(original, release), 'Existing catalog input differs from the reviewed release.');
   return true;
 }

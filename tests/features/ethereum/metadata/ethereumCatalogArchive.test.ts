@@ -114,6 +114,24 @@ test('pinned shared catalogs require both receipts once primary release files ap
   }
 });
 
+test('a pinned mainnet root must match the exact installed block bytes even with refreshed receipts', async t => {
+  const { file, check } = await packageFixture(t);
+  await writeFile(file('original-input.sha256'), hash('sha256', await readFile(file('original-input.json'))) + '\n');
+  assert.deepEqual(await check(), { checked: 1 });
+  const original = await readFile(file('collection-blocks.json'), 'utf8');
+  const blocks = JSON.parse(original);
+  blocks.ranges.painting.at(-1)[0]++;
+  const receipt = JSON.parse(await readFile(file('preflight.json'), 'utf8'));
+  const proof = JSON.parse(await readFile(file('verification.json'), 'utf8'));
+  for (const bytes of [original + '\n', JSON.stringify(blocks, null, 2) + '\n']) {
+    await writeFile(file('collection-blocks.json'), bytes);
+    const preflight = JSON.stringify({ ...receipt, collectionBlocksFileSha256: hash('sha256', bytes) }, null, 2) + '\n';
+    await writeFile(file('preflight.json'), preflight);
+    await writeFile(file('verification.json'), JSON.stringify({ ...proof, preflightSha256: hash('sha256', preflight) }));
+    await assert.rejects(check, /Shared collection blocks differ/);
+  }
+});
+
 test('packaged archives reject incomplete or contradictory publication, scheduler and health results', async t => {
   const { file, check } = await packageFixture(t);
   const path = file('verification.json');
@@ -171,6 +189,49 @@ test('pre-package mainnet verification must identify the installed target catalo
   }
   await writeFile(path, JSON.stringify(proof));
   assert.deepEqual(await check(), { checked: 1 });
+});
+
+test('historical mainnet exports require both the supplied file and its recorded checksum', async t => {
+  const earlier = await packageFixture(t, 14);
+  assert.deepEqual(await earlier.check(), { checked: 1 });
+  await writeFile(earlier.file('supplied-input-1.json'), '{}');
+  await assert.rejects(earlier.check, /Unexpected supplied catalog input/);
+  await rm(earlier.file('supplied-input-1.json'));
+  await writeFile(earlier.file('supplied-input.json'), '{}');
+  await assert.rejects(earlier.check, /supplied-input/);
+  for (const revision of [15, 22]) {
+    const { file, check } = await packageFixture(t, revision);
+    const preflight = await readFile(file('preflight.json'));
+    const receipt = JSON.parse(preflight.toString('utf8'));
+    assert.deepEqual(await check(), { checked: 1 });
+    delete receipt.suppliedInputSha256;
+    await writeFile(file('preflight.json'), JSON.stringify(receipt));
+    await assert.rejects(check, /supplied-input/);
+    await rm(file('supplied-input.json'));
+    await assert.rejects(check, /supplied-input/);
+    await writeFile(file('preflight.json'), preflight);
+    await assert.rejects(check, /Missing catalog evidence.*supplied-input/);
+    await writeFile(file('supplied-input.json'), '{}');
+    await assert.rejects(check, /checksum mismatch.*supplied-input/);
+  }
+});
+
+test('the archive check rejects incomplete historical mainnet releases', async t => {
+  const { file, check } = await packageFixture(t, 22);
+  const path = file('verification.json');
+  const proof = JSON.parse(await readFile(path, 'utf8'));
+  for (const change of [
+    { registry: { ...proof.registry, operationPointerCleared: false } },
+    { publication: { ...proof.publication, failedEnrichment: 1 } },
+    { scheduler: undefined }, { cleanup: undefined },
+  ]) {
+    await writeFile(path, JSON.stringify({ ...proof, ...change }));
+    await assert.rejects(check, /Incomplete or inconsistent catalog release results/);
+  }
+  const { sourceSha256 } = JSON.parse(await readFile(file('preflight.json'), 'utf8'));
+  await writeFile(file('preflight.json'), JSON.stringify({ sourceSha256 }));
+  await rm(path);
+  await assert.rejects(check, /Missing installed mainnet allocation/);
 });
 
 test('pre-package mainnet policies and publication counts must match their installed definition', async t => {

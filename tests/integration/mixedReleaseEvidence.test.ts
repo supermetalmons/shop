@@ -395,6 +395,9 @@ test('a shared input conflict blocks automatic and restarted activation retries 
   run.save();
   await mkdir(archive, { recursive: true });
   for (const name of ['source.json.gz', 'manifest.json.gz']) await cp(join('releases/111k-catalog-v18', name), join(archive, name));
+  await writeFile(join(archive, 'preflight.json'), JSON.stringify({ sourceSha256: definition.sourceSha256 }));
+  const original = join(archive, 'original-input.json');
+  await writeFile(original, source(1));
   let claimed = false;
   let activated = false;
   let attempts = 0;
@@ -407,21 +410,26 @@ test('a shared input conflict blocks automatic and restarted activation retries 
         effectiveCatalogSha256: definition.predecessor.manifestSha256, effectivePackageSha256: undefined },
       preflight: async () => media,
       sleep: async ms => {
-        if (ms === 1_000) await writeFile(join(archive, 'original-input.json'), source(2));
+        if (ms === 1_000) await writeFile(original, source(2));
       },
       transport: async request => {
         if (request.action === 'activate') {
           assert.equal(++attempts, 1);
           throw new Error('Activation timed out');
         }
-        if (request.action === 'begin') claimed = true;
-        else assert.equal(request.action, 'status');
+        if (request.action === 'begin') {
+          claimed = true;
+          await rm(original);
+        } else assert.equal(request.action, 'status');
         return activated ? input.status : { ...input.status, phase: claimed ? 'prepared' : 'unstarted', complete: false,
           catalogRevision: sourceCatalogRevision, catalogUpdateId: claimed ? definition.batchId : null };
       },
     },
     finalize: evidence => finalizeMixedRelease(evidence, dependencies),
   });
+  await assert.rejects(resume(), /Missing original input/);
+  assert.equal(attempts, 0);
+  await writeFile(original, source(1));
   await assert.rejects(resume(), /Existing catalog input differs/);
   await assert.rejects(resume(), /Existing catalog input differs/);
   assert.equal(attempts, 1);

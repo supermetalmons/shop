@@ -58,6 +58,50 @@ const verificationResult = z.object({
   }),
 });
 
+function publicationMatches(counts: Counts, publication: z.infer<typeof verificationResult>['publication'], remainingCleanup: number) {
+  return publicationComplete(counts, { ...publication, generationSeeded: publication.slots, readyCount: publication.readyAtActivation,
+    futureCount: publication.futureAllocations, remainingCleanup }) &&
+    publication.publiclyReadyAtVerification + publication.hatchedAtVerification === counts.readyCount;
+}
+
+const secondsUtc = z.iso.datetime({ precision: 0 }).transform(value => Date.parse(value));
+const historicalMainnetResult = z.object({
+  activatedUtc: timestamp, verifiedUtc: secondsUtc,
+  registry: z.object({
+    state: z.literal('active'), operationPointerCleared: z.literal(true), catalogVersion: z.string(),
+    revision: z.int().positive(), catalogRevision: z.int().positive(), originalRevision: z.int().positive().optional(),
+  }),
+  publication: verificationResult.shape.publication.extend({ verificationPasses: z.int().min(2) }),
+  cleanup: z.record(z.enum([
+    'obsoleteFreeRows', 'obsoletePoolRows', 'legacyFreeRows', 'legacyPoolRows', 'temporaryCandidates',
+    'temporaryActivationCandidates', 'temporaryTraitStaging', 'temporaryFreshEggs', 'openCatalogJobs', 'openHatchJobs',
+  ]), z.literal(0)),
+  apiRollout: z.object({ workerVersionId: observedScheduler.workerVersionId }),
+  scheduler: z.object({
+    worker: z.literal(apiWorkerName), observationDeadlineUtc: timestamp,
+    successfulRuns: z.array(z.object({ utc: secondsUtc, requests: z.int().positive(), errors: z.literal(0) })),
+    verifiedInvocation: z.object({
+      scheduledUtc: timestamp, workerVersionId: observedScheduler.workerVersionId,
+      jobCount: observedScheduler.jobCount, ethereumReveal: z.literal('succeeded'),
+    }).optional(),
+  }),
+});
+
+export function requireHistoricalMainnetCompletion(counts: Counts, proof: unknown, path: string) {
+  const result = historicalMainnetResult.safeParse(proof);
+  const message = `Incomplete or inconsistent catalog release results: ${path}`;
+  assert.ok(result.success, message);
+  const { activatedUtc, verifiedUtc, publication, registry, scheduler, apiRollout } = result.data;
+  const version = Number(registry.catalogVersion.slice(6));
+  const { observationDeadlineUtc: deadline, successfulRuns, verifiedInvocation: invocation } = scheduler;
+  const observed = (utc: number) => utc >= deadline && utc <= verifiedUtc;
+  assert.ok(publicationMatches(counts, publication, 0) &&
+    (registry.originalRevision === undefined ? version < 17 : registry.revision >= registry.originalRevision + 3) &&
+    activatedUtc < deadline && successfulRuns.some(run => observed(run.utc)) &&
+    (invocation ? invocation.workerVersionId === apiRollout.workerVersionId && observed(invocation.scheduledUtc) : version < 14),
+  message);
+}
+
 export function requireArchivedCompletion(receipt: unknown, proof: unknown, path: string) {
   const counts = preflightCounts.safeParse(receipt);
   const result = verificationResult.safeParse(proof);
@@ -66,10 +110,7 @@ export function requireArchivedCompletion(receipt: unknown, proof: unknown, path
   const { readyCount, ordinaryCount, preassignedCount, totalCount, futureCount, observationUntilMs } = counts.data;
   const { publication, cleanup, scheduler, publicHealth, verifiedUtc } = result.data;
   assert.ok((totalCount > 0 || readyCount > 0) && totalCount === preassignedCount + futureCount &&
-    readyCount === preassignedCount + ordinaryCount && publicationComplete(counts.data, {
-      ...publication, generationSeeded: publication.slots, readyCount: publication.readyAtActivation,
-      futureCount: publication.futureAllocations, remainingCleanup: cleanup.remaining,
-    }) && publication.publiclyReadyAtVerification + publication.hatchedAtVerification === readyCount &&
+    readyCount === preassignedCount + ordinaryCount && publicationMatches(counts.data, publication, cleanup.remaining) &&
     scheduler.observationDeadlineUtc === observationUntilMs && observationMatches(readyCount, observationUntilMs, {
       scheduledTimeMs: scheduler.scheduledUtc, verifiedAtMs: verifiedUtc, hatched: publication.hatchedAtVerification,
       batchReadyAtCheck: publicHealth.batchReadyAtCheck, publiclyReady: publicHealth.readyListCount,

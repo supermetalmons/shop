@@ -194,9 +194,14 @@ When the batch ID or definition checksum matches an installed release, both
 must agree with that release. The check also compares the archived allocation
 counts with the quotas in the installed definition and recomputes its
 collection-block checksum from the archived ranges and target binding.
-For earlier mainnet releases, the registry version and manifest checksum in
-`verification.json` must also match the installed target.
 Separate batches may use the same target catalog.
+
+For mainnet v11–22, the checker matches the registry version and manifest
+checksum to the installed target. It checks that the registry is active,
+the operation pointer is clear, publication totals account for holder
+claims, a scheduled run succeeded after the observation deadline and all
+cleanup counters are zero. Mainnet v15–22 also require `supplied-input.json`
+and its `suppliedInputSha256` checksum in `preflight.json`.
 
 The checker derives the expected artwork and media file counts from the
 predecessor and target catalogs, including posters and painting alternates.
@@ -213,9 +218,10 @@ final verification.
 
 A shared catalog can exist before the mainnet release. The archive check
 reconstructs the target version's `collection-blocks.json` from the installed
-catalog and compares the exact bytes at the shared root. Promotion and pending
-activation retries compare that file with the reviewed package. Preserve its
-formatting because the mainnet release reuses the file in place. Once a pinned
+catalog and compares the exact bytes at every pinned root, including roots
+with mainnet receipts. The runner compares that file with the reviewed package
+before promotion and each activation request. Preserve its formatting because
+the mainnet release reuses the file in place. Once a pinned
 catalog has a release page, supplied exports or either receipt at its root,
 the check requires both receipts and verifies the full set of supplied exports.
 

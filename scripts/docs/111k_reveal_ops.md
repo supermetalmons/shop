@@ -233,9 +233,12 @@ npm run ethereum:mixed-allocation -- status --batch-id "$batch" "${target[@]}"
   another catalog activates. Conflicting installed manifests or block
   bindings stop replay. Restore the reviewed checkout before running
   repository-wide archive checks.
-- A conflict with the shared catalog input blocks activation. If the batch
-  already activated, resume it to finish verification. Preserve both inputs
-  and resolve the archive conflict before retrying local archival.
+- A conflict with the shared catalog input blocks activation. From v10 onward,
+  existing catalog directories must contain `original-input.json`, even if
+  they predate the separate checksum file. Restore missing files from the
+  reviewed archive. If the batch already activated, resume it to finish
+  verification. Preserve both inputs and resolve any conflict before
+  retrying local archival.
 - If the shared collection blocks differ, restore the exact reviewed
   `collection-blocks.json` at the catalog root before promotion or retry.
   Run `npm run check:catalog-archives` to verify the restored archive.

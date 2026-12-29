@@ -170,7 +170,7 @@ async function readCatalogReceipts(directory: string, batch: boolean) {
   const packaged = batch || distinctInput || primary ||
     ['packageSha256', 'supplied', 'collectionBlocksFileSha256', 'catalogChanges'].some(key => Object.hasOwn(receipt ?? {}, key)) ||
     Object.hasOwn(proof ?? {}, 'packageSha256') || Object.hasOwn(proof ?? {}, 'preflightSha256');
-  if (!packaged) return { receipt, proof, preflight, packaged, distinctInput };
+  if (!packaged) return { receipt, proof, preflight, packaged, distinctInput, suppliedFiles };
   assert.ok(bytes && receipt && hash('sha256', bytes) === proof?.preflightSha256, `Catalog preflight checksum mismatch: ${preflight}`);
   if (Array.isArray(receipt.supplied)) {
     const listed = new Set(receipt.supplied.map((input: { name: string }) => input?.name));
@@ -239,37 +239,49 @@ function checkInstalledAllocation(installed: Awaited<ReturnType<typeof installed
       receipt.policy?.future === counts.futureCount && proof.publication?.readyAtActivation === counts.readyCount &&
       proof.publication?.published === counts.readyCount && proof.publication?.futureAllocations === counts.futureCount;
   assert.ok(countsMatch, `Installed allocation counts differ: ${preflight}`);
-  return definition;
+  return allocation;
 }
 
 async function verifyCatalogChanges(directory: string, target: RevealAssetCatalog,
   installed: Awaited<ReturnType<typeof installedAllocations>>, batch = false) {
   const records = await readCatalogReceipts(directory, batch);
-  const definition = checkInstalledAllocation(installed, records);
+  const allocation = checkInstalledAllocation(installed, records);
+  const definition = allocation?.definition;
   const { receipt, preflight, packaged, distinctInput } = records;
+  const revision = Number(target.catalogVersion.slice(6));
   const required = (name: string) => {
     const path = join(directory, name);
     assert.ok(fileStat(path), `Missing catalog evidence: ${path}`);
     return path;
   };
   const checked = (name: string, digest: string) => verify(required(name), digest);
-  if (batch && Number(target.catalogVersion.slice(6)) < 10) {
+  if (!batch) {
+    await checkPinnedCatalogBlocks(directory, async () => {
+      const { packagedCollectionBlocks } = await import('./mixedReleasePackage.ts');
+      const collections: unknown = JSON.parse(await readFile(new URL('./reveal-assets/111k_devnet/collection-blocks.json', import.meta.url), 'utf8'));
+      validateRevealCollectionBlocks(collections);
+      const blocks = packagedCollectionBlocks(collections, computeRevealCatalogDescriptor(target), target.source);
+      return JSON.stringify(blocks, null, 2) + '\n';
+    });
+  } else if (revision < 10) {
     await checked('source.json.gz', target.source.sha256);
     await checked('manifest.json.gz', hash('sha256', JSON.stringify(target, null, 2) + '\n'));
   }
   if (!packaged) {
     if (receipt?.sourceSha256) await checked('original-input.json', receipt.sourceSha256);
-    if (receipt?.suppliedInputSha256) await checked('supplied-input.json', receipt.suppliedInputSha256);
-    if (!definition) {
-      await checkPinnedCatalogBlocks(directory, async () => {
-        const { packagedCollectionBlocks } = await import('./mixedReleasePackage.ts');
-        const installed: unknown = JSON.parse(await readFile(new URL('./reveal-assets/111k_devnet/collection-blocks.json', import.meta.url), 'utf8'));
-        validateRevealCollectionBlocks(installed);
-        const blocks = packagedCollectionBlocks(installed, computeRevealCatalogDescriptor(target), target.source);
-        return JSON.stringify(blocks, null, 2) + '\n';
-      });
-      return;
+    if (receipt && revision >= 11 && revision <= 22) {
+      assert.ok(allocation?.definition.chainId === 1, `Missing installed mainnet allocation: ${preflight}`);
+      for (const name of records.suppliedFiles) {
+        assert.equal(name, 'supplied-input.json', `Unexpected supplied catalog input: ${join(directory, name)}`);
+      }
+      if (revision >= 15 || records.suppliedFiles.length) {
+        assert.ok(typeof receipt.suppliedInputSha256 === 'string', `Missing supplied-input.json checksum: ${preflight}`);
+      }
+      const { requireHistoricalMainnetCompletion } = await import('./mixedReleaseCompletion.ts');
+      requireHistoricalMainnetCompletion(allocation.counts, records.proof, join(directory, 'verification.json'));
     }
+    if (receipt?.suppliedInputSha256 !== undefined) await checked('supplied-input.json', receipt.suppliedInputSha256);
+    if (!definition) return;
   } else {
     await checked(distinctInput ? 'batch-original-input.json' : 'original-input.json', receipt.sourceSha256);
     assert.ok(Array.isArray(receipt.supplied) && receipt.supplied.length && receipt.supplied.length <= 5, 'Invalid supplied catalog inputs.');
@@ -283,7 +295,7 @@ async function verifyCatalogChanges(directory: string, target: RevealAssetCatalo
   validateRevealAssetCatalog(target, catalog.target);
   const { getRevealCatalog } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
   const before = getRevealCatalog(catalog.predecessor.catalogVersion, catalog.predecessor.manifestSha256);
-  const totalCount = definition ? mixedAllocationCounts(definition).totalCount : receipt.totalCount;
+  const totalCount = allocation?.counts.totalCount ?? receipt.totalCount;
   assert.ok(before && before.categories.eggs.count - target.categories.eggs.count === totalCount,
     `Catalog additions differ from the preflight count: ${preflight}`);
   const path = required('collection-blocks.json');
@@ -300,7 +312,7 @@ async function verifyCatalogChanges(directory: string, target: RevealAssetCatalo
   const artists = changes && receipt.chainId === 1 ? (await import('../../shared/ethereum/mainnet111kArtists.ts')).mainnet111kArtists : undefined;
   const historicalCredits = artists && changes?.artistMappingSha256 !== artists.sha256;
   const expected = mixedCatalogChanges(before, target, blocks, historicalCredits ? undefined : artists);
-  const checks = packaged ? receipt : historicalMediaChecks(Number(target.catalogVersion.slice(6)),
+  const checks = packaged ? receipt : historicalMediaChecks(revision,
     receipt.promotionMedia, records.proof.applyMedia, receipt.definitionSha256);
   mediaReceipts(checks, expected, totalCount, receipt.definitionSha256);
   if (!changes) return;
