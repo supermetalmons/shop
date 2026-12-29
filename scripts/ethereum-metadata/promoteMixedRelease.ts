@@ -7,6 +7,7 @@ import { mixedAllocationCounts, mixedAllocationHash, mixedReleaseBlockHash, vali
 import { readOptionalFile } from '../shared/recoverableFileSet.ts';
 import { withRevealAssetImportLock } from './assetImport.ts';
 import { catalogArchivePath, readCatalogArchive } from './catalogArchive.ts';
+import { validateOwnerHatchingCatalog } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { validateRevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
 import { sha256 } from './catalog.ts';
 import { assembleMixedSource } from './mixedSource.ts';
@@ -97,9 +98,13 @@ async function legacyPromotion(source: string) {
 export async function mixedReleaseFileCommand(command: string, args: string[]) {
   const { values } = parseArgs({ args, options: {
     source: { type: 'string', multiple: true }, 'gif-receipt': { type: 'string', multiple: true },
-    policy: { type: 'string' }, bundle: { type: 'string' },
+    policy: { type: 'string' }, bundle: { type: 'string' }, 'package-sha256': { type: 'string' },
     'predecessor-source': { type: 'string' }, 'definition-sha256': { type: 'string' }, 'template-file': { type: 'string' }, write: { type: 'boolean' },
   } });
+  const packageSha256 = values['package-sha256'];
+  if (packageSha256 !== undefined && (command !== 'promote' || !/^[a-f0-9]{64}$/.test(packageSha256))) {
+    throw new Error('Package promotion requires the reviewed package digest.');
+  }
   if (command === 'promote') {
     if (values.source || values['gif-receipt']) throw new Error('Promotion uses only the frozen bundle as its artwork source.');
     if (!values.bundle || !values.write || !values['definition-sha256']) throw new Error('Promotion requires --bundle, --definition-sha256 and --write.');
@@ -121,7 +126,13 @@ export async function mixedReleaseFileCommand(command: string, args: string[]) {
           installed = true;
         }
       }
-      if (mixedAllocationHash(await json(ownerPath)) !== definition.ownerSupplementSha256) throw new Error('Owner supplement predecessor changed.');
+      const installedOwners: unknown = await json(ownerPath);
+      if (mixedAllocationHash(installedOwners) !== definition.ownerSupplementSha256) {
+        if (!packageSha256 || mixedAllocationHash(release.ownerSupplement) !== definition.ownerSupplementSha256) {
+          throw new Error('Owner supplement predecessor changed.');
+        }
+        validateOwnerHatchingCatalog(installedOwners, release.ownerSupplement);
+      }
       const current = await json(join(root, 'shared/ethereum/revealCatalog.json'));
       const { getRevealCatalog } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
       if (!getRevealCatalog(definition.predecessor.catalogVersion, definition.predecessor.manifestSha256)) throw new Error('Missing mixed predecessor catalog.');
@@ -140,12 +151,16 @@ export async function mixedReleaseFileCommand(command: string, args: string[]) {
         }
         if (installed) {
           if (current.catalogVersion === definition.target.catalogVersion) await importAssets({ check: true });
-          if (values['template-file'] === undefined) return { ...summary(definition), mediaPreflight: null };
+          if (values['template-file'] === undefined && !packageSha256) return { ...summary(definition), mediaPreflight: null };
         }
       }
-      const { preflightMixedMedia } = await import('./mixedMedia.ts');
       const template = values['template-file'] === undefined ? undefined : await readFile(values['template-file'], 'utf8');
-      const mediaPreflight = await preflightMixedMedia(definition, release.targetCatalog, fetch, template, release.collectionBlocks, release.predecessor);
+      const mediaPreflight = packageSha256
+        ? await (await import('./stageMixedRelease.ts')).preflightFrozenMixedMedia({
+          bundle: directory, definition, definitionSha256: values['definition-sha256']!, packageSha256,
+        }, fetch, template, release)
+        : await (await import('./mixedMedia.ts')).preflightMixedMedia(definition, release.targetCatalog, fetch, template,
+          release.collectionBlocks, release.predecessor);
       if (installed && retained) return { ...summary(definition), mediaPreflight };
       if (!installed) registry.push(definition);
       if (retained && current.catalogVersion !== definition.target.catalogVersion) {

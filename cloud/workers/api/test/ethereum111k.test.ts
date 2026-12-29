@@ -61,7 +61,7 @@ function relicPath(owner?: string, chainId = 31337, contractAddress = CONTRACT):
     ...(owner === undefined ? {} : { owner }) })}`;
 }
 
-function fixture(controlActive = true) {
+function fixture(controlActive = true, revealState: EthereumRevealDeployment['state'] = 'active') {
   const ops = createOpsTestDatabase();
   const registerDeployment = (chainId = 31337, contractAddress = CONTRACT, state: EthereumRevealDeployment['state'] = 'active') => {
     const id = `test-${chainId}-${contractAddress.slice(2, 10)}`;
@@ -73,7 +73,7 @@ function fixture(controlActive = true) {
         JSON.stringify({ name: '{{tokenId}}', description: '', image: 'https://cdn.lil.org/nft/111k/placeholder.png', attributes: [] }),
         '0'.repeat(64), state, NOW, NOW);
   };
-  registerDeployment();
+  registerDeployment(31337, CONTRACT, revealState);
   const failures = { quoteWrite: false, publishWrite: false, deliveryRetirementAck: false, claimRetirementAck: false };
   const databaseCalls = { requests: 0, statements: 0, limit: Infinity, claimReads: 0, claimInserts: 0 };
   const commerce = createCommerceD1Harness({ observeCall: (operation) => {
@@ -5651,15 +5651,17 @@ for (const chainId of [1, 11155111]) {
 }
 
 test('relic reads remain independent of reveal state and restrict local RPC to local environments', async () => {
-  const f = fixture();
-  try {
-    for (const state of ['provisioning', 'ready', 'active', 'paused']) {
-      f.ops.prepare('UPDATE ethereum_reveal_deployments SET state = ?').run(state);
+  for (const state of ['provisioning', 'ready', 'active', 'paused'] as const) {
+    const f = fixture(true, state);
+    try {
       f.state.saleActive = state === 'paused';
       const result = await f.request<EthereumRelicStatus>(relicPath());
       assert.equal(result.response.status, 200, state);
       assert.equal(result.body.saleActive, state === 'paused');
-    }
+    } finally { f.close(); }
+  }
+  const f = fixture(true, 'paused');
+  try {
     f.env.ETHEREUM_111K_CHAIN_ID = '11155111';
     f.state.calls.length = 0;
     assert.equal((await f.request(relicPath())).response.status, 400);

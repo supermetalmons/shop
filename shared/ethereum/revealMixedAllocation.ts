@@ -2,9 +2,10 @@ import { MIXED_ALLOCATION_GROUPS, MIXED_ALLOCATION_PREDECESSOR, MIXED_OWNER_PRED
 import { sha256Text } from '../sha256.ts';
 import { ethereumMetadataBaseUri } from './config.ts';
 import { validateOwnerHatchingCatalog } from './ownerHatchingCatalog.ts';
-import { validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import { isRevealCatalogDescriptor, sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 import { revealCatalogAdditions } from './revealCatalogUpdate.ts';
-import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks, type RevealCollectionBlocks } from './revealCollectionBlocks.ts';
+import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks,
+  type RevealCollectionBlockCategory, type RevealCollectionBlocks } from './revealCollectionBlocks.ts';
 
 export type MixedAllocationArtwork = { category: 'painting' | 'animated' | 'video' | '3d'; assetId: number };
 export type MixedAllocationGroup = {
@@ -39,11 +40,6 @@ function record(value: unknown, fields: readonly string[]): value is Record<stri
     Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
 }
 
-function descriptor(value: unknown): value is RevealAssetCatalogDescriptor {
-  return record(value, ['catalogVersion', 'manifestSha256']) && typeof value.catalogVersion === 'string' && VERSION.test(value.catalogVersion) &&
-    typeof value.manifestSha256 === 'string' && SHA256.test(value.manifestSha256);
-}
-
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
@@ -53,7 +49,7 @@ export function validateMixedAllocationDefinition(value: unknown): asserts value
   const identity = ['batchId', 'deploymentId', 'chainId', 'contractAddress', 'metadataBaseUri', 'deploymentBlock', 'originCatalogVersion', 'ordinaryCount'];
   if (!record(value, ['version', 'sourceSha256', 'predecessor', 'target', 'ownerSupplementSha256', 'collectionBlocksSha256', 'groups', ...(v2 ? identity : [])]) ||
     !v2 && value.version !== 1 || ![value.sourceSha256, value.ownerSupplementSha256, value.collectionBlocksSha256].every(hash => typeof hash === 'string' && SHA256.test(hash)) ||
-    !descriptor(value.predecessor) || !descriptor(value.target) || !Array.isArray(value.groups)) throw new Error('Invalid mixed allocation definition.');
+    !isRevealCatalogDescriptor(value.predecessor) || !isRevealCatalogDescriptor(value.target) || !Array.isArray(value.groups)) throw new Error('Invalid mixed allocation definition.');
   if (v2 && (typeof value.batchId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value.batchId) ||
     typeof value.deploymentId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value.deploymentId) ||
     ![1, 11155111].includes(Number(value.chainId)) || typeof value.chainId !== 'number' ||
@@ -84,43 +80,53 @@ export function validateMixedAllocationDefinition(value: unknown): asserts value
   }
   const definition = value as unknown as MixedAllocationDefinition;
   const { readyCount, totalCount, futureCount } = mixedAllocationCounts(definition);
-  const sameCatalog = definition.predecessor.catalogVersion === definition.target.catalogVersion &&
-    definition.predecessor.manifestSha256 === definition.target.manifestSha256;
+  const sameCatalog = sameRevealCatalog(definition.predecessor, definition.target);
   if ([...pools.values()].some(pool => pool.size < pool.ownerCount) || totalCount > 111_111 ||
     (!v2 && (!readyCount || !futureCount)) || v2 && (!readyCount && !totalCount || readyCount > 2000) ||
     (totalCount ? Number(definition.target.catalogVersion.slice(6)) <= Number(definition.predecessor.catalogVersion.slice(6)) : !sameCatalog)) throw new Error('Invalid mixed allocation totals or target.');
 }
 
-export function mixedReleaseBlockHash(blocks: RevealCollectionBlocks, target: RevealAssetCatalogDescriptor): string {
-  const binding = blocks.catalogs.find(catalog => catalog.catalogVersion === target.catalogVersion && catalog.manifestSha256 === target.manifestSha256);
+export function mixedReleaseBlockData(blocks: RevealCollectionBlocks, target: RevealAssetCatalogDescriptor) {
+  const binding = blocks.catalogs.find(catalog => sameRevealCatalog(catalog, target));
   if (!binding) throw new Error('Mixed release collection block binding is missing.');
-  const ranges = Object.fromEntries((['painting', 'video', '3d', 'animated'] as const).map(category => {
+  const ranges = (category: RevealCollectionBlockCategory) => {
     const selected: Array<[number, string]> = [];
     const count = binding.counts[category];
     if (count) for (const [end, label] of blocks.ranges[category]) {
       selected.push([Math.min(end, count), label]);
       if (end >= count) break;
     }
-    return [category, selected];
-  }));
-  return mixedAllocationHash({ binding, ranges });
+    return selected;
+  };
+  return { binding, ranges: { painting: ranges('painting'), video: ranges('video'), '3d': ranges('3d'), animated: ranges('animated') } };
+}
+
+export function mixedReleaseBlockHash(blocks: RevealCollectionBlocks, target: RevealAssetCatalogDescriptor): string {
+  return mixedAllocationHash(mixedReleaseBlockData(blocks, target));
+}
+
+export function mixedOwnerBatches<T>(supplement: { batches: readonly T[] }, expectedSha256: string) {
+  for (let length = supplement.batches.length; length > 0; length--) {
+    const batches = supplement.batches.slice(0, length);
+    if (mixedAllocationHash({ ...supplement, batches }) === expectedSha256) return batches;
+  }
 }
 
 export function validateMixedAllocationRelease(definition: MixedAllocationDefinition, predecessor: RevealAssetCatalog, target: RevealAssetCatalog,
   blocks: unknown, supplement: unknown): void {
   validateMixedAllocationDefinition(definition);
+  validateRevealAssetCatalog(predecessor, definition.predecessor);
+  validateRevealAssetCatalog(target, definition.target);
+  validateRevealCollectionBlocks(blocks);
+  validateOwnerHatchingCatalog(supplement);
+  const lookup = selectRevealCollectionBlocks(blocks, definition.target);
+  if (!lookup) throw new Error('Mixed allocation supplements do not match the release.');
   if (definition.version === 2) {
-    validateRevealAssetCatalog(predecessor, definition.predecessor);
-    validateRevealAssetCatalog(target, definition.target);
     if (definition.ordinaryCount > predecessor.importSettings.availableEggs - predecessor.categories.eggs.count) {
       throw new Error('Insufficient fresh egg media in the predecessor catalog.');
     }
-    validateRevealCollectionBlocks(blocks);
-    validateOwnerHatchingCatalog(supplement);
-    const lookup = selectRevealCollectionBlocks(blocks, definition.target);
-    const ownerPrefix = supplement.batches.some((_, index) =>
-      mixedAllocationHash({ ...supplement, batches: supplement.batches.slice(0, index + 1) }) === definition.ownerSupplementSha256);
-    if (!lookup || !ownerPrefix || mixedReleaseBlockHash(blocks, definition.target) !== definition.collectionBlocksSha256) throw new Error('Mixed allocation supplements do not match the release.');
+    const ownerPrefix = mixedOwnerBatches(supplement, definition.ownerSupplementSha256);
+    if (!ownerPrefix || mixedReleaseBlockHash(blocks, definition.target) !== definition.collectionBlocksSha256) throw new Error('Mixed allocation supplements do not match the release.');
     const additions = definition.groups.length ? revealCatalogAdditions(predecessor, target) : [];
     const remaining = new Set(additions.map(asset => asset.category + '/' + asset.assetId));
     for (const group of definition.groups) {
@@ -139,20 +145,15 @@ export function validateMixedAllocationRelease(definition: MixedAllocationDefini
       return actual.category !== expected.category || actual.collectionBlock !== expected.collectionBlock ||
         actual.firstId !== expected.firstId || actual.lastId !== expected.lastId || actual.ownerCount !== expected.ownerCount;
     }))) throw new Error('Mixed allocation groups differ from the reviewed split.');
-  validateRevealAssetCatalog(predecessor, definition.predecessor);
-  validateRevealAssetCatalog(target, definition.target);
-  validateRevealCollectionBlocks(blocks);
-  validateOwnerHatchingCatalog(supplement);
   if (definition.predecessor.manifestSha256 === MIXED_ALLOCATION_PREDECESSOR.manifestSha256 &&
     mixedAllocationHash({ ...supplement, batches: supplement.batches.slice(0, -1) }) !== MIXED_OWNER_PREDECESSOR_SHA256) {
     throw new Error('Mixed allocation changed a previous owner-hatching batch.');
   }
-  const lookup = selectRevealCollectionBlocks(blocks, definition.target);
   const batch = supplement.batches.at(-1)!;
-  if (batch.allocation !== 'mixed' || batch.target?.catalogVersion !== definition.target.catalogVersion || batch.target.manifestSha256 !== definition.target.manifestSha256 ||
-    mixedAllocationHash(blocks) !== definition.collectionBlocksSha256 || blocks.source.sha256 !== target.source.sha256 || !lookup ||
+  if (batch.allocation !== 'mixed' || !sameRevealCatalog(batch.target, definition.target) ||
+    mixedAllocationHash(blocks) !== definition.collectionBlocksSha256 || blocks.source.sha256 !== target.source.sha256 ||
     mixedAllocationHash(supplement) !== definition.ownerSupplementSha256 || batch.source.sha256 !== definition.sourceSha256 ||
-    batch.predecessor.catalogVersion !== definition.predecessor.catalogVersion || batch.predecessor.manifestSha256 !== definition.predecessor.manifestSha256) {
+    !sameRevealCatalog(batch.predecessor, definition.predecessor)) {
     throw new Error('Mixed allocation supplements do not match the release.');
   }
   const ordinary = revealCatalogAdditions(predecessor, target);

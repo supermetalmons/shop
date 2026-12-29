@@ -5,7 +5,8 @@ import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegis
 import type { ReplacementRelease, ReplacementSnapshot } from '../../../../scripts/shared/ethereum111kReplacementCleanup.ts';
 
 const current = getRevealCatalog('111k-v5')!;
-const registry = `const catalogs=${JSON.stringify([current, { ...current, catalogVersion: '111k-v4' }])};
+const registry = `export * from ${JSON.stringify(new URL('../../../../shared/ethereum/revealCatalogRegistry.ts?original', import.meta.url).href)};
+  const catalogs=${JSON.stringify([current, { ...current, catalogVersion: '111k-v4' }])};
   export function getRevealCatalog(version) { return catalogs.find(row=>row.catalogVersion===version); }`;
 const hooks = registerHooks({ resolve(specifier, context, next) {
   assert.ok(!specifier.endsWith('/111k-deployment.mjs'), 'Catalog validation must work without the Ethereum deployment tools');

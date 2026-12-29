@@ -15,6 +15,8 @@ export type EthereumRevealDeployment = {
   metadataBaseUri: string;
   deploymentBlock: number;
   catalogVersion: string;
+  originManifestSha256?: string;
+  originCollectionBlocksSha256?: string;
   templateJson: string;
   templateSha256: string;
   state: 'provisioning' | 'ready' | 'active' | 'paused';
@@ -26,12 +28,20 @@ export type EthereumRevealDeployment = {
   lastError: string | null;
   effectiveCatalogVersion?: string | null;
   effectiveCatalogSha256?: string | null;
+  effectivePackageSha256?: string;
   catalogRevision?: number;
   catalogUpdateId?: string | null;
   catalogUpdateStartedAtMs?: number | null;
   retiredAtMs?: number | null;
   replacementDeploymentId?: string | null;
 };
+
+type DeploymentScope = Pick<EthereumRevealDeployment, 'deploymentId' | 'chainId' | 'contractAddress' | 'metadataBaseUri' | 'deploymentBlock'>;
+
+export function sameRevealDeployment(left: DeploymentScope, right: DeploymentScope): boolean {
+  return left.deploymentId === right.deploymentId && left.chainId === right.chainId && left.contractAddress === right.contractAddress &&
+    left.metadataBaseUri === right.metadataBaseUri && left.deploymentBlock === right.deploymentBlock;
+}
 
 type RegistryStatement = {
   bind(...values: unknown[]): RegistryStatement;
@@ -64,6 +74,14 @@ export function parseEthereumRevealDeployment(row: Record<string, unknown>): Eth
   const replacementDeploymentId = row.replacement_deployment_id ?? null;
   const effectiveCatalogVersion = row.effective_catalog_version ?? null;
   const effectiveCatalogSha256 = row.effective_catalog_sha256 ?? null;
+  const packageHash = row.effective_package_sha256;
+  const originManifest = row.origin_manifest_sha256;
+  const originBlocks = row.origin_collection_blocks_sha256;
+  if ((originManifest == null) !== (originBlocks == null) ||
+    originManifest != null && (typeof originManifest !== 'string' || !/^[a-f0-9]{64}$/.test(originManifest)) ||
+    originBlocks != null && (typeof originBlocks !== 'string' || !/^[a-f0-9]{64}$/.test(originBlocks))) {
+    throw new Error('Invalid reveal origin catalog.');
+  }
   const catalogRevision = integer(row.catalog_revision ?? 0);
   const catalogUpdateId = row.catalog_update_id ?? null;
   const catalogUpdateStartedAtMs = row.catalog_update_started_at_ms == null ? null : integer(row.catalog_update_started_at_ms, 1);
@@ -73,6 +91,7 @@ export function parseEthereumRevealDeployment(row: Record<string, unknown>): Eth
     (catalogUpdateId === null) !== (catalogUpdateStartedAtMs === null) ||
     catalogUpdateId !== null && (typeof catalogUpdateId !== 'string' || !ETHEREUM_REVEAL_DEPLOYMENT_ID.test(catalogUpdateId)) ||
     catalogUpdateId !== null && retiredAtMs !== null ||
+    packageHash != null && (typeof packageHash !== 'string' || !/^[a-f0-9]{64}$/.test(packageHash) || !catalogRevision) ||
     catalogRevision > 0 && effectiveCatalogVersion === null) throw new Error('Invalid reveal catalog update.');
   if ((retiredAtMs === null) !== (replacementDeploymentId === null) ||
     replacementDeploymentId !== null && (typeof replacementDeploymentId !== 'string' ||
@@ -89,11 +108,13 @@ export function parseEthereumRevealDeployment(row: Record<string, unknown>): Eth
   return {
     deploymentId: row.deployment_id, dropId: row.drop_id, chainId, contractAddress: address, metadataBaseUri,
     deploymentBlock: integer(row.deployment_block), catalogVersion: row.catalog_version,
+    ...(originManifest != null && originBlocks != null && { originManifestSha256: originManifest, originCollectionBlocksSha256: originBlocks }),
     templateJson: row.template_json, templateSha256: row.template_sha256,
     state: row.state as EthereumRevealDeployment['state'], revision: integer(row.revision, 1),
     createdAtMs: integer(row.created_at_ms), updatedAtMs: integer(row.updated_at_ms),
     activatedAtMs: timestamp(row.activated_at_ms), provisionedAtMs: timestamp(row.provisioned_at_ms), lastError: row.last_error as string | null,
     effectiveCatalogVersion: effectiveCatalogVersion as string | null, effectiveCatalogSha256: effectiveCatalogSha256 as string | null,
+    ...(packageHash != null ? { effectivePackageSha256: packageHash as string } : {}),
     catalogRevision, catalogUpdateId: catalogUpdateId as string | null, catalogUpdateStartedAtMs,
     ...(retiredAtMs !== null ? { retiredAtMs, replacementDeploymentId: replacementDeploymentId as string } : {}),
   };

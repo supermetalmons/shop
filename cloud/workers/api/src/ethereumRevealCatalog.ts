@@ -1,12 +1,12 @@
 import { ethereumCrateFromTokenId, ethereumItemDisplayIdMaximum } from '../../../../shared/ethereum/protocol.js';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import type { EthereumArtworkAttribute, EthereumArtworkCategory, EthereumRevealedArtwork, EthereumRevealObservation } from '../../../../shared/ethereum/reveal.js';
-import { getCurrentRevealCatalog, getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
+import { getCurrentRevealCatalog, getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
-import { getMainnet111kArtists, isMainnet111kArtistDeployment, withMainnet111kArtistTraits } from '../../../../shared/ethereum/mainnet111kArtists.js';
+import { getMainnet111kArtists, type Mainnet111kArtistLookup, isMainnet111kArtistDeployment, withMainnet111kArtistTraits } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import { lookupRevealCollectionBlock, type RevealCollectionBlockLookup } from '../../../../shared/ethereum/revealCollectionBlocks.js';
-import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
+import { bundledRevealOrigin, revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 
 export function revealCategoryCounts(catalog: { categories: Record<'eggs' | 'paintings' | 'videos' | '3d' | 'animated', { count: number }> }) { return {
   egg: catalog.categories.eggs.count,
@@ -23,6 +23,15 @@ export function revealDeploymentCatalog(deployment: Pick<EthereumRevealDeploymen
 }
 
 export function isSupportedRevealDeployment(deployment: EthereumRevealDeployment): boolean {
+  if (deployment.originManifestSha256 || deployment.originCollectionBlocksSha256) {
+    const origin = bundledRevealOrigin(deployment.catalogVersion);
+    if (!origin || origin.manifestSha256 !== deployment.originManifestSha256 ||
+      origin.collectionBlocksSha256 !== deployment.originCollectionBlocksSha256) return false;
+  }
+  if (deployment.effectivePackageSha256) {
+    return Boolean(deployment.effectiveCatalogVersion && deployment.effectiveCatalogSha256 && deployment.catalogRevision &&
+      getRevealCatalogDescriptor(deployment.catalogVersion));
+  }
   return Boolean(getRevealCatalog(deployment.effectiveCatalogVersion ?? deployment.catalogVersion, deployment.effectiveCatalogSha256 ?? undefined));
 }
 export const REVEAL_ARTWORK_COUNT = ethereumItemDisplayIdMaximum('artwork');
@@ -53,10 +62,11 @@ type RevealArtworkInput = {
   deployment?: Pick<EthereumRevealDeployment, 'chainId' | 'dropId'>;
   ownerHatching?: boolean;
   allocatedEgg?: boolean;
+  artists?: Mainnet111kArtistLookup;
 };
 
 function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean, preparedBlocks?: RevealCollectionBlockLookup): {
-  artwork: EthereumRevealedArtwork; metadataJson: string; placeholderJson: string;
+  artwork: EthereumRevealedArtwork; metadataJson: string; placeholderJson: string; collectionBlock: string | null;
 } {
   const template = JSON.parse(input.templateJson.replaceAll('{{tokenId}}', input.tokenId).replaceAll('{{displayId}}', input.tokenId)) as {
     name: string; description?: string; image: string; attributes?: EthereumArtworkAttribute[];
@@ -67,6 +77,7 @@ function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean
   const description = input.category === 'egg' ? 'a unrevealed gan egg. what will hatch from it?' : template.description;
   let attributes = [...(template.attributes || []).filter(attribute => attribute.trait_type !== 'type'),
     { trait_type: 'type', value: input.category }];
+  let collectionBlock = null;
   if (includeCollectionBlock && input.category !== 'egg') {
     const grail = input.ownerHatching ? getOwnerHatchingGrail(input.category, input.assetId) : undefined;
     let blocks = preparedBlocks ?? collectionBlockLookups.get(selected);
@@ -74,14 +85,16 @@ function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean
       blocks = revealCollectionBlocks(computeRevealCatalogDescriptor(selected));
       collectionBlockLookups.set(selected, blocks);
     }
-    const block = grail?.collectionBlock ?? lookupRevealCollectionBlock(blocks, input.category, input.assetId);
-    if (!block) throw new Error('Reveal collection block is unavailable.');
+    collectionBlock = grail?.collectionBlock ?? lookupRevealCollectionBlock(blocks, input.category, input.assetId);
+    if (!collectionBlock) throw new Error('Reveal collection block is unavailable.');
+    const lookup = input.artists?.get ?? getMainnet111kArtists;
     attributes = input.deployment && isMainnet111kArtistDeployment(input.deployment)
-      ? withMainnet111kArtistTraits(attributes, block, getMainnet111kArtists(block, input.category, input.assetId))
-      : [{ trait_type: 'collection block', value: block }, ...attributes.filter(attribute => attribute.trait_type !== 'collection block')];
+      ? withMainnet111kArtistTraits(attributes, collectionBlock, lookup(collectionBlock, input.category, input.assetId))
+      : [{ trait_type: 'collection block', value: collectionBlock }, ...attributes.filter(attribute => attribute.trait_type !== 'collection block')];
   }
   const metadata = { ...template, name, description, ...media, attributes, category: input.category, revealStatus: 'revealed' as const };
   return {
+    collectionBlock,
     artwork: { tokenId: input.tokenId, crateTokenId: input.crateTokenId, category: input.category,
       name, ...(description !== undefined ? { description } : {}),
       ...media, attributes, observation: input.observation },

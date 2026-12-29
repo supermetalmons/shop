@@ -21,7 +21,8 @@ target.categories.videos.count += 2;
 target.categories.videos.aspectRatioIndexById = [...target.categories.videos.aspectRatioIndexById!, 0, 0];
 registerRevealCollectionBlocksFixture(target, 'Replacement artwork');
 const catalogs = [ancestor, source, target].map(manifest => ({ manifest, descriptor: computeRevealCatalogDescriptor(manifest) }));
-const registry = `const catalogs=${JSON.stringify(catalogs)};
+const registry = `export * from ${JSON.stringify(new URL('../../../../shared/ethereum/revealCatalogRegistry.ts?original', import.meta.url).href)};
+  const catalogs=${JSON.stringify(catalogs)};
   export function getCurrentRevealCatalog() { return catalogs.at(-1).manifest; }
   export function getRevealCatalog(version,hash) { const entry=catalogs.find(row=>row.manifest.catalogVersion===version);
     return entry && (hash===undefined || hash===entry.descriptor.manifestSha256) ? entry.manifest : undefined; }

@@ -2,7 +2,7 @@ import { currentTwinDeployment } from './ethereumTwinMetadata.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
 import { duplicateCorrectionDefinition, duplicateCorrectionDefinitionSha256 } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
 import { parseDuplicateCorrectionRequest, requireDuplicateCorrectionScope, type DuplicateCorrectionResult } from '../../../../shared/ethereum/duplicateCorrection.js';
-import { readEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
+import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealInspection, EthereumRevealMaintenanceRequest, EthereumRevealPurgeResult,
   EthereumRevealReplacementInspection, EthereumRevealRetirementResult,
@@ -10,12 +10,11 @@ import type { EthereumRevealAttributeBackfillPage, EthereumRevealInspection, Eth
 import type { EthereumRevealObject } from './ethereumRevealObject.js';
 import { parseRevealAttributeBackfillRequest, parseRevealMaintenanceRequest, parseRevealReplacementRequest, parseRevealRetirementRequest,
   requireAttributeBackfillDeployment, requireRetiredRevealDeployment, requireRevealReplacement, requireRevealRetirementPair, requireRevealCancellationPair,
-  revealMaintenanceIdentity } from './ethereumRevealMaintenanceSupport.js';
+  readRevealMaintenanceDeployment, revealMaintenanceIdentity } from './ethereumRevealMaintenanceSupport.js';
 import { acquireRevealCommerceFence, requireCancelableRevealFence, resolveRevealCommerceFence } from './ethereumRevealCommerceFence.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { verifyRevealDeployment } from './ethereumRevealChain.js';
 import { parseCatalogUpdateRequest } from './ethereumRevealCatalogUpdate.js';
-import { ETHEREUM_REVEAL_DEPLOYMENTS_SQL, parseEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { EthereumRevealCatalogUpdateResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { parseRelicImagesRequest, type RelicImagesResult } from '../../../../shared/ethereum/relicImages.js';
 import { requireRelicImagesDeployment } from './ethereumRelicImages.js';
@@ -23,13 +22,15 @@ import { parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
 import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 
-import { getInstalledMixedAllocation } from '../../../../shared/ethereum/installedMixedAllocation.js';
-import { requireMixedDeployment } from './ethereumMixedAllocationOperation.js';
-import { parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
+import { parseStageMixedReleaseRequest, type StageMixedReleaseReceipt, parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { parseArtistMetadataRequest, type ArtistMetadataPage } from '../../../../shared/ethereum/artistMetadataMaintenance.js';
 import { currentArtistMetadataDeployment } from './ethereumArtistMetadata.js';
 
 export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
+  #coordinator(deployment: EthereumRevealDeployment) {
+    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
+  }
+
   async artistMetadata(value: unknown): Promise<ArtistMetadataPage> {
     const request = parseArtistMetadataRequest(value);
     const deployment = await currentArtistMetadataDeployment(this.env.OPS_DB, request);
@@ -38,13 +39,13 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
       try { await raceWithSignal(verifyRevealDeployment(this.env, deployment, timeout.signal), timeout.signal); }
       finally { timeout.dispose(); }
     }
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).artistMetadata(deployment, request);
+    return this.#coordinator(deployment).artistMetadata(deployment, request);
   }
 
   async twinMetadata(value: unknown): Promise<TwinMetadataMaintenanceResult> {
     const request = parseTwinMetadataRequest(value);
-    const row = await currentTwinDeployment(this.env.OPS_DB,request);
-    return this.env.ETHEREUM_REVEAL.getByName(`${row.chainId}:${row.contractAddress}`).twinMetadata(row,request);
+    const row = await currentTwinDeployment(this.env.OPS_DB, request);
+    return this.#coordinator(row).twinMetadata(row, request);
   }
 
   async duplicateCorrection(value: unknown): Promise<DuplicateCorrectionResult> {
@@ -52,37 +53,39 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const request = parseDuplicateCorrectionRequest(value, definition, duplicateCorrectionDefinitionSha256);
     const deployment = await readEthereumRevealDeployment(this.env.OPS_DB, definition);
     requireDuplicateCorrectionScope(deployment, definition);
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).duplicateCorrection(deployment, request);
+    return this.#coordinator(deployment).duplicateCorrection(deployment, request);
+  }
+
+  async #mixedDeployment(request: { deploymentId: string }) {
+    const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId, true);
+    if (deployment.retiredAtMs != null || deployment.state !== 'active') throw new Error('Mixed allocation deployment is inactive.');
+    return deployment;
+  }
+
+  async stageMixedRelease(value: unknown): Promise<StageMixedReleaseReceipt> {
+    const request = parseStageMixedReleaseRequest(value);
+    const deployment = await this.#mixedDeployment(request);
+    return this.#coordinator(deployment).stageMixedRelease(deployment, request);
   }
 
   async mixedAllocation(value: unknown): Promise<MixedAllocationMaintenanceResult> {
     const request = parseMixedAllocationMaintenanceRequest(value);
-    const row = await this.env.OPS_DB.prepare(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id=?`)
-      .bind(request.deploymentId).first<Record<string, unknown>>();
-    if (!row) throw new Error('Mixed allocation deployment is not registered.');
-    const deployment = parseEthereumRevealDeployment(row);
-    requireMixedDeployment(deployment, getInstalledMixedAllocation(request.batchId).definition);
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).mixedAllocationOperation(deployment, request);
+    const deployment = await this.#mixedDeployment(request);
+    return this.#coordinator(deployment).mixedAllocationOperation(deployment, request);
   }
 
   async ownerHatching(value: unknown): Promise<OwnerHatchingMaintenanceResult> {
     const request = parseHistoricalOwnerHatchingRequest(value);
-    const row = await this.env.OPS_DB.prepare(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id=?`)
-      .bind(request.deploymentId).first<Record<string, unknown>>();
-    if (!row) throw new Error('Owner hatching deployment is not registered.');
-    const deployment = parseEthereumRevealDeployment(row);
+    const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
     if (deployment.retiredAtMs != null) throw new Error('Owner hatching deployment is retired.');
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).ownerHatchingOperation(deployment, request);
+    return this.#coordinator(deployment).ownerHatchingOperation(deployment, request);
   }
 
   async rebuildEmptyPool(value: unknown): Promise<EthereumRevealEmptyPoolResult> {
     const request = parseEmptyPoolRequest(value);
-    const row = await this.env.OPS_DB.prepare(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id=?`)
-      .bind(request.deploymentId).first<Record<string, unknown>>();
-    if (!row) throw new Error('Empty-pool deployment is not registered.');
-    const deployment = parseEthereumRevealDeployment(row);
+    const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
     if (deployment.chainId !== 1 || deployment.retiredAtMs != null) throw new Error('Empty-pool rebuild requires a retained mainnet deployment.');
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).rebuildEmptyPool(deployment, request);
+    return this.#coordinator(deployment).rebuildEmptyPool(deployment, request);
   }
 
   async relicImages(value: unknown): Promise<RelicImagesResult> {
@@ -100,12 +103,9 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
 
   async catalogUpdate(value: unknown): Promise<EthereumRevealCatalogUpdateResult> {
     const request = parseCatalogUpdateRequest(value);
-    const row = await this.env.OPS_DB.prepare(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id=?`)
-      .bind(request.deploymentId).first<Record<string, unknown>>();
-    if (!row) throw new Error('Catalog deployment is not registered.');
-    const deployment = parseEthereumRevealDeployment(row);
+    const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
     if (deployment.retiredAtMs != null) throw new Error('Retired deployments cannot receive catalog updates.');
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).catalogUpdate(deployment, request);
+    return this.#coordinator(deployment).catalogUpdate(deployment, request);
   }
 
   async backfillAttributes(value: unknown): Promise<EthereumRevealAttributeBackfillPage> {
@@ -116,7 +116,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
       try { await raceWithSignal(verifyRevealDeployment(this.env, deployment, timeout.signal), timeout.signal); }
       finally { timeout.dispose(); }
     }
-    return this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`).backfillAttributes(request);
+    return this.#coordinator(deployment).backfillAttributes(request);
   }
 
   async purgeRetired(value: unknown): Promise<EthereumRevealPurgeResult> {
@@ -132,8 +132,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const timeout = createTimedAbortScope(undefined, { timeoutMs: 55_000, timeoutMessage: 'Replacement inspection timed out.' });
     try {
       const deployment = await raceWithSignal(requireRevealReplacement(this.env, request), timeout.signal);
-      return await raceWithSignal(this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`)
-        .inspectReplacement(request), timeout.signal);
+      return await raceWithSignal(this.#coordinator(deployment).inspectReplacement(request), timeout.signal);
     } finally { timeout.dispose(); }
   }
 
@@ -150,8 +149,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
         }
         return current;
       };
-      await raceWithSignal(this.env.ETHEREUM_REVEAL.getByName(`${pair.replacement.chainId}:${pair.replacement.contractAddress}`)
-        .inspectReplacement(replacementRequest), timeout.signal);
+      await raceWithSignal(this.#coordinator(pair.replacement).inspectReplacement(replacementRequest), timeout.signal);
       if (!pair.replay) {
         await verifyRevealDeployment(this.env, pair.replacement, timeout.signal);
         await raceWithSignal(acquireRevealCommerceFence(this.env.COMMERCE_DB, request, pair.deployment, pair.replacement), timeout.signal);
@@ -178,7 +176,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
       pair = await raceWithSignal(readPair(), timeout.signal);
       if (!pair.replay || pair.deployment.retiredAtMs == null) throw new Error('Reveal retirement could not be confirmed.');
       await raceWithSignal(resolveRevealCommerceFence(this.env.COMMERCE_DB, request, pair.deployment, pair.replacement, 'retired'), timeout.signal);
-      const operation = this.env.ETHEREUM_REVEAL.getByName(`${pair.deployment.chainId}:${pair.deployment.contractAddress}`)
+      const operation = this.#coordinator(pair.deployment)
         .quiesceRetired({ deploymentId: pair.deployment.deploymentId, expectedRevision: pair.deployment.revision });
       this.ctx.waitUntil(operation.then(() => undefined, () => undefined));
       await raceWithSignal(operation, timeout.signal);
@@ -219,7 +217,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const timeout = createTimedAbortScope(undefined, { timeoutMs: 55_000, timeoutMessage: 'Reveal maintenance timed out.' });
     try {
       const deployment = await raceWithSignal(requireRetiredRevealDeployment(this.env, request), timeout.signal);
-      const object = this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
+      const object = this.#coordinator(deployment);
       const operation = invoke(object, request);
       this.ctx.waitUntil(operation.then(() => undefined, () => undefined));
       return await raceWithSignal(operation, timeout.signal);

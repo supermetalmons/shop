@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { syncParentDirectory, writeDurableFile, type DurableFileIo } from './shared/durableFile.ts';
 
 const prefix = '| 111K mainnet artwork catalog | ';
 const firstVerifiedVersion = 11;
@@ -71,14 +72,18 @@ function updatedIndex(source: string, catalogs: Map<number, string>) {
   return rows.join('');
 }
 
-export function updateReleaseIndex(root: string, mode: '--check' | '--write') {
+export function updateReleaseIndex(root: string, mode: '--check' | '--write', io: Partial<DurableFileIo> = {}) {
   const releases = join(root, 'releases');
   const index = join(releases, 'README.md');
   const current = readFileSync(index, 'utf8');
   const updated = updatedIndex(current, completedCatalogs(releases));
-  if (current === updated) return;
+  if (current === updated) {
+    if (mode === '--write') syncParentDirectory(index, io);
+    return;
+  }
   if (mode === '--check') throw new Error('Release index is stale. Run npm run generate:release-index.');
-  writeFileSync(index, updated);
+  writeDurableFile({ filePath: index, source: updated, mode: 'replace', permissions: statSync(index).mode & 0o777,
+    verificationMessage: 'Could not verify the release index.' }, io);
 }
 
 if (import.meta.main) {

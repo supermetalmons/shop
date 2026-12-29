@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempDisposableSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { fstatSync, fsyncSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -72,4 +72,41 @@ test('duplicate links and missing release pages fail without rewriting the index
   unlinkSync(join(add(16), 'README.md'));
   assert.throws(write, /release page/);
   assert.equal(read(), duplicate);
+});
+
+test('an interrupted index write preserves the prior file for offline replay', () => {
+  using directory = mkdtempDisposableSync(join(tmpdir(), 'release-index-'));
+  const { add, read, check, write } = fixture(directory.path);
+  add(16);
+  assert.throws(() => updateReleaseIndex(directory.path, '--write', {
+    writeFileSync(file) {
+      writeFileSync(file, '# Releases');
+      throw new Error('disk full');
+    },
+  }), /disk full/);
+  assert.equal(read(), initial);
+  assert.ok(!readdirSync(join(directory.path, 'releases')).some(name => name.endsWith('.tmp')));
+  write();
+  assert.equal(read(), initial.replace(historical, latest + ', ' + historical));
+  check();
+});
+
+test('index replay retries a failed directory sync after a successful rename', () => {
+  using directory = mkdtempDisposableSync(join(tmpdir(), 'release-index-'));
+  const { add, read, check } = fixture(directory.path);
+  add(16);
+  const syncs: string[] = [];
+  const write = () => updateReleaseIndex(directory.path, '--write', {
+    fsyncSync(fd) {
+      const parent = fstatSync(fd).isDirectory();
+      syncs.push(parent ? 'directory' : 'file');
+      if (parent && syncs.length === 2) throw new Error('sync interrupted');
+      fsyncSync(fd);
+    },
+  });
+  assert.throws(write, /sync interrupted/);
+  assert.equal(read(), initial.replace(historical, latest + ', ' + historical));
+  write();
+  assert.deepEqual(syncs, ['file', 'directory', 'directory']);
+  check();
 });

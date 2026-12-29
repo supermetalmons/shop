@@ -16,6 +16,8 @@ import { parseRelicReservation, relicReservation, validateRelicReservationSkip, 
 import { deploymentGas, matchingRuntime, validateDeploymentBalance, validateDeploymentGasPrice } from './pre111k-deployment.mjs';
 import { verify111kCollectionURI } from './111k-verification.mjs';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
+import { createAsyncD1MaintenanceQuery } from '../../../scripts/shared/asyncD1MaintenanceQuery.ts';
+import { sqlString } from '../../../scripts/shared/commerceD1Maintenance.ts';
 import { default111kReleaseDirectory, record111kReleaseLocation, resolve111kReleaseLocation } from '../../../scripts/shared/ethereum111kReleaseLocations.ts';
 
 export const NFT111K_SEPOLIA = Object.freeze({
@@ -160,6 +162,24 @@ export async function resolve111kPredecessor(overrides = {}) {
   const expected = predecessorIdentity(configured);
   assert.deepEqual(predecessorIdentity(live), expected, 'Repository and live predecessor configurations differ');
   return expected;
+}
+
+async function requirePausedPredecessor(manifest, query) {
+  const rows = await query(`SELECT d.state, d.catalog_update_id, d.replacement_deployment_id,
+      replacement.contract_address AS replacement_contract,
+      EXISTS (SELECT 1 FROM ethereum_reveal_release_proofs p
+        WHERE p.deployment_id = d.deployment_id AND p.checkpoint_sha256 IS NULL) AS pending_proof
+    FROM ethereum_reveal_deployments d
+    LEFT JOIN ethereum_reveal_deployments replacement ON replacement.deployment_id = d.replacement_deployment_id
+    WHERE d.chain_id = 11155111 AND d.drop_id = '111k_devnet' AND d.contract_address = ${sqlString(manifest.previousContract)}`);
+  assert.equal(rows.length, 1, 'Previous Sepolia collection is missing from the reveal registry');
+  const [previous] = rows;
+  assert.equal(previous.pending_proof, 0, 'Finish pending catalog verification on the previous collection before replacement');
+  assert.ok(previous.state === 'paused' && previous.catalog_update_id === null,
+    'Finish any catalog update and pause reveal admission on the previous collection before replacement');
+  assert.ok(previous.replacement_deployment_id === null ||
+    previous.replacement_deployment_id === manifest.deploymentId && previous.replacement_contract === manifest.contractAddress,
+    'The previous collection was retired for another replacement');
 }
 
 export function nft111kDeploymentGas(estimate, gasPrice) {
@@ -784,6 +804,9 @@ export async function run111kDeployment(argv, overrides = {}) {
     if (options.command === 'finalize') {
       return { chainId: 11155111, deploymentId: manifest.deploymentId, contractAddress: manifest.contractAddress,
         transactions: [], cleanup: await finalize() };
+    }
+    if (options.command === 'pause-old' || options.command === 'open') {
+      await requirePausedPredecessor(manifest, overrides.query ?? createAsyncD1MaintenanceQuery('ops'));
     }
     const actions = options.command === 'pause-old' ? ['pause-old-sale', 'pause-old-redemptions'] : [options.command];
     const transactions = [];

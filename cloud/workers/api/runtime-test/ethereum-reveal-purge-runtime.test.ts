@@ -72,6 +72,15 @@ test('native retired purge removes frozen storage and alarms without recreation 
     await register('current-native', currentContract, '111k-v5');
     const current = parseEthereumRevealDeployment((await env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments
       SET state='active',revision=5 WHERE deployment_id='current-native' RETURNING *`).first<Record<string, unknown>>())!);
+    const addProof = (id: string, revision: number) => env.OPS_DB.prepare(`INSERT INTO ethereum_reveal_release_proofs
+      (deployment_id,batch_id,package_sha256,expected_revision,catalog_revision,checkpoint_sha256)
+      VALUES (?,?,?,1,?,?)`).bind(id, 'batch-' + revision, 'a'.repeat(64), revision, 'b'.repeat(64)).run();
+    const proofOwners = async () => (await env.OPS_DB.prepare(
+      'SELECT deployment_id FROM ethereum_reveal_release_proofs ORDER BY deployment_id').all()).results;
+    await addProof('old-native', 1);
+    await addProof('old-native', 2);
+    await addProof(current.deploymentId, 1);
+    const bindings = await env.OPS_DB.prepare('SELECT * FROM ethereum_reveal_catalog_versions').all();
     const old = parseEthereumRevealDeployment((await env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments
       SET retired_at_ms=?,replacement_deployment_id='current-native',revision=5 WHERE deployment_id='old-native' RETURNING *`)
       .bind(Date.now() - 65_001).first<Record<string, unknown>>())!);
@@ -103,6 +112,7 @@ test('native retired purge removes frozen storage and alarms without recreation 
     assert.equal(duplicate.purged, true);
     assert.equal(duplicate.storageEmpty, true);
     assert.equal(duplicate.alarmCleared, true);
+    assert.deepEqual(await proofOwners(), [{ deployment_id: current.deploymentId }]);
     assert.deepEqual(await storage.exec("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '__cf_%'"), []);
     await runtime.update({ root: directory, workers: [{ config: { ...config, vars: { ...config.vars, PURGE_RESTART_TEST: '1' } } }] });
     env = await worker.getEnv();
@@ -119,11 +129,15 @@ test('native retired purge removes frozen storage and alarms without recreation 
     await assert.rejects(object.revealTokens(old, ['1']));
     const publication = { token_id: '1', metadata_json: '{"name":"frozen"}', placeholder_json: '{"name":"placeholder"}', attempts: 0 };
     await assert.rejects(env.ETHEREUM_REVEAL_PUBLISHER.getByName(name).publishBatch(old, [publication]));
+    await addProof(old.deploymentId, 3);
+    assert.equal((await object.inspectRetired(request)).storageEmpty, false);
     const repeated = await object.purgeRetired(request);
     assert.equal(repeated.purged, true);
     assert.equal(repeated.storageEmpty, true);
     assert.equal(repeated.alarmCleared, true);
     assert.equal((await object.inspectRetired(request)).storageEmpty, true);
+    assert.deepEqual(await proofOwners(), [{ deployment_id: current.deploymentId }]);
+    assert.deepEqual((await env.OPS_DB.prepare('SELECT * FROM ethereum_reveal_catalog_versions').all()).results, bindings.results);
     assert.deepEqual(await currentStorage.exec('SELECT * FROM assignments'), beforeCurrent);
     for (const saved of [old, current]) {
       const row = await env.OPS_DB.prepare('SELECT * FROM ethereum_reveal_deployments WHERE deployment_id=?')

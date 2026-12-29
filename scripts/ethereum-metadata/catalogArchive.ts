@@ -3,6 +3,7 @@ import { lstatSync, unlinkSync } from 'node:fs';
 import { link, open, readFile, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { validateRevealAssetCatalog, type RevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
 import { syncDirectory } from '../shared/durableFile.ts';
 import { withMetadataLock } from './lock.ts';
 
@@ -48,10 +49,10 @@ async function pack(path: string, bytes: Buffer, temporary: string) {
   if (!(await readCatalogArchive(archive)).equals(bytes)) throw new Error(`Archive round trip failed: ${archive}`);
 }
 
-async function archiveVersion(releases: string, version: string, check: boolean) {
-  const { getRevealCatalog } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
-  const catalog = getRevealCatalog(version);
-  if (!catalog || Number(version.slice(6)) < 9) throw new Error(`No generated archive for ${version}.`);
+export async function archiveReviewedCatalog(releases: string, catalog: RevealAssetCatalog, check: boolean) {
+  validateRevealAssetCatalog(catalog);
+  const version = catalog.catalogVersion;
+  if (Number(version.slice(6)) < 9) throw new Error(`No generated archive for ${version}.`);
   const directory = join(releases, version.replace('111k-', '111k-catalog-'));
   if (!lstatSync(directory).isDirectory() || !fileStat(join(directory, 'original-input.json'))) {
     throw new Error(`Missing original input for ${version}.`);
@@ -122,6 +123,11 @@ export async function archiveCatalogs(releases: string, options: { catalogVersio
       return revision && Number(revision) >= 9 ? ['111k-v' + revision] : [];
     });
   if (!versions.length) throw new Error('No generated catalog archives found.');
-  for (const version of versions) await archiveVersion(releases, version, !!options.check);
+  const { getRevealCatalog } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
+  for (const version of versions) {
+    const catalog = getRevealCatalog(version);
+    if (!catalog) throw new Error(`No generated archive for ${version}.`);
+    await archiveReviewedCatalog(releases, catalog, !!options.check);
+  }
   return { checked: versions.length };
 }

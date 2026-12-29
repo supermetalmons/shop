@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { bundledRevealOrigin } from '../../../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
 import { applyReceiptMetadata, observeReceiptMetadata, patchReceiptMetadata, preflightPreparedReceiptMetadata,
   readReceiptMetadataJournal, receiptMetadataPaths, requireStableReceiptRegistration, verifyReceiptImage,
   verifyReceiptMetadata } from '../../../../scripts/ethereum-receipts/metadata.ts';
@@ -71,6 +72,29 @@ test('pre-burn validation tolerates only registry heartbeat drift and rejects ch
   fixture.state.image[40] ^= 1;
   await assert.rejects(preflightPreparedReceiptMetadata(fixture.directory, fixture.dependencies), /rendered image/);
   assert.equal(fixture.storage.writes.length, 0);
+});
+
+test('a pre-0041 receipt journal resumes only with the expected catalog backfill and stays byte-identical', async t => {
+  const { directory, journal, state, dependencies, advance } = await receiptMetadataFixture(t);
+  const path = receiptMetadataPaths(directory).journal;
+  const original = await readFile(path);
+  const origin = bundledRevealOrigin('111k-v8')!;
+  const current = Object.assign(state.registration, {
+    effective_package_sha256: null, origin_manifest_sha256: origin.manifestSha256,
+    origin_collection_blocks_sha256: origin.collectionBlocksSha256, updated_at_ms: 300_010,
+  });
+  await preflightPreparedReceiptMetadata(directory, dependencies);
+  await applyReceiptMetadata(directory, dependencies);
+  advance();
+  assert.ok((await observeReceiptMetadata(directory, dependencies)).complete);
+  assert.deepEqual(await readFile(path), original);
+
+  const different = 'b'.repeat(64);
+  for (const change of [{ effective_package_sha256: different }, { origin_manifest_sha256: different },
+    { origin_collection_blocks_sha256: different }, { revision: 19 }, { new_registry_field: true }]) {
+    assert.throws(() => requireStableReceiptRegistration({ ...current, ...change }, journal.registration), /revision changed/);
+  }
+  assert.throws(() => requireStableReceiptRegistration(current, { ...journal.registration, effective_package_sha256: null }), /revision changed/);
 });
 
 test('pre-burn validation rejects a receipt object changed since preparation, including a premature target', async t => {

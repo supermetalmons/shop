@@ -47,5 +47,5 @@ export function privateHatchPath(input: string): string {
     while (parent !== dirname(parent) && (statSync(parent).mode & 0o077) !== 0) parent = dirname(parent);
     if ((statSync(parent).mode & 0o077) !== 0) throw rejected();
   }
-  return requested;
+  return physical;
 }

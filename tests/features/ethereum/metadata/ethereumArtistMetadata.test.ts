@@ -176,3 +176,122 @@ test('parallel verification includes the requested later cutoff and merges retri
   assert.equal(checked.credited, ids.length);
   assert.deepEqual(readFileSync(f.evidence, 'utf8').trim().split('\n').map(line => JSON.parse(line).tokenId), ids);
 });
+
+for (const mode of ['full', 'targeted', 'dated', 'targeted-audit'] as const) test('the artist CLI resumes a lost ' + mode +
+  ' mapping switch without widening a pinned scope', async t => {
+  const f = fixture(t);
+  const deploymentId = 'mainnet-secondary';
+  const selected = { ...deployment, deploymentId, metadataBaseUri: 'https://cdn.mons.shop/111k/' + deploymentId + '/',
+    effectivePackageSha256: 'd'.repeat(64) };
+  const args = ['--deployment-id', deploymentId, '--journal', f.journal];
+  const targetFile = f.journal + '.targets';
+  writeFileSync(targetFile, '["2"]');
+  const targeted = mode === 'targeted' || mode === 'targeted-audit';
+  const dated = mode === 'dated' || mode === 'targeted-audit';
+  const auditCutoff = Date.now() - 1000;
+  const selection = [...(targeted ? ['--targets', targetFile] : []), ...(dated ? ['--frozen-through-ms', String(auditCutoff)] : [])];
+  let switchedAtMs: number | undefined;
+  let starts = 0;
+  let writes = 0;
+  let repaired = false;
+  let invalid = false;
+  const calls: string[] = [];
+  const send = async (request: ArtistMetadataRequest): Promise<ArtistMetadataPage> => {
+    const { scope, action } = request;
+    calls.push(action);
+    assert.equal(scope.deploymentId, deploymentId);
+    assert.equal(scope.metadataBaseUri, selected.metadataBaseUri);
+    assert.equal(scope.includeSwitch, mode === 'full' ? true : undefined);
+    assert.equal(scope.packageSha256, selected.effectivePackageSha256);
+    const cutoff = switchedAtMs && scope.includeSwitch ? switchedAtMs : scope.frozenThroughMs;
+    const base = { started: Boolean(switchedAtMs), switchedAtMs, frozenThroughMs: cutoff };
+    if (action === 'inspect') return page(request, base);
+    if (action === 'start') {
+      starts++;
+      switchedAtMs = Date.now();
+      throw new Error('Lost start acknowledgement');
+    }
+    if (action === 'catch-up') {
+      if (dated) assert.equal(scope.frozenThroughMs, auditCutoff);
+      assert.equal(request.retryTokenIds, undefined);
+      assert.equal(request.frozenThroughMs, undefined);
+      if (request.after === null) return page(request, { ...base, frozenThroughMs: switchedAtMs,
+        scanned: 1, next: '9', credited: repaired ? 1 : 0, needsCredit: repaired ? [] : ['9'] });
+      assert.equal(request.after, '9');
+      return page(request, { ...base, frozenThroughMs: switchedAtMs, needsCredit: [],
+        scanned: invalid ? 1 : 0, conflicts: invalid ? ['99'] : [], next: invalid ? '99' : null });
+    }
+    if (action === 'apply') {
+      assert.deepEqual(request.retryTokenIds, targeted ? ['2'] : undefined);
+      writes++;
+      return page(request, { ...base, scanned: 1, published: 1 });
+    }
+    assert.equal(action, 'verify');
+    assert.equal(request.frozenThroughMs, cutoff);
+    return page(request, { ...base, scanned: 1, credited: 1, records: [{ tokenId: '2', category: 'video', assetId: 1,
+      assignmentRevision: 1, metadataRevision: 3, metadataSha256: hash, frozenMetadataSha256: hash, nonAttributeSha256: hash,
+      nonArtistSha256: hash, collectionBlock: 'artwork', artists: ['name'] }] });
+  };
+  const execute = (command: string, ...extra: string[]) =>
+    artistMetadataMain([command, ...args, ...extra], { deployment: async () => selected, send });
+  await assert.rejects(execute('apply', '--write', ...selection), /Lost start/);
+  const before = JSON.parse(readFileSync(f.journal, 'utf8'));
+  assert.equal(before.switchedAtMs, undefined);
+  assert.equal((await execute('inspect')).switchedAtMs, switchedAtMs);
+  assert.equal(readFileSync(f.journal, 'utf8'), JSON.stringify(before, null, 2) + '\n');
+  const done = await execute('apply', '--write');
+  assert.equal(done.complete, true);
+  assert.equal(done.switchedAtMs, switchedAtMs);
+  assert.equal(done.frozenThroughMs, mode === 'full' ? switchedAtMs : before.scope.frozenThroughMs);
+  const after = JSON.parse(readFileSync(f.journal, 'utf8'));
+  assert.deepEqual(before.scope, after.scope);
+  assert.equal(after.switchedAtMs, switchedAtMs);
+  assert.equal(starts, 1);
+  assert.equal((await execute('verify')).complete, true);
+  assert.equal(writes, 1);
+  await assert.rejects(execute('catch-up', '--write'), /Usage/);
+  invalid = true;
+  await assert.rejects(execute('catch-up', '--page-size', '1', '--evidence', f.evidence), /conflicted/);
+  assert.throws(() => readFileSync(f.evidence), { code: 'ENOENT' });
+  invalid = false;
+  const audit = await execute('catch-up', '--page-size', '1', '--evidence', f.evidence);
+  assert.ok('needsCredit' in audit);
+  assert.equal(audit.needsCredit, 1);
+  assert.equal(audit.complete, false);
+  assert.deepEqual(JSON.parse(readFileSync(f.evidence, 'utf8')), ['9']);
+  assert.doesNotMatch(JSON.stringify(audit), /"9"/);
+  repaired = true;
+  assert.equal((await execute('catch-up', '--page-size', '1')).complete, true);
+  assert.equal(writes, 1);
+  const beforeMismatch = calls.length;
+  await assert.rejects(artistMetadataMain(['apply', '--deployment-id', 'mainnet-v1', '--journal', f.journal, '--write'],
+    { send }), /pinned artist deployment/);
+  assert.equal(calls.length, beforeMismatch);
+  switchedAtMs = switchedAtMs! + 1;
+  await assert.rejects(execute('apply', '--write'), /switch time changed/);
+});
+
+test('artist CLI rejects incorrect registry identity and mismatched metadata roots before the first write', async t => {
+  const f = fixture(t);
+  for (const row of [deployment, { ...deployment, deploymentId: 'second' },
+    { ...deployment, deploymentId: 'second', metadataBaseUri: 'https://cdn.mons.shop/111k/another/' },
+    { ...deployment, deploymentId: 'second', metadataBaseUri: 'https://cdn.mons.shop/111k/second/', chainId: 11155111 }]) {
+    await assert.rejects(artistMetadataMain(['apply', '--deployment-id', 'second', '--journal', f.journal, '--write'],
+      { deployment: async () => row, send: async () => { throw new Error('Unexpected write'); } }), /mainnet|scope/);
+  }
+  assert.throws(() => readFileSync(f.journal), { code: 'ENOENT' });
+});
+
+test('unexpanded artist operations use the registered origin only at catalog revision zero', async t => {
+  const f = fixture(t);
+  const id = 'secondary';
+  const selected = { ...deployment, deploymentId: id, metadataBaseUri: 'https://cdn.mons.shop/111k/secondary/',
+    effectiveCatalogVersion: null, effectiveCatalogSha256: null };
+  const inspect = (catalogRevision: number) => artistMetadataMain(['inspect', '--deployment-id', id, '--journal', f.journal], {
+    deployment: async () => ({ ...selected, catalogRevision }), send: async request => page(request, { started: false }),
+  });
+  const observed = await inspect(0);
+  assert.equal(observed.scope.catalogVersion, selected.catalogVersion);
+  assert.match(observed.scope.catalogSha256, /^[a-f0-9]{64}$/);
+  await assert.rejects(inspect(1), /registry record/);
+});

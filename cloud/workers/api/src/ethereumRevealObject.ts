@@ -7,13 +7,15 @@ import { duplicateCorrectionDefinition, duplicateCorrectionDefinitionSha256 } fr
 import { EthereumDuplicateCorrectionStore } from './ethereumDuplicateCorrectionStore.js';
 import { runDuplicateCorrection } from './ethereumDuplicateCorrectionOperation.js';
 import { DurableObject } from 'cloudflare:workers';
+import { scheduledRevealWatchdog, type ScheduledRevealWatchdog } from '../../../../shared/scheduledJobs.js';
 import { createHash } from 'node:crypto';
 import { REVEAL_ENRICHMENT_VERSION, type EthereumRevealResult, type EthereumRevealTokensResponse, type EthereumRevealTransactionResponse } from '../../../../shared/ethereum/reveal.js';
-import { readEthereumRevealDeployment,
+import { parseEthereumRevealDeployment, readEthereumRevealDeployment,
   type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumApiError } from './ethereumError.js';
 import { EthereumRevealThrottleError, recoverRevealTokens, recoverRevealCrates, verifyRevealDeployment, type RevealPresenceBudget } from './ethereumRevealChain.js';
 import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
+import { bundledRevealOrigin } from './ethereumRevealCollectionBlocks.js';
 import { EthereumRevealStore, type RevealReceiptClaim, type RevealScanClaim, type RevealPublicationJob,
   type RevealPublicationResult } from './ethereumRevealStore.js';
 import { retryRevealProviderBudget, type RevealPermitRequest, type RevealProviderPermit, type RevealWorkAuthorization,
@@ -38,7 +40,7 @@ import {
   ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE, INVENTORY_PAGE_SIZE, INVENTORY_CONTINUATION_PAGES, INVENTORY_MERGE_WINDOW_MS,
   type EthereumCatalogRead, type EthereumRevealCatalogPage,
 } from './ethereumCatalogRevision.js';
-import { EthereumRevealEmptyPool, parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
+import { emptyPoolOperationKey, EthereumRevealEmptyPool, parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
 import { EthereumRevealEmptyPoolFence } from './ethereumRevealEmptyPoolFence.js';
 import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import type { EthereumOwnerHatchRequest, EthereumOwnerHatchingReadyResponse } from '../../../../shared/ethereum/ownerHatching.js';
@@ -48,7 +50,7 @@ import type { OwnerHatchingEnrichmentError } from './ethereumOwnerHatchingTypes.
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 
 import { getInstalledMixedAllocation } from '../../../../shared/ethereum/installedMixedAllocation.js';
-import { parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
+import { parseStageMixedReleaseRequest, type StageMixedReleaseReceipt, parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { EthereumMixedAllocationOperation, requireMixedDeployment } from './ethereumMixedAllocationOperation.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 
@@ -135,6 +137,12 @@ export class EthereumRevealObject extends DurableObject<Env> {
     }, mixed);
   }
 
+  #enqueueMixed<T>(run: () => Promise<T>): Promise<T> {
+    const work = this.mixedQueue.then(run);
+    this.mixedQueue = work.then(() => {}, () => {});
+    return work;
+  }
+
   async artistMetadata(deployment: EthereumRevealDeployment, value: unknown): Promise<ArtistMetadataPage> {
     const request = parseArtistMetadataRequest(value);
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, request.scope);
@@ -150,11 +158,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
     };
     if (request.action === 'plan') return run();
     const tokenIds = request.retryTokenIds;
-    if (!tokenIds) {
-      const work = this.mixedQueue.then(run);
-      this.mixedQueue = work.then(() => {}, () => {});
-      return work;
-    }
+    if (!tokenIds) return this.#enqueueMixed(run);
     if (!this.artistWave) {
       const { promise, resolve } = Promise.withResolvers<void>();
       this.artistWave = { base: this.mixedQueue, barrier: promise, release: resolve, pages: 0, tokenIds: new Set() };
@@ -183,7 +187,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
     const request = parseTwinMetadataRequest(value);
     requireDuplicateCorrectionScope(deployment, duplicateCorrectionDefinition);
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
-    const work = this.mixedQueue.then(() => {
+    return this.#enqueueMixed(() => {
       const current = async () => {
         const row = await currentTwinDeployment(this.env.OPS_DB,request);
         if (this.retiring || this.rebuildFence.status()) throw unavailable();
@@ -194,8 +198,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
         canonical:id=>reader.canonicalMetadataBeforeArtists([id])[0], canonicalAfterArtists:id=>reader.canonicalMetadata([id])[0],
         bucket:this.env.ETHEREUM_REVEAL_METADATA,current}).run(request);
     });
-    this.mixedQueue = work.then(() => {}, () => {});
-    return work;
   }
 
   async duplicateCorrection(deployment: EthereumRevealDeployment, value: unknown): Promise<DuplicateCorrectionResult> {
@@ -203,7 +205,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
     const request = parseDuplicateCorrectionRequest(value, definition, duplicateCorrectionDefinitionSha256);
     requireDuplicateCorrectionScope(deployment, definition);
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
-    const operation = this.mixedQueue.then(() => {
+    return this.#enqueueMixed(() => {
       const assertAvailable = () => {
         if (this.retiring || this.rebuildFence.status()) throw unavailable();
       };
@@ -215,24 +217,44 @@ export class EthereumRevealObject extends DurableObject<Env> {
         ledger: action => store.run(action, definition, request.definitionSha256, request.sourceCatalogRevision),
       }, definition, request);
     });
-    this.mixedQueue = operation.then(() => {}, () => {});
-    return operation;
+  }
+
+  async stageMixedRelease(deployment: EthereumRevealDeployment, value: unknown): Promise<StageMixedReleaseReceipt> {
+    const request = parseStageMixedReleaseRequest(value);
+    return this.#enqueueMixed(async () => {
+      const current = await this.authorizeRegistry(deployment);
+      requireMixedDeployment(current, request.pkg.definition);
+      if (/^empty-[a-f0-9]{32}$/.test(request.batchId) && await this.ctx.storage.get(emptyPoolOperationKey(request.batchId))) {
+        throw new Error('This batch ID belongs to an empty-pool rebuild.');
+      }
+      this.requireReady(current);
+      return this.store.catalogUpdate.reader.packages.stage(request, current, this.env.OPS_DB, () => this.requireReady(current));
+    });
+  }
+
+  async catalogPayload(deployment: EthereumRevealDeployment, version: string, sha256: string): Promise<string> {
+    const current = await this.authorize(deployment);
+    if (current.effectiveCatalogVersion !== version || current.effectiveCatalogSha256 !== sha256) throw unavailable();
+    const reader = this.store.catalogUpdate.reader;
+    const stored = reader.packages.get(reader.effectiveCatalog()?.generation);
+    if (!stored || stored.packageSha256 !== current.effectivePackageSha256) throw unavailable();
+    return stored.pkg.catalog.payload;
   }
 
   async mixedAllocationOperation(deployment: EthereumRevealDeployment, value: unknown): Promise<MixedAllocationMaintenanceResult> {
     const request = parseMixedAllocationMaintenanceRequest(value);
-    const release = { ...getInstalledMixedAllocation(request.batchId), batchId: request.batchId };
-    requireMixedDeployment(deployment, release.definition);
-    requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
-    const advance = this.mixedQueue.then(() => {
-      if (deployment.deploymentId !== request.deploymentId || this.retiring || this.rebuildFence.status()) throw unavailable();
+    if (deployment.deploymentId !== request.deploymentId || this.retiring) throw unavailable();
+    return this.#enqueueMixed(async () => {
+      const canonical = await this.authorizeRegistry(deployment);
+      const staged = this.store.catalogUpdate.reader.packages.get(request.batchId);
+      const release = { ...(staged ?? getInstalledMixedAllocation(request.batchId)), batchId: request.batchId };
+      requireMixedDeployment(canonical, release.definition);
       const operation = new EthereumMixedAllocationOperation({ storage: this.ctx.storage, sql: this.ctx.storage.sql, db: this.env.OPS_DB,
+        assertAvailable: () => { if (this.retiring || this.rebuildFence.status()) throw unavailable(); },
         operations: (current, requireCurrent) => this.ownerOperations(current, requireCurrent, release),
       }, release);
       return operation.run(request);
     });
-    this.mixedQueue = advance.then(() => {}, () => {});
-    return advance;
   }
 
   async ownerHatch(deployment: EthereumRevealDeployment, request: Pick<EthereumOwnerHatchRequest, 'tokenId' | 'signature'>): Promise<EthereumRevealTokensResponse> {
@@ -286,7 +308,9 @@ export class EthereumRevealObject extends DurableObject<Env> {
         this.enrichmentLanes.size === 0 && !this.migrationRun && !this.publicationRun && !this.ownerEnrichmentRun && !this.alarmUpdate && !this.alarmPending,
       wake: async current => { this.configure(current); await this.startBackground(current); await this.arm(); },
     });
-    return this.emptyPoolUpdater.run(request, deployment);
+    const updater = this.emptyPoolUpdater;
+    if (request.action !== 'begin') return updater.run(request, deployment);
+    return this.#enqueueMixed(() => updater.run(request, deployment));
   }
 
   private get updateController(): EthereumRevealCatalogUpdate {
@@ -336,9 +360,24 @@ export class EthereumRevealObject extends DurableObject<Env> {
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
     this.configuredStore ??= new EthereumRevealStore(this.ctx.storage.sql, action => this.transaction(action));
     this.store.configure(deployment);
+    if (deployment.effectivePackageSha256) {
+      const reader = this.store.catalogUpdate.reader;
+      const active = reader.effectiveCatalog();
+      const release = reader.packages.get(active?.generation);
+      if (!active || !release || !deployment.catalogRevision ||
+        (active.catalogRevision === deployment.catalogRevision
+          ? release.packageSha256 !== deployment.effectivePackageSha256 || active.catalogVersion !== deployment.effectiveCatalogVersion ||
+            active.manifestSha256 !== deployment.effectiveCatalogSha256
+          : active.catalogRevision !== deployment.catalogRevision + 1 || active.generation !== deployment.catalogUpdateId)) throw unavailable();
+    }
   }
 
   private async authorize(deployment: EthereumRevealDeployment, deadline?: number): Promise<EthereumRevealDeployment> {
+    const canonical = await this.authorizeRegistry(deployment, deadline);
+    return this.store.catalogUpdate.reader.effectiveDeployment(canonical);
+  }
+
+  private async authorizeRegistry(deployment: EthereumRevealDeployment, deadline?: number): Promise<EthereumRevealDeployment> {
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
     if (this.retiring || this.rebuildFence.status()) throw unavailable();
     const remaining = deadline === undefined ? undefined : deadline - Date.now();
@@ -356,8 +395,20 @@ export class EthereumRevealObject extends DurableObject<Env> {
       if (canonical?.retiredAtMs != null) this.retiring = true;
       throw unavailable();
     }
+    if (canonical.state === 'provisioning' && !canonical.originManifestSha256) {
+      const origin = bundledRevealOrigin(canonical.catalogVersion);
+      if (!origin) throw unavailable();
+      const pinned = await this.env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments
+        SET origin_manifest_sha256=?,origin_collection_blocks_sha256=?
+        WHERE deployment_id=? AND state='provisioning' AND revision=? AND retired_at_ms IS NULL
+          AND (origin_manifest_sha256 IS NULL OR (origin_manifest_sha256=? AND origin_collection_blocks_sha256=?))
+        RETURNING *`).bind(origin.manifestSha256, origin.collectionBlocksSha256, canonical.deploymentId, canonical.revision,
+        origin.manifestSha256, origin.collectionBlocksSha256).first<Record<string, unknown>>();
+      if (!pinned) throw unavailable();
+      canonical = parseEthereumRevealDeployment(pinned);
+    }
     this.configure(canonical);
-    return this.store.catalogUpdate.reader.effectiveDeployment(canonical);
+    return canonical;
   }
 
   private async canContinue(scope: Pick<EthereumRevealDeployment, 'chainId' | 'contractAddress'>): Promise<boolean> {
@@ -775,9 +826,9 @@ export class EthereumRevealObject extends DurableObject<Env> {
         };
         try {
           const writer = this.env.ETHEREUM_REVEAL_PUBLISHER.getByName(attributePublisherName(deployment));
+          const catalog = this.store.catalogUpdate.reader.effectiveCatalog();
           const result = await writer.prepareAttributes(deployment, { category: job.category, assetId: job.assetId,
-            baseJson: job.baseJson, catalogVersion: this.store.catalogUpdate.reader.effectiveCatalog()?.catalogVersion,
-            catalogSha256: this.store.catalogUpdate.reader.effectiveCatalog()?.manifestSha256 }, Date.now() + 25_000);
+            baseJson: job.baseJson, catalogVersion: catalog?.catalogVersion, catalogSha256: catalog?.manifestSha256 }, Date.now() + 25_000);
           if (!await this.canContinue(deployment)) return;
           if (result.status === 'prepared') {
             this.store.catalogUpdate.ownerHatching.acceptEnrichment(job.tokenId, job.metadataRevision, result.metadataJson, result.metadataSha256);
@@ -887,10 +938,10 @@ export class EthereumRevealObject extends DurableObject<Env> {
       if (metadataJson === null) {
         if (job.target_sha256 !== null || job.acknowledged_sha256 !== null ||
           job.last_error === 'conflict-recheck' || job.last_error === 'publication-unavailable') return 'conflict';
+        const catalog = this.store.catalogUpdate.reader.effectiveCatalog();
         const target = await raceWithSignal<PreparedAttributes>(writer.prepareAttributes(scope, {
           category: job.category, assetId: job.asset_id, baseJson: job.metadata_json,
-          catalogVersion: this.store.catalogUpdate.reader.effectiveCatalog()?.catalogVersion,
-          catalogSha256: this.store.catalogUpdate.reader.effectiveCatalog()?.manifestSha256,
+          catalogVersion: catalog?.catalogVersion, catalogSha256: catalog?.manifestSha256,
         }, deadlineMs), timeout.signal);
         if (target.status !== 'prepared') return target.status;
         await this.authorize(deployment, deadlineMs);
@@ -978,7 +1029,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
     return update;
   }
 
-  async watchdog(deployment: EthereumRevealDeployment): Promise<void> {
+  async watchdog(deployment: EthereumRevealDeployment): Promise<ScheduledRevealWatchdog | undefined> {
     if (this.rebuildFence.status()) return;
     deployment = await this.authorize(deployment);
     this.configure(deployment);
@@ -998,6 +1049,10 @@ export class EthereumRevealObject extends DurableObject<Env> {
       deployment.lastError === 'metadata-conflict' || deployment.lastError === 'publication-unavailable')) {
       await this.env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments SET last_error=?,updated_at_ms=?
         WHERE deployment_id=? AND last_error IS ? AND retired_at_ms IS NULL`).bind(publicationError, Date.now(), deployment.deploymentId, deployment.lastError).run();
+    }
+    if (!publicationError && !this.retiring && !this.rebuildFence.status() && deployment.effectivePackageSha256 &&
+      this.store.catalogUpdate.reader.effectiveCatalog()?.catalogRevision === deployment.catalogRevision) {
+      return scheduledRevealWatchdog(deployment);
     }
   }
 
@@ -1124,7 +1179,9 @@ export class EthereumRevealObject extends DurableObject<Env> {
       WHERE substr(name,1,7) <> 'sqlite_' AND substr(name,1,5) <> '__cf_' AND name <> '__miniflare_do_name'`).toArray()[0].count;
     const keys = await this.ctx.storage.list({ limit: 1 });
     const alarm = await this.ctx.storage.getAlarm();
-    return { ...revealMaintenanceIdentity(deployment), storageEmpty: tables === 0 && keys.size === 0, alarmCleared: alarm === null };
+    const proof = await this.env.OPS_DB.prepare('SELECT 1 FROM ethereum_reveal_release_proofs WHERE deployment_id=? LIMIT 1')
+      .bind(deployment.deploymentId).first();
+    return { ...revealMaintenanceIdentity(deployment), storageEmpty: tables === 0 && keys.size === 0 && !proof, alarmCleared: alarm === null };
   }
 
   async quiesceRetired(value: unknown): Promise<{ quiesced: true }> {
@@ -1138,8 +1195,8 @@ export class EthereumRevealObject extends DurableObject<Env> {
       const timeout = createTimedAbortScope(undefined, { timeoutMs: 50_000, timeoutMessage: 'Retired reveal drain timed out.' });
       try {
         const writers = [`${deployment.chainId}:${deployment.contractAddress}`, attributePublisherName(deployment)];
-        await raceWithSignal(Promise.all(writers.map(name => this.env.ETHEREUM_REVEAL_PUBLISHER
-          .getByName(name).drainRetired(request))), timeout.signal);
+        await raceWithSignal(Promise.all([this.mixedQueue, ...writers.map(name => this.env.ETHEREUM_REVEAL_PUBLISHER
+          .getByName(name).drainRetired(request))]), timeout.signal);
         const tasks: Promise<unknown>[] = [...this.receipts.values(), ...this.scans.values()].map(entry => entry.promise);
         tasks.push(...this.overflow.values());
         if (this.alarmUpdate) tasks.push(this.alarmUpdate);
@@ -1175,6 +1232,8 @@ export class EthereumRevealObject extends DurableObject<Env> {
           await this.ctx.storage.deleteAll();
           this.configuredStore = null;
         });
+        await this.env.OPS_DB.prepare('DELETE FROM ethereum_reveal_release_proofs WHERE deployment_id=? AND checkpoint_sha256 IS NOT NULL')
+          .bind(deployment.deploymentId).run();
         const inspection = await this.inspectRetired(request);
         if (!inspection.storageEmpty || !inspection.alarmCleared) throw new Error('Retired reveal purge could not be verified.');
         return { ...inspection, purged: true, storageEmpty: true, alarmCleared: true };

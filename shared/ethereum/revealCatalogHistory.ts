@@ -2,6 +2,14 @@ import { validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCa
 
 const MAX_ENTRIES = 111_111;
 
+export function freezeRevealCatalogData<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Array.isArray(value) ? value : Object.values(value)) freezeRevealCatalogData(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 function expand(key: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   if (key === 'assetIds' && 'first' in value && 'count' in value) {

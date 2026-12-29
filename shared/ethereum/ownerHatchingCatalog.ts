@@ -1,7 +1,7 @@
 import { sha256Text } from '../sha256.ts';
 import supplement from './ownerHatchingCatalog.json';
 import type { EthereumArtworkCategory } from './reveal.ts';
-import type { RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import { isRevealCatalogDescriptor, sameRevealCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 
 export type OwnerHatchingGrail = {
   category: 'animated';
@@ -37,12 +37,6 @@ function positive(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function descriptor(value: unknown): value is RevealAssetCatalogDescriptor {
-  return record(value) && keys(value, ['catalogVersion', 'manifestSha256']) &&
-    typeof value.catalogVersion === 'string' && /^111k-v[1-9]\d{0,8}$/.test(value.catalogVersion) &&
-    typeof value.manifestSha256 === 'string' && /^[a-f0-9]{64}$/.test(value.manifestSha256);
-}
-
 export function validateOwnerHatchingCatalog(value: unknown, previous?: OwnerHatchingCatalog): asserts value is OwnerHatchingCatalog {
   const invalid = () => { throw new Error('Invalid owner hatching catalog.'); };
   if (!record(value) || !keys(value, ['version', 'baseUrl', 'batches']) || value.version !== 1 ||
@@ -52,7 +46,7 @@ export function validateOwnerHatchingCatalog(value: unknown, previous?: OwnerHat
   const assets = new Set<number>();
   for (const batch of catalog.batches) {
     if (!record(batch) || !keys(batch, ['id', 'source', 'predecessor', 'artworks', ...(Object.hasOwn(batch, 'allocation') ? ['allocation', 'target'] : [])]) ||
-      !descriptor(batch.predecessor) || (Object.hasOwn(batch, 'allocation') && (batch.allocation !== 'mixed' || !descriptor(batch.target) ||
+      !isRevealCatalogDescriptor(batch.predecessor) || (Object.hasOwn(batch, 'allocation') && (batch.allocation !== 'mixed' || !isRevealCatalogDescriptor(batch.target) ||
         Number(batch.target.catalogVersion.slice(6)) <= Number(batch.predecessor.catalogVersion.slice(6)))) ||
       typeof batch.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(batch.id) || batches.has(batch.id) ||
       !record(batch.source) || !keys(batch.source, ['filename', 'sha256']) || batch.source.filename !== '111k.json' ||
@@ -117,8 +111,7 @@ export function getStandaloneOwnerHatchingBatch(sourceSha256: string | undefined
 }
 
 export function requireOrdinaryCatalogTarget(chainId: number, target: RevealAssetCatalogDescriptor): void {
-  if (chainId === 1 && validatedCatalog.batches.some(batch => batch.allocation === 'mixed' &&
-    batch.target?.catalogVersion === target.catalogVersion && batch.target.manifestSha256 === target.manifestSha256)) {
+  if (chainId === 1 && validatedCatalog.batches.some(batch => batch.allocation === 'mixed' && sameRevealCatalog(batch.target, target))) {
     throw new Error('This mainnet catalog requires mixed allocation.');
   }
 }

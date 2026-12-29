@@ -8,6 +8,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { cleanup111kReplacementArtifacts, uses111kMetadataNamespace, type ReplacementArtifactScope } from '../../../../scripts/shared/ethereum111kReplacementArtifacts.ts';
 import { record111kReleaseLocation } from '../../../../scripts/shared/ethereum111kReleaseLocations.ts';
+import { trackExternalMixedBundle } from '../../../../scripts/shared/ethereumMixedReleaseLocations.ts';
+import { mixedBundleFiles } from '../../../../scripts/ethereum-metadata/mixedReleaseRunJournal.ts';
 
 const old: ReplacementArtifactScope = { deploymentId: 'v16', chainId: 11155111,
   contractAddress: `0x${'16'.repeat(20)}`, metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/v16/' };
@@ -205,6 +207,167 @@ test('retirement plans, prunes and verifies only the superseded mixed definition
   fs.unlinkSync(oldJournal);
   f.write('shared/ethereum/mixedAllocationReleases.json', entries);
   await assert.rejects(f.run(), /Retired mixed releases reappeared/);
+});
+
+async function mixedFixture(t: Parameters<typeof fixture>[0], external = false) {
+  const f = fixture(t);
+  const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  const checksum = (file: string) => digest(fs.readFileSync(file));
+  const target = { catalogVersion: '111k-v22', manifestSha256: 'a'.repeat(64) };
+  const batchId = 'v16-batch';
+  const definition = { ...old, version: 2, batchId, deploymentBlock: 1, originCatalogVersion: target.catalogVersion,
+    predecessor: target, target, sourceSha256: digest('source'), collectionBlocksSha256: 'c'.repeat(64),
+    ownerSupplementSha256: 'd'.repeat(64), groups: [], ordinaryCount: 1 };
+  const pkg = { version: 1, definition };
+  const definitionSha256 = digest(JSON.stringify(definition)), packageSha256 = digest(JSON.stringify(pkg));
+  const identity = { ...old, batchId, definitionSha256, packageSha256 };
+  const binding = { ...identity, targetVersion: target.catalogVersion, targetSha256: target.manifestSha256 };
+  const parent = external ? f.homeRoot : path.join(f.repositoryRoot, '.operations');
+  const bundle = path.join(parent, 'work', 'prepared');
+  const write = (file: string, value: unknown) => f.write(path.basename(file), value, path.dirname(file));
+  const source = write(path.join(parent, 'work', 'supplied-export.json'), 'source');
+  const journal = external ? path.join(parent, 'journals', 'approval.json') :
+    path.join(parent, old.deploymentId, batchId + '.journal.json');
+  const registry = f.write('shared/ethereum/mixedAllocationReleases.json', [definition]);
+  const prepared = mixedBundleFiles.map(name => {
+    const file = write(path.join(bundle, name), name === 'definition.json' ? definition : name === 'catalog-package.json' ? pkg : 'source');
+    return [name, checksum(file)];
+  });
+  const run = bundle + '.run';
+  const inputs = [{ kind: 'source', gzip: false, sha256: checksum(source) }];
+  const review = { definitionSha256, packageSha256, bundleSha256: digest(JSON.stringify([inputs, prepared])) };
+  const frozen = write(path.join(run, 'source-1.json'), 'source');
+  write(path.join(run, 'journal.json'), { version: 1, inputs, review, approval: { expectedRevision: 3, sourceCatalogRevision: 1, journal },
+    promotionMedia: { definitionSha256, checkedAt: new Date().toISOString(), mediaObjects: 1, traitSources: 1 }, staged: packageSha256 });
+  write(journal, { ...binding, expectedRevision: 3, sourceCatalogRevision: 1 });
+  const watchdog = { deploymentId: old.deploymentId, packageSha256, ...target, registryRevision: 6, catalogRevision: 2 };
+  const proof = write(journal + '.verified.json', { watchdog, catalogRevision: 2 });
+  const acknowledgment = write(journal + '.acknowledged.json', { deploymentId: old.deploymentId, batchId, packageSha256,
+    expectedRevision: 3, catalogRevision: 2, checkpointSha256: checksum(proof) });
+  const location = path.join(f.repositoryRoot, '.operations/mixed-locations', old.deploymentId);
+  if (external) await trackExternalMixedBundle(f.repositoryRoot, bundle, path.join(bundle, 'definition.json'));
+  const observation = '.operations/mixed-observations/v16/v16-batch/observation/cron-012abc/';
+  const log = f.write(observation + 'tail.stdout.private.log', 'private fixture');
+  f.write(observation + 'report.json', { version: 1, status: 'observed', workerVersionId: 'local', afterMs: 123, watchdog });
+  const shared = 'releases/111k-catalog-v22/';
+  const publicBatch = shared + 'batch-' + batchId + '/';
+  const preflight = f.write(publicBatch + 'preflight.json', { ...identity, target, sourceSha256: checksum(source),
+    collectionBlocksFileSha256: digest('blocks'), supplied: [{ name: 'supplied-input.json', sha256: checksum(source) }] });
+  f.write(publicBatch + 'verification.json', { ...identity, preflightSha256: checksum(preflight),
+    registry: { catalogVersion: target.catalogVersion, catalogSha256: target.manifestSha256 }, scheduler: { watchdog } });
+  f.write(publicBatch + 'original-input.json', 'source');
+  f.write(publicBatch + 'supplied-input.json', 'source');
+  f.write(publicBatch + 'collection-blocks.json', 'blocks');
+  f.write(publicBatch + 'README.md', '# 111k Sepolia catalog v22\n');
+  const keep = [source, f.write(shared + 'original-input.json', 'shared'), f.write(shared + 'source.json.gz', 'shared'),
+    f.write(shared + 'verification.json', { deploymentId: 'mainnet-v1' }), f.write(shared + 'batch-other/verification.json', { deploymentId: current.deploymentId }),
+    f.write('.operations/mixed-observations/v17/keep', 'current'), f.signedJournal, f.mainnet];
+  return { ...f, registry, journal, proof, acknowledgment, bundle, runDirectory: run, frozen, location, log, preflight, keep };
+}
+
+for (const external of [false, true]) test('retirement removes ' + (external ? 'registered external' : 'nested legacy') +
+  ' mixed outputs, resumes partial deletion and preserves originals and shared catalogs', async t => {
+  const f = await mixedFixture(t, external);
+  const before = f.keep.map(file => fs.readFileSync(file));
+  const plan = await f.run();
+  const removed = [f.bundle, f.runDirectory, f.journal, f.proof, f.acknowledgment, f.log, path.dirname(f.preflight)];
+  for (const file of removed) assert.ok(fs.existsSync(file));
+  const unlink = fs.unlinkSync;
+  const interrupted = mockMethod(t, fs, 'unlinkSync', file => {
+    if (file === f.acknowledgment) throw new Error('Test interruption');
+    unlink(file);
+  });
+  await assert.rejects(f.run(true), /Test interruption/);
+  interrupted.mock.restore();
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry, 'utf8')), []);
+  assert.equal(fs.existsSync(f.journal), false);
+  const finish = await f.run(true);
+  assert.equal(finish.planSha256, plan.planSha256);
+  assert.equal(finish.complete, true);
+  for (const file of [...removed, f.location]) assert.equal(fs.existsSync(file), false, file);
+  for (const [index, file] of f.keep.entries()) assert.deepEqual(fs.readFileSync(file), before[index]);
+  assert.equal((await f.run()).complete, true);
+  fs.mkdirSync(path.dirname(f.acknowledgment), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(f.acknowledgment, '{}');
+  await assert.rejects(f.run(), /reappeared/);
+});
+
+test('retirement rejects a changed receipt, frozen input, or busy runner before removing anything', async t => {
+  const f = await mixedFixture(t);
+  const receipt = fs.readFileSync(f.acknowledgment);
+  fs.writeFileSync(f.acknowledgment, JSON.stringify({ ...JSON.parse(receipt.toString()), deploymentId: 'v17' }));
+  await assert.rejects(f.run(), /acknowledgment/);
+  fs.writeFileSync(f.acknowledgment, receipt);
+  await f.run();
+  const lock = f.runDirectory + '.lock';
+  fs.mkdirSync(lock);
+  await assert.rejects(f.run(true), /operation lock/);
+  fs.rmdirSync(lock);
+  fs.writeFileSync(f.frozen, 'changed');
+  await assert.rejects(f.run(true), /changed artifact/);
+  assert.equal(JSON.parse(fs.readFileSync(f.registry, 'utf8')).length, 1);
+  for (const file of [f.log, f.journal, f.preflight, ...f.keep]) assert.ok(fs.existsSync(file));
+});
+
+test('an unbound plan cannot substitute an identical unrelated private file for a frozen export', async t => {
+  const f = await mixedFixture(t);
+  const { planPath } = await f.run();
+  const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+  const original = f.keep[0];
+  const target = plan.artifacts.find((entry: { path: string }) => entry.path === f.frozen);
+  assert.ok(target);
+  Object.assign(target, { path: original, binding: { kind: 'journal', base: original } });
+  fs.writeFileSync(planPath, JSON.stringify(plan));
+  await assert.rejects(f.run(true), /targets changed after planning/);
+  assert.equal(fs.readFileSync(original, 'utf8'), 'source');
+  assert.equal(fs.readFileSync(f.frozen, 'utf8'), 'source');
+  assert.ok(fs.existsSync(f.log));
+});
+
+test('retirement finds interrupted runs and ignores an abandoned approval that proposed the successful batch’s journal', async t => {
+  const f = await mixedFixture(t);
+  const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+  const interrupted = '.operations/december.run/stopped.run/';
+  const policy = JSON.stringify({ ...old, batchId: 'stopped' });
+  f.write(interrupted + 'policy-1.json', policy);
+  f.write(interrupted + 'source-2.json', 'frozen');
+  const journal = f.write(interrupted + 'journal.json', { version: 1, inputs: [
+    { kind: 'policy', gzip: false, sha256: digest(policy) },
+    { kind: 'source', gzip: false, sha256: digest('frozen') },
+  ] });
+  const [installed] = JSON.parse(fs.readFileSync(f.registry, 'utf8'));
+  const draft = path.join(f.repositoryRoot, '.operations/draft');
+  fs.cpSync(f.bundle, draft, { recursive: true });
+  fs.cpSync(f.runDirectory, draft + '.run', { recursive: true });
+  const definition = { ...installed, ordinaryCount: 2 };
+  const pkg = { version: 1, definition };
+  f.write('.operations/draft/definition.json', definition);
+  f.write('.operations/draft/catalog-package.json', pkg);
+  const { inputs, review } = JSON.parse(fs.readFileSync(path.join(f.runDirectory, 'journal.json'), 'utf8'));
+  const definitionSha256 = digest(JSON.stringify(definition));
+  const packageSha256 = digest(JSON.stringify(pkg));
+  const bundleSha256 = digest(JSON.stringify([inputs, mixedBundleFiles.map(name => [name, digest(fs.readFileSync(path.join(draft, name)))])]));
+  f.write('.operations/draft.run/journal.json', { version: 1, inputs, review: { ...review, definitionSha256, packageSha256, bundleSha256 },
+    approval: { expectedRevision: 2, sourceCatalogRevision: 1, journal: f.journal } });
+  assert.ok((await f.run(true)).complete);
+  for (const file of [path.dirname(journal), draft, draft + '.run', f.bundle, f.preflight]) assert.ok(!fs.existsSync(file));
+  for (const file of f.keep) assert.ok(fs.existsSync(file));
+});
+
+test('planning leaves unrelated bundle files and foreign release evidence outside the deletion set', async t => {
+  const f = await mixedFixture(t);
+  const keep = [
+    f.write('.operations/work/prepared/input-from-artist.json', 'original'),
+    f.write('.operations/work/prepared.run/private-notes.txt', 'keep'),
+    f.write('.operations/foreign/definition.json', current),
+    f.write('.operations/foreign.run/journal.json', { private: true }),
+  ];
+  const before = keep.map(file => fs.readFileSync(file));
+  assert.equal((await f.run(true)).complete, true);
+  for (const [index, file] of keep.entries()) assert.deepEqual(fs.readFileSync(file), before[index]);
+  assert.ok(!fs.existsSync(f.frozen));
+  assert.ok(!fs.existsSync(f.proof));
+  assert.ok(!fs.existsSync(f.log));
 });
 
 test('changed, injected and symlinked old artifacts abort before any deletion', async t => {

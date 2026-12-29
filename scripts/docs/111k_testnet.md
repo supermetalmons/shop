@@ -202,7 +202,22 @@ Every Sepolia replacement must complete the [required retirement phase](111k_rev
 
 The `ethereum_111k_control` singleton starts paused with no allowed deployment. Public configuration reports minting unavailable until its chain and contract match the API configuration and it is resumed. The same control gates delivery and claim preparation/confirmation, Ethereum reconciliation, and fulfillment edits for `111k_devnet`. Database guards reject late writes from a paused or retired deployment. Other drops and shared wallet accounts remain available.
 
-Read the current revision before each transition. Pause and resume commands are dry runs unless `--write` is present:
+Before cutover, apply the Ops migrations through `0041_reveal_catalog_packages.sql`. Publish and verify the full 344984-object baseline at a fresh `111k-sepolia/<deploymentId>/` prefix before deployment and registration. Use this exact URL as `ETHEREUM_111K_METADATA_BASE_URI` and follow the [Sepolia release runner](../../onchain/ethereum/README.md#future-public-network-deployments) through `deploy` and `reserve`. Keep the new sale closed while configuration, reveal provisioning, scoped commerce reset and application verification complete.
+
+For a planned replacement, inspect the old reveal deployment before pausing either service. Set `old_manifest` to its saved reveal manifest and keep it separate from the replacement's `new_manifest`.
+
+```sh
+npm run ethereum-reveal-control -- status --manifest "$old_manifest"
+```
+
+Finish any catalog update or entry in `pendingVerifications` with the [original release journal](111k_reveal_ops.md#mixed-allocation) while the old sale, storefront and reveals are active. Pause the old deployment's reveal admission first to block new catalog claims. Read the current revision before each transition. Pause and resume commands are dry runs unless `--write` is present.
+
+```sh
+npm run ethereum-reveal-control -- pause --manifest "$old_manifest" --expected-revision REVEAL_REVISION --write
+npm run ethereum-reveal-control -- status --manifest "$old_manifest"
+```
+
+If verification is still pending, resume reveal admission and finish the original release before retrying. Otherwise, keep admission paused through retirement and pause the old commerce scope.
 
 ```sh
 npm run ethereum111k-control -- status
@@ -210,9 +225,11 @@ npm run ethereum111k-control -- pause --chain-id 11155111 --contract OLD_ADDRESS
 npm run ethereum111k-control -- pause --chain-id 11155111 --contract OLD_ADDRESS --expected-revision REVISION --write
 ```
 
-Before resetting the old collection, close its onchain sale and call `setRedemptionsPaused(true)` so outstanding authorizations cannot execute. Set `old_manifest` to its saved deployment manifest, inspect it with `npm run ethereum-reveal-control -- status --manifest "$old_manifest"`, then pause its reveal admission using `npm run ethereum-reveal-control -- pause --manifest "$old_manifest" --expected-revision REVEAL_REVISION --write`. Keep this path separate from the replacement's `new_manifest`. Retain private reservations, frozen assignments, and metadata only through verified cutover, then purge them in the required retirement phase; retain the permanent OPS ownership record. Ethereum commerce reset does not remove reveal state. Publish and verify placeholders at a fresh `111k-sepolia/<deploymentId>/` prefix, pass that exact URL as `ETHEREUM_111K_METADATA_BASE_URI` to the new contract deployment, and register/provision the new reveal deployment using the [reveal operator guide](111k_reveal_ops.md#operator-setup). Never reuse the old metadata prefix.
+Before resetting the old collection, run the frozen replacement's `pause-old` action to close the old onchain sale and call `setRedemptionsPaused(true)` so outstanding authorizations cannot execute. Both `pause-old` and `open` check Ops D1 for paused reveal admission and no catalog update or pending verification on the old contract. Emergency pauses remain available through the individual controls.
 
-Use the replacement manifest's globally unique deployment ID and metadata URI for every new-collection operation. Its full 344984-object baseline must be verified before deployment and registration. Keep its onchain sale closed while configuration, reveal provisioning, scoped commerce reset, and application verification complete.
+Retain private reservations, frozen assignments, and metadata only through verified cutover, then purge them in the required retirement phase. Retain the permanent OPS ownership record. Ethereum commerce reset does not remove reveal state.
+
+Register and provision the new reveal deployment using the [reveal operator guide](111k_reveal_ops.md#operator-setup). Use the replacement manifest's globally unique deployment ID and metadata URI for every new-collection operation.
 
 For a replacement, keep the control paused on the old contract and allow at least 65 seconds for in-flight operations to drain. Recheck the revision and reset the old scope before applying the new config-ID migration or publishing the replacement API:
 

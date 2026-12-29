@@ -133,8 +133,14 @@ process has stopped.
 reservations it records canonical proof that no relic supply was reserved
 without signing a transaction or consuming a nonce. Later actions and read-only
 verification recheck that evidence. Public relic issuance starts disabled with
-zero quota. `pause-old` closes
-the frozen previous collection's sale and redemptions. Complete the
+zero quota.
+
+Before pausing the old storefront, finish any pending catalog verification
+while the sale and reveals are still active. Then pause reveal admission on
+the old deployment and keep it paused through retirement. Both `pause-old`
+and `open` use Cloudflare operator credentials to check Ops D1 for a paused
+predecessor with no catalog update or pending verification. `pause-old`
+closes the frozen previous collection's sale and redemptions. Complete the
 [application cutover](../../scripts/docs/111k_testnet.md#ethereum-maintenance-and-replacement)
 before `open`; `mint-qa` buys one ordinary crate for 0.0001 Sepolia ETH and
 `unpack-qa` uses its purchase event to select the exact crate.

@@ -1,23 +1,34 @@
 import { parseArgs } from 'node:util';
+import { reserveCliStdout } from '../shared/cliOutput.ts';
 
 const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
+
+  run --bundle DIR --source FILE... --policy FILE [--gif-receipt FILE...] [--predecessor-source FILE] [--template-file FILE]
+  run --bundle DIR --write --definition-sha256 HASH --package-sha256 HASH --expected-revision N [--deployment-id ID] [--journal FILE]
+  run --bundle DIR [--write [--deployment-id ID]]
 
   inspect  --source FILE... --policy FILE [--gif-receipt FILE...] [--predecessor-source FILE]
   prepare  --source FILE... --policy FILE --bundle DIR [--gif-receipt FILE...] [--predecessor-source FILE]
   rehearse --bundle DIR
-  promote  --bundle DIR --definition-sha256 HASH [--template-file FILE] --write
+  promote  --bundle DIR --definition-sha256 HASH [--package-sha256 HASH] [--template-file FILE] --write
 
-  status   --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE]
+  status   --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE] [--package-sha256 HASH]
   apply | verify | refresh-scan | refresh-activation | cancel
-           --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE] --write
+           --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE] [--package-sha256 HASH] --write
 
 Supply a full 111k.json or repeat --source once per family (paintings.json, 3d.json, animated.json, videos.json).
 Repeat --gif-receipt for new GIF batches whose exports list only posters.
+Run without --write to freeze the inputs, rehearse locally and review the definition and package.
+Run with --write to promote, check, stage, apply and record the verified release. Resume using the same bundle.
 Mainnet requires an explicit deployment ID. See scripts/docs/111k_reveal_ops.md#mixed-allocation.`;
 
 async function run([command, ...args]: string[]) {
   if (command === '--help' || command === 'help') return usage;
   if (!command) throw new Error(usage);
+  if (command === 'run') {
+    const { runMixedRelease } = await import('./mixedReleaseRun.ts');
+    return runMixedRelease(args);
+  }
   if (command === 'inspect' || command === 'prepare' || command === 'promote') {
     const { mixedReleaseFileCommand } = await import('./promoteMixedRelease.ts');
     return mixedReleaseFileCommand(command, args);
@@ -35,8 +46,8 @@ async function run([command, ...args]: string[]) {
   });
 }
 
-run(process.argv.slice(2)).then(result => process.stdout.write((typeof result === 'string' ? result : JSON.stringify(result)) + '\n'))
-  .catch(error => {
-    process.stderr.write(`Mixed allocation failed: ${error instanceof Error ? error.message : 'unknown error'}\n`);
-    process.exitCode = 1;
-  });
+const output = reserveCliStdout();
+run(process.argv.slice(2)).then(output).catch(error => {
+  process.stderr.write(`Mixed allocation failed: ${error instanceof Error ? error.message : 'unknown error'}\n`);
+  process.exitCode = 1;
+});

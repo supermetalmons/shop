@@ -1,5 +1,6 @@
 import { ETHEREUM_111K_CONTROL_SQL, parseEthereum111kControl } from '../../../../shared/ethereum/control.js';
 import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
+import { requireCompletedReleaseProof } from './ethereumRevealPackages.js';
 import { normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { ETHEREUM_REVEAL_DEPLOYMENT_ID,
   ETHEREUM_REVEAL_DEPLOYMENTS_SQL, parseEthereumRevealDeployment,
@@ -54,10 +55,11 @@ export function parseRevealRetirementRequest(value: unknown): EthereumRevealReti
   return { ...current, replacementDeploymentId: replacement.deploymentId, expectedReplacementRevision: replacement.expectedRevision };
 }
 
-async function readRevealMaintenanceDeployment(env: Env, deploymentId: string): Promise<EthereumRevealDeployment> {
+export async function readRevealMaintenanceDeployment(env: Env, deploymentId: string, requirePackages = false): Promise<EthereumRevealDeployment> {
   const row = await env.OPS_DB.prepare(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id=?`)
     .bind(deploymentId).first<Record<string, unknown>>();
   if (!row) throw new Error('Reveal deployment is not registered.');
+  if (requirePackages && !Object.hasOwn(row, 'effective_package_sha256')) throw new Error('Apply the Ops catalog package migration before staging.');
   return parseEthereumRevealDeployment(row);
 }
 
@@ -136,6 +138,7 @@ export async function requireRevealRetirementPair(env: Env, value: unknown) {
     (deployment.retiredAtMs != null ? !replay : deployment.revision !== request.expectedRevision)) {
     throw new Error('Retirement requires the expected superseded Sepolia deployment and replacement.');
   }
+  if (!replay) await requireCompletedReleaseProof(env.OPS_DB, deployment);
   return { request, deployment, replacement, replay };
 }
 

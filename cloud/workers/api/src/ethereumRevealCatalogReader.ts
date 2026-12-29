@@ -27,7 +27,7 @@ import type {
   RevealOriginUnit,
   RevealPool,
 } from './ethereumRevealCatalogTypes.js';
-import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
+import { RevealPackages } from './ethereumRevealPackages.js';
 import { applyRevealArtistArtworks, applyRevealArtistMetadata } from './ethereumRevealArtistAnnotations.js';
 import { applyTwinArtworks, applyTwinMetadata } from './ethereumRevealTwinAnnotations.js';
 import { revealSlotOverrideTable, type RevealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
@@ -68,10 +68,12 @@ export class EthereumRevealCatalogReader {
   private twinAnnotationsAvailable = false;
   private artistAnnotationsAvailable = false;
   private slotOverrideSource: RevealSlotOverrideTable = 'owner_hatching_slot_overrides';
-  private readonly catalogs = new Map<string, RevealAssetCatalog>();
+  private legacyCatalog?: { generation: string; catalog: RevealAssetCatalog };
+  readonly packages: RevealPackages;
   readonly ownerHatching: EthereumOwnerHatchingReader;
 
   constructor(protected readonly sql: RevealSql) {
+    this.packages = new RevealPackages(sql, this);
     this.ownerHatching = new EthereumOwnerHatchingReader(sql);
   }
 
@@ -88,7 +90,7 @@ export class EthereumRevealCatalogReader {
     if (!saved) return { lastIssued: 0, maximum: 0 };
     const original = getRevealCatalog((JSON.parse(saved.deployment_json) as EthereumRevealDeployment).catalogVersion);
     if (!original) throw new Error('Original catalog is unavailable.');
-    const current = this.activeCatalog();
+    const current = this.activeCatalog(saved);
     return { lastIssued: Math.max(original.categories.eggs.count, this.originalCounts().egg, current.categories.eggs.count),
       maximum: current.importSettings.availableEggs };
   }
@@ -183,37 +185,47 @@ export class EthereumRevealCatalogReader {
     return row;
   }
 
-  effectiveCatalog(): (RevealAssetCatalogDescriptor & { catalogRevision: number; generation: string | null }) | null {
-    const saved = this.settings();
+  effectiveCatalog(saved = this.settings()): (RevealAssetCatalogDescriptor & { catalogRevision: number; generation: string | null }) | null {
     if (!saved) return null;
-    const origin = JSON.parse(saved.deployment_json) as EthereumRevealDeployment;
     const descriptor = saved.active_catalog_generation ? JSON.parse(this.sql.exec<{ target_json: string }>(
       'SELECT target_json FROM reveal_catalog_generations WHERE batch_id=?', saved.active_catalog_generation).toArray()[0].target_json) as RevealAssetCatalogDescriptor
-      : getRevealCatalogDescriptor(origin.catalogVersion);
+      : getRevealCatalogDescriptor(JSON.parse(saved.deployment_json).catalogVersion);
     if (!descriptor) throw new Error('Reveal catalog is not supported.');
     return { ...descriptor, catalogRevision: saved.catalog_revision, generation: saved.active_catalog_generation };
   }
 
-  activeCatalog(): RevealAssetCatalog {
-    const saved = this.settings();
+  activeCatalog(saved = this.settings()): RevealAssetCatalog {
     if (!saved) throw new Error('Reveal inventory is not configured.');
     if (saved.active_catalog_generation) {
-      let catalog = this.catalogs.get(saved.active_catalog_generation);
-      if (!catalog) {
-        catalog = JSON.parse(this.operation(saved.active_catalog_generation).target_manifest_json) as RevealAssetCatalog;
-        this.catalogs.set(saved.active_catalog_generation, catalog);
+      const staged = this.packages.get(saved.active_catalog_generation);
+      if (staged) {
+        if (staged.definition.target.catalogVersion !== saved.effective_catalog_version ||
+          staged.definition.target.manifestSha256 !== saved.effective_catalog_sha256) throw new Error('Active package identity changed.');
+        return staged.targetCatalog;
       }
-      return catalog;
+      const generation = saved.active_catalog_generation;
+      if (this.legacyCatalog?.generation !== generation) {
+        this.legacyCatalog = { generation, catalog: JSON.parse(this.operation(generation).target_manifest_json) as RevealAssetCatalog };
+      }
+      return this.legacyCatalog.catalog;
     }
     const value = getRevealCatalog((JSON.parse(saved.deployment_json) as EthereumRevealDeployment).catalogVersion);
     if (!value) throw new Error('Reveal catalog is not supported.');
     return value;
   }
 
+  artworkContext() {
+    const saved = this.settings()!;
+    return { catalog: this.activeCatalog(saved), catalogRevision: saved.catalog_revision,
+      deployment: JSON.parse(saved.deployment_json) as EthereumRevealDeployment,
+      support: this.packages.artwork(saved.active_catalog_generation) };
+  }
+
   effectiveDeployment(deployment: EthereumRevealDeployment): EthereumRevealDeployment {
     const effective = this.effectiveCatalog();
     return effective ? { ...deployment, effectiveCatalogVersion: effective.catalogVersion,
-      effectiveCatalogSha256: effective.manifestSha256, catalogRevision: effective.catalogRevision } : deployment;
+      effectiveCatalogSha256: effective.manifestSha256, effectivePackageSha256: this.packages.get(effective.generation)?.packageSha256,
+      catalogRevision: effective.catalogRevision } : deployment;
   }
 
   private originalInventory() {
@@ -294,11 +306,11 @@ export class EthereumRevealCatalogReader {
     const saved = this.settings();
     if (!saved || !tokenIds.length) return [];
     const deployment = JSON.parse(saved.deployment_json) as EthereumRevealDeployment;
-    const collectionBlocks = options?.includeCollectionBlock ? revealCollectionBlocks(
+    const collectionBlocks = options?.includeCollectionBlock ? this.packages.blocks(
       saved.effective_catalog_version === null && saved.effective_catalog_sha256 === null && !saved.active_catalog_generation
         ? getRevealCatalogDescriptor(deployment.catalogVersion)
         : saved.effective_catalog_version && saved.effective_catalog_sha256
-          ? { catalogVersion: saved.effective_catalog_version, manifestSha256: saved.effective_catalog_sha256 } : null) : null;
+          ? { catalogVersion: saved.effective_catalog_version, manifestSha256: saved.effective_catalog_sha256, generation: saved.active_catalog_generation } : null) : null;
     let catalog: RevealAssetCatalog | undefined;
     const values = new Map<string, EthereumRevealedArtwork>();
     const unique = [...new Set(tokenIds)];
@@ -320,7 +332,7 @@ export class EthereumRevealCatalogReader {
         const effective = mappedUnit(unit, row.assignment_revision ?? 0, unit.category === 'egg' ? mappings.get(unit.assetId) : undefined);
         let artwork = JSON.parse(row.artwork_json) as EthereumRevealedArtwork;
         if (effective.category !== row.category || effective.assetId !== row.asset_id) {
-          catalog ??= this.activeCatalog();
+          catalog ??= this.activeCatalog(saved);
           const frozen = artwork;
           artwork = buildRevealedArtwork({ templateJson: deployment.templateJson, tokenId: row.token_id, crateTokenId: row.crate_token_id,
             category: effective.category, assetId: effective.assetId, observation: artwork.observation, catalog, allocatedEgg: effective.category === 'egg',

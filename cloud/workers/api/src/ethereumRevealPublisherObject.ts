@@ -11,7 +11,8 @@ import { attributePublisherName, fetchRevealAttributes, InvalidRevealAttributes,
   RevealAttributeSourceUnavailable } from './ethereumRevealAttributes.js';
 import type { RevealPublicationJob } from './ethereumRevealStore.js';
 import { requireRetiredRevealDeployment, requireRevealObjectIdentity } from './ethereumRevealMaintenanceSupport.js';
-import { revealDeploymentCatalog } from './ethereumRevealCatalog.js';
+import { decodeRevealCatalog } from '../../../../shared/ethereum/revealCatalogHistory.js';
+import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
 import { MAX_RELIC_METADATA_BYTES, parseRelicImagesRequest, prepareRelicImagePatch, RELIC_IMAGE_TOKEN_IDS,
   type RelicImagePatch, type RelicImagesRequest, type RelicImagesResult } from '../../../../shared/ethereum/relicImages.js';
 import { requireRelicImagesDeployment } from './ethereumRelicImages.js';
@@ -27,6 +28,7 @@ type AttributePreparation = { category: EthereumArtworkCategory; assetId: number
 type AttributeWrite = { tokenId: string; baseJson: string; metadataJson: string; metadataRevision: number; expectedJsons?: string[] };
 
 export class EthereumRevealPublisherObject extends DurableObject<Env> {
+  private cachedCatalog?: { sha256: string; value: ReturnType<typeof decodeRevealCatalog> };
   private readonly publications = new Map<string, PendingPublication>();
   private readonly storageOperations = new Set<Promise<unknown>>();
   private readonly sourceStop = new AbortController();
@@ -124,7 +126,20 @@ export class EthereumRevealPublisherObject extends DurableObject<Env> {
       timeoutMessage: 'Reveal attribute preparation timed out.' });
     const prepare = async () => {
       const deployment = await this.requireCurrentScope(scope, timeout.signal);
-      const catalog = job.catalogVersion ? getRevealCatalog(job.catalogVersion, job.catalogSha256) : revealDeploymentCatalog(deployment);
+      const catalogVersion = job.catalogVersion ?? deployment.effectiveCatalogVersion ?? deployment.catalogVersion;
+      const manifestSha256 = job.catalogVersion ? job.catalogSha256 : deployment.effectiveCatalogSha256 ?? undefined;
+      let catalog = getRevealCatalog(catalogVersion, manifestSha256);
+      if (!catalog && manifestSha256 && (deployment.effectivePackageSha256 || deployment.catalogUpdateId)) {
+        const mirrored = deployment.effectiveCatalogVersion === catalogVersion && deployment.effectiveCatalogSha256 === manifestSha256;
+        if (mirrored && this.cachedCatalog?.sha256 === manifestSha256 && this.cachedCatalog.value.catalogVersion === catalogVersion) {
+          catalog = this.cachedCatalog.value;
+        } else {
+          const coordinator = this.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
+          const payload = await raceWithSignal<string>(coordinator.catalogPayload(deployment, catalogVersion, manifestSha256), timeout.signal);
+          catalog = decodeRevealCatalog(payload, { catalogVersion, manifestSha256 });
+          this.cachedCatalog = { sha256: manifestSha256, value: catalog };
+        }
+      }
       if (!catalog) throw new RevealAttributeSourceUnavailable('catalog-unavailable');
       timeout.signal.throwIfAborted();
       return fetchRevealAttributes(job.category, job.assetId, job.baseJson, timeout.signal, fetch, catalog,
@@ -187,7 +202,7 @@ export class EthereumRevealPublisherObject extends DurableObject<Env> {
     if (this.retiring || !deployment || deployment.deploymentId !== scope.deploymentId || deployment.metadataBaseUri !== scope.metadataBaseUri) {
       throw new Error('Reveal publication scope is not current and registered.');
     }
-    revealDeploymentCatalog(deployment);
+    if (!isSupportedRevealDeployment(deployment)) throw new Error('Reveal catalog is not supported.');
     return deployment;
   }
 

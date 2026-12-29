@@ -1,5 +1,5 @@
 import type { EthereumArtworkCategory } from './reveal.ts';
-import { revealCatalogAssetOrdinal, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import { revealCatalogAssetOrdinal, sameRevealCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 
 export type RevealCollectionBlockCategory = Exclude<EthereumArtworkCategory, 'egg'>;
 export type RevealCollectionBlockRanges = Record<RevealCollectionBlockCategory, readonly (readonly [number, string])[]>;
@@ -63,7 +63,7 @@ export function validateRevealCollectionBlocks(value: unknown): asserts value is
 export function selectRevealCollectionBlocks(value: RevealCollectionBlocks,
   descriptor: RevealAssetCatalogDescriptor | null | undefined): RevealCollectionBlockLookup | null {
   if (!descriptor) return null;
-  const catalog = value.catalogs.find(entry => entry.catalogVersion === descriptor.catalogVersion && entry.manifestSha256 === descriptor.manifestSha256);
+  const catalog = value.catalogs.find(entry => sameRevealCatalog(entry, descriptor));
   return catalog ? { ranges: value.ranges, counts: catalog.counts, ...(catalog.animatedAssetIds ? { animatedAssetIds: catalog.animatedAssetIds } : {}) } : null;
 }
 

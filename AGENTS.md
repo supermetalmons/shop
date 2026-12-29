@@ -28,10 +28,13 @@ forward other families and recorded GIF and MP4 animation rows. Check new
 animation formats against published originals and use the CDN's verified
 GIF receipts when the export contains only posters.
 
-That request includes the required catalog preparation, promotion, checks,
-application deployments, live apply, and completion verification unless the user
-asks for inspection/preparation only. Default to the current active Sepolia 111k
-storefront; discover its identity and revision rather than copying release values.
+Use `npm run ethereum:mixed-allocation -- run` for preparation, rehearsal and
+review. Unless the user requests preparation only, continue with the reviewed
+package through promotion, checks, staging, live apply and verified archival.
+After package support is live, catalog-only releases use the existing Worker.
+Deploy application changes when the release requires new code or media support.
+Default to the current active Sepolia 111k storefront and discover its identity
+and revision.
 Resume existing matching bundles with their original journal revision. Finish
 publication, scheduler observation, and temporary-generation cleanup before
 reporting completion. This is an in-place catalog expansion, not a testnet

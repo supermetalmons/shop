@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { encodeRevealCatalog } from '../../../../scripts/ethereum-metadata/revealCatalogHistory.ts';
+import { mainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.ts';
+import { ownerHatchingCatalogSha256 } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { revealCatalogPackageHash, type RevealCatalogPackage } from '../../../../shared/ethereum/revealCatalogPackage.ts';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { revealCatalogAdditions, revealCatalogUpdateHash, type RevealCatalogUpdateBody } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.ts';
+import { mixedAllocationHash, mixedReleaseBlockData, mixedReleaseBlockHash } from '../../../../shared/ethereum/revealMixedAllocation.ts';
+import { bundledCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
 import { EthereumRevealEmptyPool, parseEmptyPoolRequest } from '../src/ethereumRevealEmptyPool.ts';
 import { EthereumRevealEmptyPoolFence } from '../src/ethereumRevealEmptyPoolFence.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
@@ -43,10 +49,11 @@ function fixture(t: TestContext, initial: Partial<EthereumRevealDeployment> = {}
   t.after(() => { ledger.close(); ops.close(); });
   ledger.exec('PRAGMA foreign_keys=ON');
   ops.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
-    deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,1,5,?,3)`).run(selected.deploymentId, selected.dropId, selected.chainId,
+    deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms,
+    origin_manifest_sha256,origin_collection_blocks_sha256)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,1,5,?,3,?,?)`).run(selected.deploymentId, selected.dropId, selected.chainId,
     selected.contractAddress, selected.metadataBaseUri, selected.deploymentBlock, selected.catalogVersion, templateJson, selected.templateSha256,
-    selected.state, selected.revision, selected.provisionedAtMs);
+    selected.state, selected.revision, selected.provisionedAtMs, selected.originManifestSha256 ?? null, selected.originCollectionBlocksSha256 ?? null);
   const statements = new Map<string, StatementSync>();
   const sql: RevealSql = { exec(query, ...bindings) {
     let statement = statements.get(query);
@@ -70,6 +77,7 @@ function fixture(t: TestContext, initial: Partial<EthereumRevealDeployment> = {}
   const clock = { now: 1_000_000 };
   t.mock.method(Date, 'now', () => clock.now);
   const faults = { quiescent: true, chain: false, mirrorBefore: false, mirrorAfter: false, completionAfter: false, claimBefore: false,
+    afterReserve: null as (() => Promise<void>) | null,
     beforeSave: null as EthereumRevealEmptyPoolResult['phase'] | null,
     afterSave: null as EthereumRevealEmptyPoolResult['phase'] | null, chainGate: null as Promise<void> | null };
   const counters = { chain: 0, media: 0, wakes: 0, alarmsDeleted: 0 };
@@ -99,7 +107,7 @@ function fixture(t: TestContext, initial: Partial<EthereumRevealDeployment> = {}
       faults.completionAfter = false;
       throw new Error('lost completion acknowledgment');
     }
-  }, undefined, call => {
+  }, () => faults.afterReserve?.(), call => {
     if (faults.claimBefore && call.method === 'first' && call.sql.includes('SET catalog_update_id=?')) {
       faults.claimBefore = false;
       throw new Error('registry claim unavailable');
@@ -147,6 +155,22 @@ function fixture(t: TestContext, initial: Partial<EthereumRevealDeployment> = {}
     readStore: () => new EthereumRevealCatalogReader(sql) };
 }
 
+async function stageMatchingId(f: ReturnType<typeof fixture>, afterReserve?: () => void) {
+  const { deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock, catalogVersion, revision } = f.current();
+  const target = update.predecessor.descriptor;
+  const { binding, ranges } = mixedReleaseBlockData(bundledCollectionBlocks, target);
+  const pkg: RevealCatalogPackage = { version: 1,
+    definition: { version: 2, batchId: operationId, deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock,
+      originCatalogVersion: catalogVersion, sourceSha256: source.source.sha256, predecessor: target, target, ordinaryCount: 1,
+      groups: [], ownerSupplementSha256: ownerHatchingCatalogSha256, collectionBlocksSha256: mixedReleaseBlockHash(bundledCollectionBlocks, target) },
+    catalog: encodeRevealCatalog(source, target), collectionBlocks: { version: 1, source: source.source, catalogs: [binding], ranges },
+    artists: mainnet111kArtists.mapping };
+  const reader = f.readStore();
+  const request = { batchId: operationId, deploymentId, expectedRevision: revision, pkg,
+    definitionSha256: mixedAllocationHash(pkg.definition), packageSha256: revealCatalogPackageHash(pkg) };
+  await reader.packages.stage(request, f.current(), d1Database(f.ops, undefined, afterReserve));
+}
+
 test('empty-pool requests require the exact action and frozen batch shape', () => {
   const request = { deploymentId: deployment.deploymentId, expectedRevision: 5, operationId, action: 'advance' };
   assert.deepEqual(parseEmptyPoolRequest(request), request);
@@ -154,6 +178,102 @@ test('empty-pool requests require the exact action and frozen batch shape', () =
   for (const extra of [{ operationId: 'bad' }, { expectedRevision: 0 }, { action: 'other' }, { action: 'begin' },
     { batch: update }, { ignoreFence: true }]) assert.throws(() => parseEmptyPoolRequest({ ...request, ...extra }), /Invalid empty-pool/);
   assert.throws(() => parseEmptyPoolRequest({ ...request, action: 'begin', batch: { ...update, batchSha256: '0'.repeat(64) } }), /Invalid reveal catalog/);
+});
+
+test('empty-pool begin checks the registered origin blocks before reserving the target or fencing', async t => {
+  const f = fixture(t, { originManifestSha256: update.predecessor.descriptor.manifestSha256, originCollectionBlocksSha256: 'e'.repeat(64) });
+  const before = f.current();
+  await assert.rejects(f.controller().run(f.request('begin'), deployment), /unsupported reveal catalog/i);
+  assert.deepEqual(f.current(), before);
+  assert.equal(f.ops.prepare('SELECT 1 FROM ethereum_reveal_catalog_versions WHERE catalog_version=?').get(target.catalogVersion), undefined);
+  assert.equal(f.kv.size, 0);
+  assert.equal(f.fence().status(), null);
+  assert.equal(f.counters.alarmsDeleted, 0);
+});
+
+test('an unsupported origin prevents empty-pool retries and verification from reporting success after activation', async t => {
+  const { manifestSha256 } = update.predecessor.descriptor;
+  const f = fixture(t, { originManifestSha256: manifestSha256,
+    originCollectionBlocksSha256: mixedReleaseBlockHash(bundledCollectionBlocks, update.predecessor.descriptor) });
+  await f.run('begin');
+  f.drain();
+  await f.reach('observing');
+  f.clock.now += 300_000;
+  f.reopen();
+  f.ops.exec('DROP TRIGGER ethereum_reveal_origin_immutable');
+  const setManifest = f.ops.prepare('UPDATE ethereum_reveal_deployments SET origin_manifest_sha256=?');
+  setManifest.run('e'.repeat(64));
+  const before = f.current();
+  const checks = f.counters.chain;
+  for (const action of ['verify', 'begin', 'advance'] as const) {
+    await assert.rejects(f.run(action), /unsupported reveal catalog/i);
+  }
+  assert.deepEqual(f.current(), before);
+  assert.equal(f.counters.chain, checks);
+  assert.equal(f.ledger.prepare('SELECT COUNT(*) AS n FROM free_slots').get()!.n, 111111);
+  setManifest.run(manifestSha256);
+  f.reopen();
+  assert.equal((await f.reach('complete')).complete, true);
+  assert.equal((await f.run('verify')).complete, true);
+});
+
+test('a bundled empty-pool rebuild rejects a conflicting package version before fencing', async t => {
+  const f = fixture(t);
+  const { catalogVersion, manifestSha256 } = update.target.descriptor;
+  f.ops.prepare('INSERT INTO ethereum_reveal_catalog_versions VALUES(?,?,?)').run(catalogVersion, manifestSha256, 'e'.repeat(64));
+  await assert.rejects(f.run('begin'), /different manifest or collection blocks/);
+  assert.equal(f.current().catalogUpdateId, null);
+  assert.equal(f.kv.size, 0);
+  assert.equal(f.fence().status(), null);
+});
+
+test('an unclaimed package reserves its batch ID across a pause before an empty-pool rebuild can write', async t => {
+  const f = fixture(t, { state: 'active', revision: 4 });
+  await stageMatchingId(f);
+  f.ops.exec("UPDATE ethereum_reveal_deployments SET state='paused',revision=5");
+  const before = f.current();
+  const store = new EthereumRevealCatalogUpdateStore(f.sql, f.transaction);
+  assert.throws(() => store.beginEmptyRebuild({ operationId, batch: update }), /reserved by a staged catalog package/);
+  await assert.rejects(f.run('begin'), /reserved by a staged catalog package/);
+  assert.deepEqual(f.current(), before);
+  assert.equal(f.ops.prepare('SELECT 1 FROM ethereum_reveal_catalog_versions WHERE catalog_version=?').get(target.catalogVersion), undefined);
+  assert.equal(f.readStore().status(operationId), null);
+  assert.equal(f.kv.size, 0);
+  assert.equal(f.fence().status(), null);
+  assert.equal(f.counters.alarmsDeleted, 0);
+  assert.equal((await f.run('begin', { operationId: 'empty-' + 'b'.repeat(32) })).phase, 'fencing');
+});
+
+test('an empty-pool begin rechecks the operation ID after reserving the bundled catalog', async t => {
+  const f = fixture(t);
+  f.faults.afterReserve = () => stageMatchingId(f);
+  await assert.rejects(f.run('begin'), /reserved by a staged catalog package/);
+  assert.equal(f.kv.size, 0);
+  assert.equal(f.fence().status(), null);
+  assert.equal(f.current().catalogUpdateId, null);
+});
+
+test('a package cannot take an empty generation ID while the package version reservation is in flight', async t => {
+  const f = fixture(t);
+  const store = new EthereumRevealCatalogUpdateStore(f.sql, f.transaction);
+  await assert.rejects(stageMatchingId(f, () => { store.beginEmptyRebuild({ operationId, batch: update }); }),
+    /already belongs to a catalog generation/);
+  assert.equal(f.readStore().status(operationId)?.mode, 'empty-rebuild');
+  assert.equal(f.readStore().packages.get(operationId), undefined);
+  await assert.rejects(stageMatchingId(f), /idle predecessor/);
+});
+
+test('an interrupted empty-pool begin cannot fence over a conflicting package on retry', async t => {
+  const f = fixture(t);
+  f.faults.afterSave = 'fencing';
+  await assert.rejects(f.run('begin'), /lost saved-state acknowledgment/);
+  await stageMatchingId(f);
+  f.reopen();
+  await assert.rejects(f.run('begin'), /reserved by a staged catalog package/);
+  assert.equal(f.fence().status(), null);
+  assert.equal(f.current().catalogUpdateId, null);
+  assert.equal((await f.run('cancel')).phase, 'cancelled');
+  assert.ok(f.readStore().packages.get(operationId));
 });
 
 test('empty-pool begin requires mainnet, paused ready inventory, and the current predecessor revision', async t => {

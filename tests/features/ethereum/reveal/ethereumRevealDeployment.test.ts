@@ -6,6 +6,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createOpsTestDatabase } from '../../../../cloud/workers/api/test/d1TestDatabase.ts';
+import { bundledRevealOrigin } from '../../../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
+import { isSupportedRevealDeployment } from '../../../../cloud/workers/api/src/ethereumRevealCatalog.ts';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { S3Client } from '@aws-sdk/client-s3';
@@ -44,7 +46,7 @@ test('a same-catalog allocation revision requires an active held operation and a
   register();
   const update = (changes: string) => database.exec('UPDATE ethereum_reveal_deployments SET ' + changes);
   update("state='active',provisioned_at_ms=2,revision=revision+1,catalog_update_id='first',catalog_update_started_at_ms=2");
-  update("effective_catalog_version=catalog_version,effective_catalog_sha256='" + 'a'.repeat(64) + "',catalog_revision=1,revision=revision+1");
+  update('effective_catalog_version=catalog_version,effective_catalog_sha256=origin_manifest_sha256,catalog_revision=1,revision=revision+1');
   const advance = 'catalog_revision=catalog_revision+1,revision=revision+1';
   update('catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=revision+1');
   assert.throws(() => update(advance), /invalid reveal catalog amendment transition/);
@@ -181,7 +183,19 @@ test('reveal registration permanently binds deployment, scope, prefix and templa
   const { database, query, register } = await fixture(t);
   const row = register();
   assert.equal(row.state, 'provisioning');
-  for (const assignment of ["metadata_base_uri = 'https://cdn.mons.shop/111k-sepolia/other/'", "template_json = '{}'", "chain_id = 1", "deployment_block = 5"]) {
+  const origin = bundledRevealOrigin(row.catalogVersion)!;
+  assert.equal(row.originManifestSha256, origin.manifestSha256);
+  assert.equal(row.originCollectionBlocksSha256, origin.collectionBlocksSha256);
+  const reserved = query('SELECT * FROM ethereum_reveal_catalog_versions')[0];
+  assert.equal(reserved.catalog_version, row.catalogVersion);
+  assert.equal(reserved.manifest_sha256, row.originManifestSha256);
+  assert.equal(reserved.collection_blocks_sha256, row.originCollectionBlocksSha256);
+  assert.ok(isSupportedRevealDeployment(row));
+  for (const change of [{ originManifestSha256: 'c'.repeat(64) }, { originCollectionBlocksSha256: 'd'.repeat(64) }]) {
+    assert.equal(isSupportedRevealDeployment({ ...row, ...change }), false);
+  }
+  for (const assignment of ["metadata_base_uri = 'https://cdn.mons.shop/111k-sepolia/other/'", "template_json = '{}'", "chain_id = 1", "deployment_block = 5",
+    "origin_manifest_sha256 = 'changed'", "origin_collection_blocks_sha256 = 'changed'"]) {
     assert.throws(() => database.exec(`UPDATE ethereum_reveal_deployments SET ${assignment}`), /immutable/);
   }
   assert.throws(() => database.exec('DELETE FROM ethereum_reveal_deployments'), /permanent/);
@@ -668,6 +682,50 @@ test('wrong template and failed live verification never claim permanent metadata
   assert.equal(query('SELECT COUNT(*) AS count FROM ethereum_metadata_publication_leases')[0].count, 0);
 });
 
+for (const conflict of ['manifest', 'blocks']) test('registration refuses a reserved version with conflicting ' + conflict, async t => {
+  const { database, query, register } = await fixture(t);
+  const { manifest } = await registrationFile(t);
+  const origin = bundledRevealOrigin(registration.catalogVersion)!;
+  database.prepare('INSERT INTO ethereum_reveal_catalog_versions VALUES(?,?,?)').run(origin.catalogVersion,
+    conflict === 'manifest' ? 'c'.repeat(64) : origin.manifestSha256,
+    conflict === 'blocks' ? 'd'.repeat(64) : origin.collectionBlocksSha256);
+  for (const write of [false, true]) {
+    await assert.rejects(runEthereumRevealControl(['register', '--manifest', manifest, ...(write ? ['--write'] : [])], {
+      query, verifyPublication: async () => assert.fail('unexpected publication check'), verifyDeployment: async () => assert.fail('unexpected RPC'),
+    }), /conflicts with the reserved manifest/);
+  }
+  assert.throws(register, /different manifest or collection blocks/);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_reveal_deployments')[0].n, 0);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_metadata_publication_leases')[0].n, 0);
+});
+
+test('registration checks historical legacy manifests before verification or a publication lease', async t => {
+  const { database, query, register } = await fixture(t);
+  const { manifest } = await registrationFile(t);
+  database.prepare('INSERT INTO ethereum_reveal_legacy_catalog_manifests VALUES(?,?)').run(registration.catalogVersion, 'd'.repeat(64));
+  for (const write of [false, true]) {
+    await assert.rejects(runEthereumRevealControl(['register', '--manifest', manifest, ...(write ? ['--write'] : [])], {
+      query, verifyPublication: async () => assert.fail('unexpected publication check'), verifyDeployment: async () => assert.fail('unexpected RPC'),
+    }), /conflicts with the reserved manifest/);
+  }
+  assert.throws(register, /legacy effective manifest/);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_reveal_deployments')[0].n, 0);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_metadata_publication_leases')[0].n, 0);
+});
+
+test('a package staged during registration cannot create conflicting origin ownership', async t => {
+  const { database, query } = await fixture(t);
+  const { manifest } = await registrationFile(t);
+  await assert.rejects(runEthereumRevealControl(['register', '--manifest', manifest, '--write'], {
+    query, verifyPublication: async () => [], verifyDeployment: async () => {
+      database.prepare('INSERT INTO ethereum_reveal_catalog_versions VALUES(?,?,?)')
+        .run(registration.catalogVersion, 'd'.repeat(64), 'e'.repeat(64));
+    },
+  }), /different manifest or collection blocks/);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_reveal_deployments')[0].n, 0);
+  assert.equal(query('SELECT COUNT(*) AS n FROM ethereum_metadata_publication_leases')[0].n, 0);
+});
+
 test('registration verifies the entire publication under its lease and atomically checks the retired lease owner', async t => {
   const { query } = await fixture(t);
   const { directory, manifest } = await registrationFile(t);
@@ -884,6 +942,7 @@ test('registration dry runs verify metadata and the deployment without writing r
   assert.deepEqual(verified, ['publication', 'chain']);
   assert.equal('dryRun' in result && result.dryRun, true);
   assert.equal('deploymentVerified' in result && result.deploymentVerified, true);
+  assert.equal(query('SELECT COUNT(*) AS count FROM ethereum_reveal_catalog_versions')[0].count, 0);
   assert.equal(query('SELECT COUNT(*) AS count FROM ethereum_reveal_deployments')[0].count, 0);
   assert.equal(query('SELECT COUNT(*) AS count FROM ethereum_metadata_publication_leases')[0].count, 0);
 });

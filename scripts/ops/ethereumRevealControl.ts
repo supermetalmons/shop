@@ -1,4 +1,5 @@
 import { isSupportedRevealDeployment } from '../../cloud/workers/api/src/ethereumRevealCatalog.ts';
+import { bundledRevealOrigin } from '../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -12,6 +13,7 @@ import { ETHEREUM_REVEAL_CATALOG_VERSION, ETHEREUM_REVEAL_CATALOG_VERSION_PATTER
   parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { createAsyncD1MaintenanceQuery } from '../shared/asyncD1MaintenanceQuery.ts';
+import { reserveCliStdout } from '../shared/cliOutput.ts';
 import { withEthereumRevealMaintenance } from '../shared/ethereumRevealMaintenance.ts';
 import { isRevealArtworkTokenId, type EthereumRevealAttributeAuditToken, type EthereumRevealAttributeBackfillPage } from '../../shared/ethereum/revealMaintenance.ts';
 import { acquireMetadataPublicationLease } from '../ethereum-metadata/publicationLease.ts';
@@ -154,11 +156,14 @@ async function verifyRegistrationPublication(value: Registration, directory: str
 }
 
 export function buildEthereumRevealRegistration(value: Registration, publicationLeaseId?: string): string {
+  const origin = bundledRevealOrigin(value.catalogVersion);
   return `INSERT INTO ethereum_reveal_deployments (deployment_id, drop_id, chain_id, contract_address, metadata_base_uri,
-    deployment_block, catalog_version, template_json, template_sha256, state, revision, created_at_ms, updated_at_ms,
+    deployment_block, catalog_version, origin_manifest_sha256, origin_collection_blocks_sha256,
+    template_json, template_sha256, state, revision, created_at_ms, updated_at_ms,
     activated_at_ms, provisioned_at_ms, last_error)
     SELECT ${sqlString(value.deploymentId)}, ${sqlString(value.dropId)}, ${value.chainId}, ${sqlString(value.contractAddress)},
-      ${sqlString(value.metadataBaseUri)}, ${value.deploymentBlock}, ${sqlString(value.catalogVersion)}, ${sqlString(value.templateJson)},
+      ${sqlString(value.metadataBaseUri)}, ${value.deploymentBlock}, ${sqlString(value.catalogVersion)},
+      ${origin ? sqlString(origin.manifestSha256) : 'NULL'}, ${origin ? sqlString(origin.collectionBlocksSha256) : 'NULL'}, ${sqlString(value.templateJson)},
       ${sqlString(value.templateSha256)}, 'provisioning', 1, ${COMMERCE_D1_NOW_MS_SQL}, ${COMMERCE_D1_NOW_MS_SQL}, NULL, NULL, NULL
     ${publicationLeaseId ? `WHERE EXISTS (SELECT 1 FROM ethereum_metadata_publication_leases WHERE metadata_base_uri = ${sqlString(value.metadataBaseUri)}
       AND lease_id = ${sqlString(publicationLeaseId)} AND expires_at_ms = 0)` : ''} RETURNING *`;
@@ -187,6 +192,16 @@ export async function runEthereumRevealControl(argv: string[], overrides: {
   const query = overrides.query ?? createAsyncD1MaintenanceQuery('ops');
   if (args.command === 'register') {
     const { deployment: value, publicationDirectory } = await loadRegistrationInput(args.manifest!);
+    const origin = bundledRevealOrigin(value.catalogVersion);
+    if (!origin) throw new Error('The registration catalog is unavailable.');
+    const reservations = await query(`SELECT manifest_sha256, collection_blocks_sha256 FROM ethereum_reveal_catalog_versions
+      WHERE catalog_version = ${sqlString(origin.catalogVersion)}
+      UNION ALL SELECT manifest_sha256, NULL FROM ethereum_reveal_legacy_catalog_manifests
+      WHERE catalog_version = ${sqlString(origin.catalogVersion)}`);
+    if (reservations.some(row => row.manifest_sha256 !== origin.manifestSha256 ||
+      row.collection_blocks_sha256 !== null && row.collection_blocks_sha256 !== origin.collectionBlocksSha256)) {
+      throw new Error('The registration catalog conflicts with the reserved manifest or collection blocks.');
+    }
     const existing = await query(`${ETHEREUM_REVEAL_DEPLOYMENTS_SQL} WHERE deployment_id = ${sqlString(value.deploymentId)}`);
     if (existing.length) {
       const deployment = parseEthereumRevealDeployment(existing[0]);
@@ -222,7 +237,13 @@ export async function runEthereumRevealControl(argv: string[], overrides: {
       deployment[key as keyof RegistrationIdentity] === value))) {
     throw new Error('The manifest identity does not match the registered deployment.');
   }
-  if (args.command === 'status') return { deployments };
+  if (args.command === 'status') {
+    if (!deployments.some(row => row.effectivePackageSha256)) return { deployments };
+    const pendingVerifications = (await query(`SELECT deployment_id, batch_id FROM ethereum_reveal_release_proofs
+      WHERE checkpoint_sha256 IS NULL${deploymentId ? ' AND deployment_id=' + sqlString(deploymentId) : ''}
+      ORDER BY deployment_id`)).map(row => ({ deploymentId: String(row.deployment_id), batchId: String(row.batch_id) }));
+    return { deployments, pendingVerifications };
+  }
   if (deployments.length !== 1) throw new Error('Reveal deployment not found.');
   const current = deployments[0];
   if (args.command === 'backfill-attributes') {
@@ -276,5 +297,6 @@ export async function runEthereumRevealControl(argv: string[], overrides: {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  console.log(JSON.stringify(await runEthereumRevealControl(process.argv.slice(2)), null, 2));
+  const output = reserveCliStdout();
+  output(await runEthereumRevealControl(process.argv.slice(2)), 2);
 }

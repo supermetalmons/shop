@@ -127,3 +127,79 @@ test('tail arguments retain default sampling and pin the version without hiding 
   assert.throws(() => scheduledObservation(event(), {...options, afterMs: 0}));
   assert.throws(() => observeScheduledChild(child(), {...options, timeoutMs: 660001}));
 });
+
+const watchdog = {deploymentId: 'test-111k', catalogRevision: 4, registryRevision: 15, catalogVersion: '111k-v42',
+  manifestSha256: 'b'.repeat(64), packageSha256: 'c'.repeat(64)};
+const mixed = {...options, watchdog};
+const proof = {event: 'scheduled_reconciliation_job_reveal_watchdog', outcome: 'succeeded', ...watchdog, privateText: 'DO-NOT-PUBLISH'};
+
+function mixedEvent(...proofs) {
+  const row = event();
+  row.logs.push({message: proofs});
+  return row;
+}
+
+test('mixed observations wait for the exact post-window watchdog when the scheduler rotates deployments', async () => {
+  const missing = mixedEvent({...proof, deploymentId: 'other'});
+  const early = mixedEvent(proof);
+  early.event.scheduledTime = afterMs - 1;
+  const ok = mixedEvent(JSON.stringify(proof));
+  const process = child();
+  const waiting = observeScheduledChild(process, {...mixed, timeoutMs: 1000});
+  process.stdout.write(JSON.stringify(missing) + JSON.stringify(early) + JSON.stringify(ok));
+  const report = await waiting;
+  assert.equal(report.commercePaused, false);
+  assert.equal(report.scheduledTimeMs, ok.event.scheduledTime);
+  assert.deepEqual(report.watchdog, watchdog);
+  assert.ok(!JSON.stringify(report).includes('DO-NOT-PUBLISH'));
+});
+
+test('mixed observations reject mismatched or duplicate proofs and inconsistent reveal counters', () => {
+  for (const update of [{catalogRevision: 1}, {registryRevision: 3}, {packageSha256: 'd'.repeat(64)},
+    {manifestSha256: 'd'.repeat(64)}, {catalogVersion: '111k-v1'}, {outcome: 'failed'}]) {
+    assert.throws(() => scheduledObservation(mixedEvent({...proof, ...update}), mixed), /watchdog/);
+  }
+  assert.throws(() => scheduledObservation(mixedEvent(proof, proof), mixed), /watchdog/);
+  for (const update of [{attempted: 0, completed: 0}, {completed: 0}, {attempted: 3}, {deferred: 1}, {skipped: 1}]) {
+    const wrong = mixedEvent(proof);
+    Object.assign(wrong.logs.find(row => row.message[0].job === 'ethereumReveal').message[0], update);
+    assert.throws(() => scheduledObservation(wrong, mixed), /counters/);
+  }
+});
+
+test('a real paused Commerce dispatch still proves a successful mixed watchdog and remains insufficient for DMX', async t => {
+  const logs = [];
+  t.mock.method(console, 'log', entry => logs.push({message: [entry]}));
+  const data = {
+    deployment_id: watchdog.deploymentId, drop_id: '111k_devnet', chain_id: 11155111,
+    contract_address: '0x' + '1'.repeat(40), metadata_base_uri: 'https://cdn.mons.shop/111k-sepolia/test-111k/',
+    deployment_block: 100, catalog_version: '111k-v5',
+    template_json: JSON.stringify({name: 'test', description: '', image: '', attributes: []}),
+    template_sha256: 'a'.repeat(64), state: 'active', revision: watchdog.registryRevision, created_at_ms: 1,
+    updated_at_ms: 2, provisioned_at_ms: 1, activated_at_ms: 2, last_error: null,
+    effective_package_sha256: watchdog.packageSha256, effective_catalog_sha256: watchdog.manifestSha256,
+    effective_catalog_version: watchdog.catalogVersion, catalog_revision: watchdog.catalogRevision,
+  };
+  await runScheduledReconciliations({
+    COMMERCE_DB: {prepare: () => ({bind: () => ({first: async () => ({authority_state: 'paused', revision: 1, documents_revision: 0})})})},
+    OPS_DB: {prepare: () => ({bind: () => ({all: async () => ({results: [data]}), run: async () => {}})})},
+    ETHEREUM_REVEAL: {getByName: () => ({watchdog: async () => ({...watchdog, private: 'DO-NOT-PUBLISH'})})},
+  }, new AbortController().signal, {ops: async () => ({...emptyReconciliationResult(), attempted: 1, completed: 1})});
+  const paused = {...event(), logs};
+  const result = scheduledObservation(paused, mixed);
+  assert.equal(result.commercePaused, true);
+  assert.deepEqual(result.jobs.map(job => job.job), ['ops', 'ethereumReveal']);
+  assert.deepEqual(result.watchdog, watchdog);
+  assert.equal(result.jobCount, 2);
+  assert.ok(!JSON.stringify(result).includes('DO-NOT-PUBLISH'));
+  assert.throws(() => scheduledObservation(paused, options), /every reconciliation job/);
+  for (const omitted of ['ops', 'ethereumReveal', 'pause']) {
+    const filtered = logs.filter(({message: [entry]}) => omitted === 'pause'
+      ? entry.event !== 'scheduled_reconciliation_job_commerce_paused' : entry.job !== omitted);
+    assert.throws(() => scheduledObservation({...paused, logs: filtered}, mixed), /every reconciliation job/);
+  }
+  const bad = structuredClone(paused);
+  bad.logs.find(({message: [entry]}) => entry.job === 'ops').message[0].failed = 1;
+  assert.throws(() => scheduledObservation(bad, mixed), /job failed/);
+  assert.throws(() => scheduledObservation({...paused, logs: [...logs, event().logs[0]]}, mixed), /every reconciliation job/);
+});

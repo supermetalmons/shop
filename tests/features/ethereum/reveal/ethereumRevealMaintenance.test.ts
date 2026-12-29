@@ -71,3 +71,16 @@ test('attribute audit transport materializes bounded token and enrichment RPC fi
     inspectRetired: async () => { throw new Error('Unused.'); },
   } }, dispose: async () => {} }));
 });
+
+test('package staging detaches the reviewed receipt before releasing the maintenance proxy', async () => {
+  const receipt = { deploymentId: 'test', batchId: 'new-catalog', expectedRevision: 3,
+    definitionSha256: 'a'.repeat(64), packageSha256: 'b'.repeat(64) };
+  const { proxy, revoke } = Proxy.revocable({ ...receipt, privateField: 'excluded' }, { ownKeys: () => [] });
+  const result = await withEthereumRevealMaintenance(transport => transport.stageMixedRelease!({ ...receipt, pkg: {} as never }),
+    async () => ({ env: { REVEAL_MAINTENANCE: {
+      stageMixedRelease: async () => proxy,
+      purgeRetired: async () => { throw new Error('Unused.'); },
+      inspectRetired: async () => { throw new Error('Unused.'); },
+    } }, dispose: async () => revoke() }));
+  assert.deepEqual(result, receipt);
+});

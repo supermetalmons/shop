@@ -7,7 +7,7 @@ import type { GetPlatformProxyOptions } from 'wrangler';
 import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../shared/ethereum/revealMaintenance.ts';
 import type { RelicImagesRequest, RelicImagesResult } from '../../shared/ethereum/relicImages.ts';
 import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../shared/ethereum/ownerHatchingMaintenance.ts';
-import type { MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
+import type { StageMixedReleaseRequest, StageMixedReleaseReceipt, MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealAttributeBackfillRequest, EthereumRevealInspection, EthereumRevealMaintenanceRequest, EthereumRevealPurgeResult,
   EthereumRevealRetirementRequest, EthereumRevealRetirementResult, EthereumRevealRetirementCancellation, EthereumRevealReplacementRequest,
   EthereumRevealReplacementInspection, EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../shared/ethereum/revealMaintenance.ts';
@@ -16,6 +16,7 @@ export type EthereumRevealMaintenanceTransport = {
   artistMetadata?(request: ArtistMetadataRequest): Promise<ArtistMetadataPage>;
   twinMetadata?(request: TwinMetadataMaintenanceRequest): Promise<TwinMetadataMaintenanceResult>;
   duplicateCorrection?(request: DuplicateCorrectionRequest): Promise<DuplicateCorrectionResult>;
+  stageMixedRelease?(request: StageMixedReleaseRequest): Promise<StageMixedReleaseReceipt>;
   mixedAllocation?(request: MixedAllocationMaintenanceRequest): Promise<MixedAllocationMaintenanceResult>;
   ownerHatching?(request: OwnerHatchingMaintenanceRequest): Promise<OwnerHatchingMaintenanceResult>;
   rebuildEmptyPool?(request: EthereumRevealEmptyPoolRequest): Promise<EthereumRevealEmptyPoolResult>;
@@ -43,6 +44,7 @@ export function mixedAllocationProgress(value: MixedAllocationMaintenanceResult)
     registryRevision: value.registryRevision, catalogRevision: value.catalogRevision, catalogUpdateId: value.catalogUpdateId,
     targetVersion: value.targetVersion, targetSha256: value.targetSha256, sourceSha256: value.sourceSha256,
     ...(value.remainingCleanup === undefined ? {} : { remainingCleanup: value.remainingCleanup }),
+    ...(value.readyListMatched === undefined ? {} : { readyListMatched: value.readyListMatched }),
   };
 }
 
@@ -78,8 +80,12 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
       return { scope: { deploymentId: s.deploymentId, chainId: s.chainId, contractAddress: s.contractAddress,
         metadataBaseUri: s.metadataBaseUri, deploymentBlock: s.deploymentBlock, expectedRevision: s.expectedRevision,
         catalogRevision: s.catalogRevision, catalogVersion: s.catalogVersion, catalogSha256: s.catalogSha256,
-        mappingSha256: s.mappingSha256, operationId: s.operationId, frozenThroughMs: s.frozenThroughMs },
+        mappingSha256: s.mappingSha256, operationId: s.operationId, frozenThroughMs: s.frozenThroughMs,
+        ...(s.packageSha256 === undefined ? {} : { packageSha256: s.packageSha256 }),
+        ...(s.includeSwitch === undefined ? {} : { includeSwitch: s.includeSwitch }) },
       action: r.action, started: r.started, frozenThroughMs: r.frozenThroughMs, next: r.next,
+      ...(r.switchedAtMs === undefined ? {} : { switchedAtMs: r.switchedAtMs }),
+      ...(r.needsCredit === undefined ? {} : { needsCredit: Array.from({ length: r.needsCredit.length }, (_, index) => r.needsCredit![index]) }),
       scanned: r.scanned, eggs: r.eggs, credited: r.credited, published: r.published,
       ...(r.plannedTokenIds === undefined ? {} : {
         plannedTokenIds: Array.from({ length: r.plannedTokenIds.length }, (_, index) => r.plannedTokenIds![index]),
@@ -103,6 +109,10 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
       return { deploymentId: r.deploymentId, operationId: r.operationId, definitionSha256: r.definitionSha256,
         expectedRevision: r.expectedRevision, sourceCatalogRevision: r.sourceCatalogRevision, registryRevision: r.registryRevision,
         catalogRevision: r.catalogRevision, phase: r.phase, ledger: duplicateCorrectionLedgerSummary(r.ledger) };
+    }, async stageMixedRelease(request) {
+      const result = await call(() => proxy.env.REVEAL_MAINTENANCE.stageMixedRelease!(request));
+      return { deploymentId: result.deploymentId, batchId: result.batchId, expectedRevision: result.expectedRevision,
+        definitionSha256: result.definitionSha256, packageSha256: result.packageSha256 };
     }, async mixedAllocation(request) {
       const result = await call(() => proxy.env.REVEAL_MAINTENANCE.mixedAllocation!(request));
       return mixedAllocationProgress(result);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { bundledRevealOrigin } from '../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
 import { readRenderManifestBytes, validateRenderManifest } from '../111k-receipts/render.mjs';
 import { parseEthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
 import { isEthereumMetadataImage } from '../../shared/ethereum/metadataImage.ts';
@@ -109,6 +110,14 @@ export function requireStableReceiptRegistration(current: Registration, frozen: 
   const { updated_at_ms: currentHeartbeat, ...currentFields } = current;
   const { updated_at_ms: frozenHeartbeat, ...frozenFields } = frozen;
   assert.ok(Number.isSafeInteger(currentHeartbeat) && Number.isSafeInteger(frozenHeartbeat));
+  const addedIn0041 = ['effective_package_sha256', 'origin_manifest_sha256', 'origin_collection_blocks_sha256'];
+  if (currentFields.effective_package_sha256 === null && addedIn0041.every(key => !Object.hasOwn(frozenFields, key))) {
+    const origin = bundledRevealOrigin(String(frozenFields.catalog_version));
+    if (origin) Object.assign(frozenFields, {
+      effective_package_sha256: null, origin_manifest_sha256: origin.manifestSha256,
+      origin_collection_blocks_sha256: origin.collectionBlocksSha256,
+    });
+  }
   assert.deepEqual(currentFields, frozenFields, 'Receipt deployment identity or revision changed');
 }
 

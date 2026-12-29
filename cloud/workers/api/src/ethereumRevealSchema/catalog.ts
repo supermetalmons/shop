@@ -1,6 +1,24 @@
 import type { RevealSql } from '../ethereumRevealStore.js';
 
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS reveal_catalog_packages (batch_id TEXT PRIMARY KEY, expected_revision INTEGER NOT NULL,
+    source_revision INTEGER NOT NULL, package_sha256 TEXT NOT NULL UNIQUE,
+    definition_sha256 TEXT NOT NULL, catalog_version TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, package_json TEXT NOT NULL)`,
+  `CREATE TRIGGER IF NOT EXISTS reveal_package_immutable BEFORE UPDATE ON reveal_catalog_packages
+    BEGIN SELECT RAISE(ABORT,'Reveal package is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS reveal_package_no_delete BEFORE DELETE ON reveal_catalog_packages
+    BEGIN SELECT RAISE(ABORT,'Reveal package history is immutable'); END`,
+  `CREATE TABLE IF NOT EXISTS reveal_artist_corrections (
+    id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
+    package_sha256 TEXT NOT NULL REFERENCES reveal_catalog_packages(package_sha256),
+    previous_sha256 TEXT NOT NULL, mapping_sha256 TEXT NOT NULL, mapping_json TEXT NOT NULL,
+    switched_at_ms INTEGER NOT NULL CHECK(switched_at_ms>0),
+    CHECK (previous_sha256 <> mapping_sha256))`,
+  `CREATE INDEX IF NOT EXISTS reveal_artist_correction_head ON reveal_artist_corrections(package_sha256,id DESC)`,
+  `CREATE TRIGGER IF NOT EXISTS reveal_artist_correction_immutable BEFORE UPDATE ON reveal_artist_corrections
+    BEGIN SELECT RAISE(ABORT,'Artist correction is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS reveal_artist_correction_no_delete BEFORE DELETE ON reveal_artist_corrections
+    BEGIN SELECT RAISE(ABORT,'Artist correction history is immutable'); END`,
   `CREATE TABLE IF NOT EXISTS reveal_catalog_generations (batch_id TEXT PRIMARY KEY,batch_sha256 TEXT NOT NULL,
     predecessor_json TEXT NOT NULL,target_json TEXT NOT NULL,target_manifest_json TEXT NOT NULL,
     source_revision INTEGER NOT NULL,target_revision INTEGER NOT NULL,mapping_count INTEGER NOT NULL,mapping_sha256 TEXT NOT NULL,

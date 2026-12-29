@@ -1,16 +1,17 @@
 import { emptyPoolRelease } from '../../../../shared/ethereum/installedMixedAllocation.js';
 import { requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
-import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
-import { readEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
+import { readEthereumRevealDeployment, sameRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { validateRevealCatalogUpdateBatch } from '../../../../shared/ethereum/revealCatalogUpdate.js';
-import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.js';
-import type { RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
-import type { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
+import { getRevealCatalog, registeredRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
+import { sameRevealCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
+import { requireEmptyRebuildId, type EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
 import type { EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
 import type { RevealCatalogUpdateStatus } from './ethereumRevealCatalogTypes.js';
 import { EthereumRevealEmptyPoolFence, type EthereumRevealEmptyPoolFenceScope } from './ethereumRevealEmptyPoolFence.js';
 import { verifyEmptyRevealChain } from './ethereumRevealChain.js';
+import { requireCompletedReleaseProof, reserveBundledCatalog } from './ethereumRevealPackages.js';
 
 const OBSERVATION_MS = 300_000;
 type Phase = EthereumRevealEmptyPoolResult['phase'];
@@ -44,15 +45,16 @@ export function parseEmptyPoolRequest(value: unknown): EthereumRevealEmptyPoolRe
   return request;
 }
 
+export function emptyPoolOperationKey(id: string): string { return `empty-pool-rebuild:${id}`; }
+
 export class EthereumRevealEmptyPool {
   private running = false;
   constructor(private readonly host: Host,
     private readonly verifyChain: typeof verifyEmptyRevealChain = verifyEmptyRevealChain) {}
 
-  private key(id: string): string { return `empty-pool-rebuild:${id}`; }
-  private save(record: RecordState): Promise<void> { return this.host.storage.put(this.key(record.operationId), record); }
+  private save(record: RecordState): Promise<void> { return this.host.storage.put(emptyPoolOperationKey(record.operationId), record); }
   private async load(request: EthereumRevealEmptyPoolRequest): Promise<RecordState | undefined> {
-    const record = await this.host.storage.get<RecordState>(this.key(request.operationId));
+    const record = await this.host.storage.get<RecordState>(emptyPoolOperationKey(request.operationId));
     if (record && (record.deploymentId !== request.deploymentId || record.expectedRevision !== request.expectedRevision)) {
       throw new Error('Empty-pool operation identity or original revision changed.');
     }
@@ -71,6 +73,7 @@ export class EthereumRevealEmptyPool {
       record && Object.entries(record.identity).some(([key, value]) => current[key as keyof EthereumRevealDeployment] !== value)) {
       throw new Error('Empty-pool deployment identity is unavailable.');
     }
+    if (!isSupportedRevealDeployment(current)) throw new Error('Unsupported reveal catalog for this empty-pool deployment.');
     return current;
   }
   private async owned(scope: EthereumRevealDeployment, record: RecordState): Promise<EthereumRevealDeployment> {
@@ -113,24 +116,25 @@ export class EthereumRevealEmptyPool {
       if (request.action === 'begin') {
         const input = request.batch!;
         const batch = input.version === 'mixed' ? emptyPoolRelease(input.batchId, input.batchSha256, request.deploymentId) : input;
-        if ('scope' in batch && (batch.scope.originCatalogVersion !== current.catalogVersion ||
-          batch.scope.contractAddress !== current.contractAddress || batch.scope.deploymentBlock !== current.deploymentBlock ||
-          batch.scope.metadataBaseUri !== current.metadataBaseUri)) throw new Error('Empty-pool release deployment changed.');
+        if ('scope' in batch && (!sameRevealDeployment(batch.scope, current) || batch.scope.originCatalogVersion !== current.catalogVersion)) {
+          throw new Error('Empty-pool release deployment changed.');
+        }
         if (!record) requireOrdinaryCatalogTarget(current.chainId, batch.target.descriptor);
         if (!getRevealCatalog(batch.predecessor.descriptor.catalogVersion, batch.predecessor.descriptor.manifestSha256) ||
           !getRevealCatalog(batch.target.descriptor.catalogVersion, batch.target.descriptor.manifestSha256)) throw new Error('Deploy both catalogs before rebuilding.');
         if (record && record.batchSha256 !== batch.batchSha256) throw new Error('Empty-pool frozen batch changed.');
         if (record?.phase === 'cancelled') throw new Error('This empty-pool operation was cancelled.');
         if (!record) {
-          const previous = current.effectiveCatalogVersion && current.effectiveCatalogSha256
-            ? { catalogVersion: current.effectiveCatalogVersion, manifestSha256: current.effectiveCatalogSha256 }
-            : getRevealCatalogDescriptor(current.catalogVersion);
           if (current.state !== 'paused' || current.revision !== request.expectedRevision || current.catalogUpdateId != null ||
-            current.provisionedAtMs == null || previous?.catalogVersion !== batch.predecessor.descriptor.catalogVersion ||
-            previous.manifestSha256 !== batch.predecessor.descriptor.manifestSha256) {
+            current.provisionedAtMs == null || !sameRevealCatalog(registeredRevealCatalog(current), batch.predecessor.descriptor)) {
             throw new Error('Pause the initialized empty deployment at the expected predecessor revision.');
           }
+          await requireCompletedReleaseProof(this.host.env.OPS_DB, current);
+          requireEmptyRebuildId(this.host.storage.sql, request.operationId);
           this.host.initializeStore();
+          await reserveBundledCatalog(this.host.env.OPS_DB, current, batch.target.descriptor,
+            'scope' in batch ? batch.scope.collectionBlocksSha256 : undefined);
+          requireEmptyRebuildId(this.host.storage.sql, request.operationId);
           const { chainId, contractAddress, metadataBaseUri, deploymentBlock, catalogVersion, templateSha256 } = current;
           record = { operationId: request.operationId, deploymentId: request.deploymentId, expectedRevision: request.expectedRevision,
             batchSha256: batch.batchSha256, batchId: batch.batchId, phase: 'fencing', sourceRevision: current.catalogRevision ?? 0,
@@ -138,6 +142,7 @@ export class EthereumRevealEmptyPool {
             identity: { chainId, contractAddress, metadataBaseUri, deploymentBlock, catalogVersion, templateSha256 } };
           await this.save(record);
         }
+        requireEmptyRebuildId(this.host.storage.sql, record.operationId);
         const status = this.reader().status(record.operationId);
         if (status?.activatedAtMs != null || record.phase !== 'fencing') return await this.advance(request, current, record);
         this.host.fence.acquire(record, Date.now());
@@ -164,7 +169,8 @@ export class EthereumRevealEmptyPool {
     if (current.effectiveCatalogVersion === record.target.catalogVersion && current.effectiveCatalogSha256 === record.target.manifestSha256 &&
       current.catalogRevision === record.sourceRevision + 1 && current.state === 'active') return current;
     const row = await this.host.env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments SET effective_catalog_version=?,
-      effective_catalog_sha256=?,catalog_revision=?,state='active',revision=revision+1,updated_at_ms=?,last_error=NULL
+      effective_catalog_sha256=?,${current.effectivePackageSha256 ? 'effective_package_sha256=NULL,' : ''}
+      catalog_revision=?,state='active',revision=revision+1,updated_at_ms=?,last_error=NULL
       WHERE deployment_id=? AND revision=? AND state='paused' AND catalog_update_id=? AND retired_at_ms IS NULL RETURNING deployment_id`)
       .bind(record.target.catalogVersion, record.target.manifestSha256, record.sourceRevision + 1, Date.now(), record.deploymentId,
         record.expectedRevision + 1, record.operationId).first();

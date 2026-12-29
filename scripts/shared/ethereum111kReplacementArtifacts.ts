@@ -6,19 +6,22 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ETHEREUM_REVEAL_DEPLOYMENTS_SQL, parseEthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
-import { validateMixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
+import { validateMixedAllocationDefinition, type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { withRevealAssetImportLock } from '../ethereum-metadata/assetImport.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { createAsyncD1MaintenanceQuery } from './asyncD1MaintenanceQuery.ts';
 import type { CommerceAuthorityQuery } from './commerceD1Maintenance.ts';
 import { inspect111kReleaseLocation, read111kReleaseLocation } from './ethereum111kReleaseLocations.ts';
+import { checkMixedFile, discoverMixedArtifacts, requireIdleMixedBundle, type MixedFileBinding } from './ethereumMixedReleaseArtifacts.ts';
+import { withEthereumMixedReleaseLocationsLock } from './ethereumMixedReleaseLocations.ts';
 import { writeDurableFile } from './durableFile.ts';
 
 export type ReplacementArtifactScope = { deploymentId: string; chainId: number; contractAddress: string; metadataBaseUri: string };
 type Context = { oldDeployment: ReplacementArtifactScope; newDeployment: ReplacementArtifactScope; journalPath: string };
 type Options = { write?: boolean; repositoryRoot?: string; homeRoot?: string; queryRetiredDeployments?: CommerceAuthorityQuery };
 type Entry = { path: string; kind: 'file' | 'directory'; bytes?: number; sha256?: string };
-type Target = { root: 'repository' | 'home' | 'release'; path: string; index: string; files: number; bytes: number; sha256: string };
+type ArtifactPath = { root: 'repository' | 'home' | 'release'; path: string } | { root: 'mixed'; path: string; binding: MixedFileBinding };
+type Target = ArtifactPath & { index: string; files: number; bytes: number; sha256: string };
 type ReleaseLocation = { directory: string; manifestSha256: string };
 type DocumentChange = { path: string; before: string; after: string; replacements: Array<{ before: string; after: string }> };
 type ArtifactPlan = { version: 1; createdAt: string; oldDeployment: ReplacementArtifactScope; newDeployment: ReplacementArtifactScope;
@@ -27,7 +30,6 @@ type ArtifactPlan = { version: 1; createdAt: string; oldDeployment: ReplacementA
 type ArtifactProgress = { version: 1; planSha256: string; complete: boolean; removed: string[] };
 const repositoryDefault = fileURLToPath(new URL('../../', import.meta.url));
 const mixedRegistry = 'shared/ethereum/mixedAllocationReleases.json';
-const mixedJournal = /^([a-z0-9][a-z0-9-]{0,63})\.journal\.json$/;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const contentHash = (filename: string) => digest(fs.readFileSync(filename));
 const json = (filename: string): Record<string, any> => JSON.parse(fs.readFileSync(filename, 'utf8'));
@@ -84,7 +86,7 @@ function mixedRegistryChange(repository: string, old: ReplacementArtifactScope) 
       retired.push(entry);
     } else remaining.push(entry);
   }
-  return { remaining: serialized(remaining), retiredSha256: retired.length ? digest(serialized(retired)) : undefined };
+  return { remaining: serialized(remaining), retired, retiredSha256: retired.length ? digest(serialized(retired)) : undefined };
 }
 
 function previousReleaseLocation(manifest: Record<string, any>, old: ReplacementArtifactScope,
@@ -201,8 +203,13 @@ function snapshot(filename: string): Entry[] {
   return entries;
 }
 
-function targetPath(target: Pick<Target, 'root' | 'path'>, roots: { repository: string; home: string }, old: ReplacementArtifactScope,
+function targetPath(target: ArtifactPath, roots: { repository: string; home: string }, old: ReplacementArtifactScope,
   location?: ReleaseLocation) {
+  if (target.root === 'mixed') {
+    checkMixedFile(roots.repository, target.path, target.binding);
+    noSymlinks(target.path, true);
+    return target.path;
+  }
   if (target.root === 'release') {
     assert.ok(location && target.path === location.directory, 'Custom release target is not bound to the frozen predecessor');
     return location.directory;
@@ -215,11 +222,16 @@ function targetPath(target: Pick<Target, 'root' | 'path'>, roots: { repository: 
     ? /^\.mons-shop-backups\/ethereum111k(?:-acceptance|-proceeds-acceptance)?\/[^/]+\.json$/.test(target.path)
       || parts.length === 4 && parts[0] === '.mons-shop-backups' && parts[1] === '111k-metadata' && parts[3] === 'sepolia'
     : parts.length === 2 && parts[0] === 'releases' && /^111k-sepolia(?:-[a-z0-9-]+)?$/.test(parts[1])
+      || parts.length === 3 && parts[0] === 'releases' && /^111k-catalog-v[1-9]\d{0,8}$/.test(parts[1]) &&
+        /^batch-[a-z0-9][a-z0-9-]{0,63}$/.test(parts[2])
+      || target.path === `.operations/mixed-observations/${id}`
+      || parts.length === 4 && parts[0] === '.operations' && parts[1] === 'mixed-locations' &&
+        parts[2] === id && /^[a-f0-9]{64}\.json$/.test(parts[3])
       || parts.length === 2 && parts[0] === '.cache' && [
         `111k-${id}-release`, `111k-${id}-scenes`, `111k-${id}-live-ui`,
       ].includes(parts[1])
       || parts.length === 2 && parts[0] === '.operations' && parts[1] === `111k-${id}-release`
-      || parts.length === 3 && parts[0] === '.operations' && parts[1] === id && mixedJournal.test(parts[2])
+      || parts.length === 3 && parts[0] === '.operations' && parts[1] === id && /^[a-z0-9][a-z0-9-]{0,63}\.journal\.json$/.test(parts[2])
       || parts.length === 2 && parts[0] === '.cache' && parts[1].startsWith(`111k-${id}-live-ui-recheck-`)
         && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/.test(parts[1].slice(`111k-${id}-live-ui-recheck-`.length))
       || parts.length === 3 && parts[0] === '.cache' && parts[1] === '111k-metadata'
@@ -317,11 +329,12 @@ function documentChanges(repository: string, targets: string[], revision: string
 }
 
 async function discover(roots: { repository: string; home: string }, old: ReplacementArtifactScope, current: ReplacementArtifactScope,
-  releaseDirectory: string, retiredOwners: () => Promise<ReadonlySet<string>>, location?: ReleaseLocation, requirePrivateLocation = false) {
-  const paths: Array<{ root: Target['root']; path: string }> = [];
+  releaseDirectory: string, retiredOwners: () => Promise<ReadonlySet<string>>, location?: ReleaseLocation,
+  retired?: Extract<MixedAllocationDefinition, { version: 2 }>[]) {
+  const paths: ArtifactPath[] = [];
   const preservedShared: string[] = [];
   let privateLocationKnown = Boolean(location);
-  const add = (root: Target['root'], filename: string) => {
+  const add = (root: Exclude<Target['root'], 'mixed'>, filename: string) => {
     const target = { root, path: root === 'release' ? filename : path.relative(roots[root], filename).split(path.sep).join('/') };
     targetPath(target, roots, old, location);
     noSymlinks(filename);
@@ -329,18 +342,6 @@ async function discover(roots: { repository: string; home: string }, old: Replac
     paths.push(target);
   };
   const publicReleases: string[] = [];
-  for (const filename of children(path.join(roots.repository, '.operations', old.deploymentId))) {
-    const match = mixedJournal.exec(path.basename(filename));
-    if (!match) continue;
-    noSymlinks(filename);
-    const journal = json(filename);
-    if (journal.deploymentId !== old.deploymentId) continue;
-    assert.ok(matches(journal, old) && journal.batchId === match[1] && /^[a-f0-9]{64}$/.test(journal.definitionSha256)
-      && Number.isSafeInteger(journal.expectedRevision) && journal.expectedRevision > 0
-      && Number.isSafeInteger(journal.sourceCatalogRevision) && journal.sourceCatalogRevision >= 0,
-      `Invalid retired mixed release journal: ${filename}`);
-    add('repository', filename);
-  }
   for (const directory of children(path.join(roots.repository, 'releases'))) {
     if (!/^111k-sepolia(?:-[a-z0-9-]+)?$/.test(path.basename(directory))) continue;
     const identity = path.join(directory, 'deployment.json');
@@ -373,7 +374,7 @@ async function discover(roots: { repository: string; home: string }, old: Replac
     }
     add('release', location.directory);
   }
-  assert.ok(!requirePrivateLocation || privateLocationKnown,
+  assert.ok(!retired || privateLocationKnown,
     'Previous private release location is unknown; record it with --previous-directory before finalizing');
   for (const directory of children(path.join(roots.repository, '.cache/111k-metadata'))) {
     noSymlinks(directory);
@@ -445,6 +446,13 @@ async function discover(roots: { repository: string; home: string }, old: Replac
     assert.equal(data.network, 'sepolia', `Wrong network in Sepolia backup: ${manifest}`);
     if (`https://cdn.mons.shop/${data.prefix}` === old.metadataBaseUri) add('home', directory);
   }
+  const mixed = await discoverMixedArtifacts(roots.repository, old, retired ?? []);
+  const planned = paths.map(target => targetPath(target, roots, old, location));
+  for (const [file, binding] of mixed.files) {
+    if (planned.some(parent => inside(file, parent))) continue;
+    paths.push({ root: 'mixed', path: file, binding });
+  }
+  for (const file of mixed.evidence) add('repository', file);
   checkReplacementPublicationDependencies(roots, current, releaseDirectory, paths.map(target => targetPath(target, roots, old, location)));
   return { paths, preservedShared };
 }
@@ -485,7 +493,7 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
   const planPath = path.join(releaseDirectory, 'cleanup-artifacts.json');
   const progressPath = path.join(releaseDirectory, 'cleanup-artifacts-progress.json');
   const retiredOwners = retiredMetadataOwners(current, options.queryRetiredDeployments ?? createAsyncD1MaintenanceQuery('ops'));
-  return withMetadataLock(path.join(releaseDirectory, 'cleanup-artifacts.lock'), async () => {
+  const cleanup = async () => {
     const registry = mixedRegistryChange(roots.repository, old);
     const existingPlan = noSymlinks(planPath, true);
     const location = previousReleaseLocation(frozenManifest, old, roots, !existingPlan);
@@ -497,7 +505,7 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
       assert.equal(plan.repositoryRoot, roots.repository); assert.equal(plan.homeRoot, roots.home);
       assert.equal(plan.releaseDirectory, releaseDirectory);
     } else {
-      const found = await discover(roots, old, current, releaseDirectory, retiredOwners, location, true);
+      const found = await discover(roots, old, current, releaseDirectory, retiredOwners, location, registry.retired);
       const targets = found.paths.map(target => targetPath(target, roots, old, location));
       checkDependencies(roots.repository, targets, old, current, registry.remaining);
       const sourceRevision = git(roots.repository, ['rev-parse', 'HEAD']);
@@ -532,7 +540,9 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
       assert.equal(verified.artifacts?.planPath, planPath, 'Backend cleanup is bound to a different artifact plan');
       assert.equal(verified.artifacts?.planSha256, planSha256, 'Artifact plan changed after backend verification');
     }
-    let progress: ArtifactProgress = noSymlinks(progressPath, true) ? json(progressPath) as ArtifactProgress
+    const started = noSymlinks(progressPath, true);
+    if (started) assert.ok(noSymlinks(journalPath, true), 'Backend verification journal is required to resume artifact cleanup');
+    let progress: ArtifactProgress = started ? json(progressPath) as ArtifactProgress
       : { version: 1, planSha256, complete: false, removed: [] };
     assert.equal(progress.version, 1);
     assert.equal(typeof progress.complete, 'boolean');
@@ -543,6 +553,9 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
       `onchain/ethereum/.local/111k-sepolia-${old.deploymentId}`,
     ].includes(target.path)), 'Previous private release location is unknown; record it with --previous-directory before finalizing');
     const targets = plan.artifacts.map(target => targetPath(target, roots, old, location));
+    const bundles = new Set(plan.artifacts.flatMap(target =>
+      target.root === 'mixed' && target.binding.kind === 'bundle' ? [target.binding.base] : []));
+    for (const bundle of bundles) requireIdleMixedBundle(bundle);
     assert.equal(new Set(targets).size, targets.length, 'Duplicate artifact targets');
     const protectedPaths = [releaseDirectory, path.join(roots.repository, `releases/111k-sepolia-${current.deploymentId}`),
       path.join(roots.repository, `.cache/111k-${current.deploymentId}-release`),
@@ -575,6 +588,11 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
     checkDependencies(roots.repository, targets, old, current, registry.remaining);
     const indexes = plan.artifacts.map(target => indexRows(target, releaseDirectory));
     for (const [index, target] of targets.entries()) verifyRemaining(target, indexes[index]);
+    if (existingPlan && !started) {
+      const found = await discover(roots, old, current, releaseDirectory, retiredOwners, location, registry.retired);
+      const fresh = new Set(found.paths.map(target => targetPath(target, roots, old, location)));
+      assert.deepEqual(new Set(targets), fresh, 'Retirement targets changed after planning');
+    }
     for (const change of plan.documents) {
       const filename = path.join(roots.repository, change.path);
       assert.ok(inside(filename, roots.repository), 'Document escapes repository');
@@ -615,14 +633,22 @@ export async function cleanup111kReplacementArtifacts(context: Context, options:
       atomicWrite(progressPath, serialized(progress));
     }
     assert.ok(targets.every(target => !noSymlinks(target, true)), 'Retired artifacts remain');
-    const journalDirectory = path.join(roots.repository, '.operations', old.deploymentId);
-    if (targets.some(target => path.dirname(target) === journalDirectory) && noSymlinks(journalDirectory, true)
-      && !fs.readdirSync(journalDirectory).length) fs.rmdirSync(journalDirectory);
+    const directories = [path.join(roots.repository, '.operations', old.deploymentId),
+      path.join(roots.repository, '.operations/mixed-locations', old.deploymentId),
+      ...[...bundles].flatMap(bundle => [bundle, bundle + '.run'])];
+    for (const directory of directories) {
+      if (targets.some(target => path.dirname(target) === directory) && noSymlinks(directory, true)
+        && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
+    }
     assert.ok(!mixedRegistryChange(roots.repository, old).retiredSha256, 'Retired mixed releases remain after cleanup');
     assert.equal((await discover(roots, old, current, releaseDirectory, retiredOwners, location)).paths.length, 0, 'Additional retired artifacts remain outside the approved plan');
     progress = { ...progress, complete: true };
     atomicWrite(progressPath, serialized(progress));
     removeIndexes();
     return { ...result, complete: true };
-  });
+  };
+  const evidenceLock = path.join(roots.repository, 'releases/.cache/mixed-evidence.lock');
+  noSymlinks(evidenceLock, true);
+  return withMetadataLock(path.join(releaseDirectory, 'cleanup-artifacts.lock'), () =>
+    withEthereumMixedReleaseLocationsLock(old.deploymentId, roots.repository, () => withMetadataLock(evidenceLock, cleanup)));
 }

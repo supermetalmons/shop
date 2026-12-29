@@ -1,4 +1,5 @@
-import { scheduledJobGroups, SCHEDULED_JOB_EVENT, type ScheduledJob } from '../../../../shared/scheduledJobs.js';
+import { scheduledJobGroups, scheduledJobsForRun, SCHEDULED_COMMERCE_PAUSED_EVENT, SCHEDULED_JOB_EVENT,
+  type ScheduledJob } from '../../../../shared/scheduledJobs.js';
 import { reconcilePendingShippedNotifications } from './buyerOrderShippedOutbox.js';
 import { cleanupExpiredAnonymousAuthSessions } from './anonymousAuth.js';
 import { idleCommerceJobs } from './scheduledCommerce.js';
@@ -160,7 +161,7 @@ export type ScheduledReconcilers = typeof defaultScheduledReconcilers;
 
 const dispatchOrder = Object.keys(defaultScheduledReconcilers) as ScheduledJob[];
 const commerceJobs = dispatchOrder.filter(job => scheduledJobGroups[job] === 'commerce');
-const independentJobs = dispatchOrder.filter(job => scheduledJobGroups[job] === 'independent');
+const independentJobs = scheduledJobsForRun(true);
 
 type ScheduledJobOutcome =
   | { outcome: 'succeeded'; result: ReconciliationResult }
@@ -221,7 +222,10 @@ export async function runScheduledReconciliations(
   async function runCommerce(): Promise<unknown[]> {
     const startedAt = performance.now();
     const idle = env.COMMERCE_DB && await idleCommerceJobs(env.COMMERCE_DB, signal, Date.now());
-    if (idle === 'paused') return [];
+    if (idle === 'paused') {
+      reconciliationLogger(entry => console.log(entry))({ event: SCHEDULED_COMMERCE_PAUSED_EVENT });
+      return [];
+    }
     const results = await Promise.allSettled(commerceJobs.map(job => {
       if (!idle?.has(job) || overrides[job]) return run(job);
       const result: ReconciliationResult = job === 'packStatus'

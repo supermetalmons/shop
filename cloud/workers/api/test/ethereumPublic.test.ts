@@ -622,10 +622,12 @@ for (const transition of ['begin', 'finish', 'cancel', 'pause', 'catalog-revisio
 
 function retireDeployment(f: ReturnType<typeof fixture>) {
   f.database.prepare(`INSERT INTO ethereum_reveal_deployments
+    (deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,deployment_block,
+     catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,activated_at_ms,
+     provisioned_at_ms,last_error)
     SELECT 'replacement',drop_id,chain_id,?, 'https://cdn.mons.shop/111k-sepolia/replacement/',deployment_block,
     catalog_version,template_json,template_sha256,'active',revision,created_at_ms,updated_at_ms,activated_at_ms,
-    provisioned_at_ms,last_error,NULL,NULL,effective_catalog_version,effective_catalog_sha256,catalog_revision,
-    catalog_update_id,catalog_update_started_at_ms FROM ethereum_reveal_deployments WHERE deployment_id=?`)
+    provisioned_at_ms,last_error FROM ethereum_reveal_deployments WHERE deployment_id=?`)
     .run(`0x${'22'.repeat(20)}`, f.deploymentId);
   f.database.prepare(`UPDATE ethereum_reveal_deployments SET retired_at_ms=1,replacement_deployment_id='replacement',
     revision=revision+1 WHERE deployment_id=?`).run(f.deploymentId);

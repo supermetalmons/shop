@@ -7,7 +7,8 @@ import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../.
 import { ETHEREUM_FUNCTIONS } from '../../../../shared/ethereum/protocol.ts';
 import type { EthereumRevealResult, EthereumRevealTokensResponse, EthereumRevealTransactionResponse } from '../../../../shared/ethereum/reveal.ts';
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
-import type { MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
+import { mixedReleaseBlockHash, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
+import { bundledCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
 import { EthereumRevealStore, type RevealSql, type RevealReceiptClaim, type RevealScanClaim } from '../src/ethereumRevealStore.ts';
 import { backfillRevealAttributePage } from '../src/ethereumRevealAttributeBackfill.ts';
 import type { RevealVerificationResult, RevealVerificationScope, RevealVerificationWork } from '../src/ethereumRevealVerification.ts';
@@ -315,7 +316,7 @@ test('an unclaimed mixed release can retry after another release kept the same c
   const definition = { version: 2 as const, batchId: 'retry-owners', deploymentId: registered.deploymentId,
     chainId: registered.chainId, contractAddress: registered.contractAddress, deploymentBlock: registered.deploymentBlock,
     metadataBaseUri: registered.metadataBaseUri, originCatalogVersion: registered.catalogVersion, predecessor: catalog, target: catalog, ordinaryCount: 1, groups: [],
-    sourceSha256: 'a'.repeat(64), collectionBlocksSha256: 'b'.repeat(64), ownerSupplementSha256: 'c'.repeat(64) };
+    sourceSha256: 'a'.repeat(64), collectionBlocksSha256: mixedReleaseBlockHash(bundledCollectionBlocks, catalog), ownerSupplementSha256: 'c'.repeat(64) };
   const saved = new Map<string, {revision: number; sourceRevision: number}>();
   const storage = { get: async (key: string) => saved.get(key),
     put: async (key: string, value: {revision: number; sourceRevision: number}) => { saved.set(key, value); } } as unknown as DurableObjectStorage;
@@ -328,6 +329,8 @@ test('an unclaimed mixed release can retry after another release kept the same c
   database.exec(`CREATE TRIGGER first_claim BEFORE UPDATE ON ethereum_reveal_deployments
     BEGIN SELECT RAISE(ABORT,'Interrupted before claim'); END`);
   await assert.rejects(run('begin', 3), /Interrupted before claim/);
+  assert.equal(database.prepare('SELECT collection_blocks_sha256 FROM ethereum_reveal_catalog_versions WHERE catalog_version=?')
+    .get(catalog.catalogVersion)?.collection_blocks_sha256, definition.collectionBlocksSha256);
   database.exec(`DROP TRIGGER first_claim;
     UPDATE ethereum_reveal_deployments SET catalog_update_id='sibling',catalog_update_started_at_ms=4,revision=4;
     UPDATE ethereum_reveal_deployments SET catalog_revision=1,effective_catalog_version=catalog_version,
@@ -1319,6 +1322,9 @@ for (const stage of ['registry', 'getAlarm', 'setAlarm', 'kickoff'] as const) te
   const tasks = new Set<Promise<unknown>>();
   const gate = async () => { entered.resolve(); await release.promise; };
   const database = { prepare(sql: string) {
+    if (sql.includes('ethereum_reveal_release_proofs')) {
+      return { bind: () => ({ first: async () => null, run: async () => ({ success: true }) }) };
+    }
     const statement = { bind: (..._values: unknown[]) => statement, async first() {
       if (sql.includes('ethereum_111k_control')) return { paused: 0, revision: 1, paused_at_ms: null,
         chain_id: 11155111, contract_address: OWNER, reset_guard_id: null, last_reset_id: null, updated_at_ms: 1 };

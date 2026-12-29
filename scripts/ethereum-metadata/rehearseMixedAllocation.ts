@@ -18,6 +18,8 @@ import { mixedAllocationScope, type MixedAllocationMaintenanceResult } from '../
 import { getRevealCatalog, getSupportedRevealCatalogVersions } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import artworkTemplate from './templates/artwork.json';
 import { inspectMixedAllocation } from './mixedAllocation.ts';
+import { buildMixedReleasePackage } from './mixedReleasePackage.ts';
+import { revealCatalogPackageHash } from '../../shared/ethereum/revealCatalogPackage.ts';
 import { buildRevealCatalogHistory, encodeRevealCatalog } from './revealCatalogHistory.ts';
 
 type Release = Awaited<ReturnType<typeof inspectMixedAllocation>>;
@@ -37,11 +39,17 @@ async function createMixedFixture(release: FixtureRelease) {
     assert.ok(catalog, `Missing rehearsal catalog ${version}`);
     return catalog;
   });
+  const legacy = release.definition.version === 1;
+  const descriptor = legacy ? release.definition.target : release.definition.predecessor;
   const bindings: Record<string, unknown> = {
-    'revealCatalog.json': release.definition.target,
-    'revealCatalogCurrent.json': encodeRevealCatalog(release.targetCatalog, release.definition.target),
-    'revealCatalogHistory.json': buildRevealCatalogHistory(ancestors),
-    'ownerHatchingCatalog.json': release.ownerSupplement, 'collection-blocks.json': release.collectionBlocks
+    'revealCatalog.json': descriptor,
+    'revealCatalogCurrent.json': encodeRevealCatalog(legacy ? release.targetCatalog : release.predecessor, descriptor),
+    'revealCatalogHistory.json': buildRevealCatalogHistory(ancestors.filter(catalog =>
+      Number(catalog.catalogVersion.slice(6)) < Number(descriptor.catalogVersion.slice(6)))),
+    'ownerHatchingCatalog.json': release.ownerSupplement,
+    'collection-blocks.json': legacy ? release.collectionBlocks : { ...release.collectionBlocks,
+      catalogs: release.collectionBlocks.catalogs.filter(entry =>
+        Number(entry.catalogVersion.slice(6)) <= Number(descriptor.catalogVersion.slice(6))) },
   };
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const workerName = 'local-mixed-review';
@@ -87,7 +95,8 @@ async function createMixedFixture(release: FixtureRelease) {
 
 async function fixtureRegistry(runtime: Miniflare, root: string) {
   const db = await runtime.getD1Database('OPS_DB');
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates', '0013_mixed_allocation_revisions']) {
+  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates',
+    '0013_mixed_allocation_revisions', '0041_reveal_catalog_packages']) {
     const sql = await readFile(resolve(root, `cloud/workers/api/ops-migrations/${migration}.sql`), 'utf8');
     await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
   }
@@ -97,7 +106,7 @@ async function fixtureRegistry(runtime: Miniflare, root: string) {
 export async function rehearsePreparedMixedRelease(release: FixtureRelease) {
   const { definition } = release;
   if (definition.version !== 2) throw new Error('Reusable rehearsal requires a prepared mixed release.');
-  const { runtime, root, request } = await createMixedFixture(release);
+  const { runtime, root, request, restart } = await createMixedFixture(release);
   const dir = await mkdtemp(join(tmpdir(), 'mixed-rehearsal-'));
   try {
     const scope = mixedAllocationScope(definition);
@@ -115,21 +124,53 @@ export async function rehearsePreparedMixedRelease(release: FixtureRelease) {
     await request('seed');
     await request('seed-metadata');
     const assignments = await request<string>('assignment-fingerprint');
+    const pkg = buildMixedReleasePackage(release);
+    const packageSha256 = revealCatalogPackageHash(pkg);
+    const identity = { batchId: scope.batchId, deploymentId: scope.deploymentId, expectedRevision: upgraded ? 3 : 2,
+      definitionSha256: mixedAllocationHash(definition), packageSha256 };
+    await assert.rejects(request('stage-package', { ...identity, packageSha256: '0'.repeat(64), pkg }), /checksum/);
+    assert.deepEqual(await request('stage-package', { ...identity, pkg }), identity);
+    await restart();
+    assert.deepEqual(await request('stage-package', { ...identity, pkg }), identity);
     let localTime = 0;
-    const result = await mixedAllocationControlMain(['apply','--write','--deployment-id',scope.deploymentId,
-      '--batch-id',scope.batchId,'--expected-revision',upgraded ? '3' : '2','--journal',join(dir, 'journal.json')], {
+    const drive = (action: 'apply' | 'verify') => mixedAllocationControlMain([action, '--write', '--deployment-id', scope.deploymentId,
+      '--batch-id', scope.batchId, '--package-sha256', packageSha256, '--expected-revision', String(identity.expectedRevision),
+      '--journal', join(dir, 'journal.json')], {
       installed: () => ({ definition, targetCatalog: release.targetCatalog }),
-      registry: async () => parseEthereumRevealDeployment((await db.prepare('SELECT * FROM ethereum_reveal_deployments').first())!),
+      registry: async () => parseEthereumRevealDeployment((await (await runtime.getD1Database('OPS_DB')).prepare('SELECT * FROM ethereum_reveal_deployments').first())!),
       preflight: async () => ({ mediaObjects: 0, traitSources: 0, checkedAt: new Date().toISOString(), definitionSha256: mixedAllocationHash(definition) }),
       transport: async input => {
         if (input.action === 'verify') await request('publish-page');
-        return request(`operation/${input.action}`, { expectedRevision: input.expectedRevision, definitionSha256: input.definitionSha256 });
+        return request(`operation/${input.action}`, { expectedRevision: input.expectedRevision, definitionSha256: input.definitionSha256, packageSha256: input.packageSha256 });
       },
       sleep: async ms => { if (ms > 2000) { await request('advance-clock'); localTime += 300_001; } },
       now: () => Date.now() + localTime,
     });
+    const result = await drive('apply');
     assert.ok(result.complete && result.hatched === 0);
+    assert.equal(result.remainingCleanup, 0);
+    await restart();
+    const registry = await runtime.getD1Database('OPS_DB');
+    const pending = await registry.prepare(`SELECT batch_id, package_sha256, expected_revision, catalog_revision
+      FROM ethereum_reveal_release_proofs WHERE deployment_id=? AND checkpoint_sha256 IS NULL`).bind(scope.deploymentId).first();
+    assert.deepEqual(pending, { batch_id: scope.batchId, package_sha256: packageSha256,
+      expected_revision: identity.expectedRevision, catalog_revision: result.catalogRevision });
+    await assert.rejects(registry.prepare(`UPDATE ethereum_reveal_deployments
+      SET catalog_update_id='next-release',catalog_update_started_at_ms=1,revision=revision+1`).run(), /finish verification/);
+    await request('verify-package', { packageSha256 });
+    const verification = await drive('verify');
+    assert.ok(verification.complete && !verification.verificationInProgress && verification.remainingCleanup === 0);
+    assert.equal(verification.verificationPasses, result.verificationPasses + 1);
     assert.equal(await request<string>('assignment-fingerprint'), assignments);
+    if (result.grailCount) {
+      const digest = personalMessageHash(ETHEREUM_OWNER_HATCHING_MESSAGE);
+      await assert.rejects(request('claim-package', { signature: signDigest(`0x${'22'.repeat(32)}`, digest) }), /current token owner/);
+      await request('claim-package', { signature: signDigest(ownerKey, digest) });
+    }
+    await registry.prepare('UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE package_sha256=?')
+      .bind(mixedAllocationHash({ rehearsal: verification.verificationPasses }), packageSha256).run();
+    assert.equal(await registry.prepare('SELECT COUNT(*) FROM ethereum_reveal_release_proofs WHERE checkpoint_sha256 IS NULL')
+      .first('COUNT(*)'), 0);
     return { runtime: 'local Miniflare with SQLite, D1, R2 and simulated chain and traits', batchId: scope.batchId,
       ready: result.readyCount, preassigned: result.grailCount, future: result.futureCount,
       supply: result.generationSeeded, published: result.published, verificationPasses: result.verificationPasses };

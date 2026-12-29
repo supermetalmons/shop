@@ -1,17 +1,15 @@
 import { checkRevealMedia } from '../../../../shared/ethereum/revealMediaPreflight.js';
 import { sha256Text as hash } from '../../../../shared/sha256.js';
-import collectionBlocks from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
-import { isMainnet111kArtistDeployment, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.js';
+import { isMainnet111kArtistDeployment, mainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
-import { validateRevealAssetCatalog, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { drawMixedAllocation, mixedAllocationCounts, validateMixedAllocationDefinition, validateMixedAllocationRelease, type MixedAllocationArtwork, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.js';
 import { validateStagedRevealMetadata } from './ethereumRevealAttributes.js';
 import { buildNewRevealedArtwork, REVEAL_ARTWORK_COUNT, revealRandomInteger } from './ethereumRevealCatalog.js';
-import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
-import type { EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
-import { validateCatalogPageSize } from './ethereumRevealCatalogReader.js';
+import { bundledCollectionBlocks, revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
+import { validateCatalogPageSize, type EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
 import type { RevealCatalogMetadataStage, RevealCatalogUpdateStatus } from './ethereumRevealCatalogTypes.js';
 import type { EthereumOwnerHatchingStore } from './ethereumOwnerHatchingStore.js';
 import type { RevealSql } from './ethereumRevealStore.js';
@@ -46,7 +44,10 @@ type Header = {
 };
 type Asset = MixedAllocationArtwork;
 
-export type MixedAllocationInput = { batchId: string; definition: MixedAllocationDefinition; targetCatalog: RevealAssetCatalog };
+export type MixedAllocationInput = {
+  batchId: string; definition: MixedAllocationDefinition; targetCatalog: RevealAssetCatalog;
+  packageSha256?: string; sourceRevision?: number;
+};
 
 export class EthereumRevealMixedAllocation {
   constructor(private readonly sql: RevealSql, private readonly transaction: <T>(action: () => T) => T,
@@ -113,14 +114,13 @@ export class EthereumRevealMixedAllocation {
         if (previous.batch_sha256 !== digest || previous.phase === 'cancelled') throw new Error('Mixed allocation replay changed.');
         return;
       }
-      const before = getRevealCatalog(definition.predecessor.catalogVersion, definition.predecessor.manifestSha256);
-      if (!before || !getRevealCatalog(definition.target.catalogVersion, definition.target.manifestSha256)) throw new Error('Mixed allocation catalog support is missing.');
-      validateMixedAllocationRelease(definition, before, targetCatalog, collectionBlocks, supplement);
+      const support = this.reader.packages.get(batchId);
+      if (!support && !getRevealCatalog(definition.target.catalogVersion, definition.target.manifestSha256)) throw new Error('Mixed allocation catalog support is missing.');
       const settings = this.reader.settings();
-      const current = this.reader.effectiveCatalog();
-      if (!settings || !current ||
-        settings.candidate_catalog_generation || current.catalogVersion !== definition.predecessor.catalogVersion ||
-        current.manifestSha256 !== definition.predecessor.manifestSha256 || !this.sql.exec('SELECT 1 FROM settings WHERE id=1 AND ready=1').toArray().length ||
+      validateMixedAllocationRelease(definition, this.reader.activeCatalog(settings), targetCatalog, support?.pkg.collectionBlocks ?? bundledCollectionBlocks, supplement);
+      const current = this.reader.effectiveCatalog(settings);
+      if (!settings || !current || settings.candidate_catalog_generation || !sameRevealCatalog(current, definition.predecessor) ||
+        !this.sql.exec('SELECT 1 FROM settings WHERE id=1 AND ready=1').toArray().length ||
         this.sql.exec("SELECT 1 FROM reveal_catalog_generations WHERE phase='active' LIMIT 1").toArray().length ||
         this.owner.reader.batchStatus(batchId)) throw new Error('Mixed allocation requires its ready predecessor and a free operation identity.');
       const deployment: EthereumRevealDeployment = JSON.parse(settings.deployment_json);
@@ -128,7 +128,9 @@ export class EthereumRevealMixedAllocation {
         definition.contractAddress.toLowerCase() !== deployment.contractAddress.toLowerCase() || definition.deploymentBlock !== deployment.deploymentBlock ||
         definition.metadataBaseUri !== deployment.metadataBaseUri || definition.originCatalogVersion !== deployment.catalogVersion || definition.batchId !== batchId) ||
         definition.version === 1 && deployment.chainId !== 1) throw new Error('Mixed allocation deployment does not match.');
-      if (isMainnet111kArtistDeployment(deployment)) requireMainnet111kArtistCoverage(revealCollectionBlocks(definition.target));
+      if (isMainnet111kArtistDeployment(deployment)) {
+        (support?.artists ?? mainnet111kArtists).requireCoverage(support?.blocks ?? revealCollectionBlocks(definition.target), support?.ownerBlocks);
+      }
       if (this.sql.exec("SELECT 1 FROM sqlite_schema WHERE name='reveal_duplicate_replacements' AND type='table'").toArray().length &&
         this.sql.exec(`SELECT 1 FROM json_each(?) g JOIN reveal_duplicate_replacements r ON r.origin_category='painting'
           AND r.origin_asset_id BETWEEN json_extract(g.value,'$.firstId') AND json_extract(g.value,'$.lastId')
@@ -183,7 +185,9 @@ export class EthereumRevealMixedAllocation {
       this.checkCandidate(header);
       if (header.phase !== 'staging' && header.phase !== 'ready') throw new Error('Mixed allocation traits cannot be staged.');
       const definition: MixedAllocationDefinition = JSON.parse(header.definition_json);
-      const catalog = getRevealCatalog(definition.target.catalogVersion, definition.target.manifestSha256)!;
+      const support = this.reader.packages.get(batchId);
+      const catalog = support?.targetCatalog ?? getRevealCatalog(definition.target.catalogVersion, definition.target.manifestSha256);
+      if (!catalog) throw new Error('Mixed allocation catalog support is missing.');
       const deployment: EthereumRevealDeployment = JSON.parse(this.reader.settings()!.deployment_json);
       for (const row of rows) {
         const previous = this.sql.exec<{ attributes_sha256: string | null }>(`SELECT attributes_sha256 FROM reveal_mixed_artworks
@@ -195,9 +199,9 @@ export class EthereumRevealMixedAllocation {
         if (header.phase !== 'staging') throw new Error('Sealed mixed allocation is missing traits.');
         const base = buildNewRevealedArtwork({
           templateJson: deployment.templateJson, tokenId: String(REVEAL_ARTWORK_COUNT), crateTokenId: '116666',
-          category: row.category, assetId: row.assetId, catalog, deployment, ownerHatching: row.category === 'animated',
+          category: row.category, assetId: row.assetId, catalog, deployment, artists: support?.artists, ownerHatching: row.category === 'animated',
           observation: { transactionHash: `0x${'0'.repeat(64)}`, blockHash: `0x${'0'.repeat(64)}`, blockNumber: 0 }
-        });
+        }, support?.blocks);
         validateStagedRevealMetadata(base, row.attributesJson, isMainnet111kArtistDeployment(deployment));
         this.sql.exec('UPDATE reveal_mixed_artworks SET attributes_json=?,attributes_sha256=? WHERE batch_id=? AND category=? AND asset_id=?',
           row.attributesJson, row.sha256, batchId, row.category, row.assetId);

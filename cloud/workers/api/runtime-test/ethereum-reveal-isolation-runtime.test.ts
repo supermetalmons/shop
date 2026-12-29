@@ -15,6 +15,7 @@ import { buildEthereumRevealRegistration, buildEthereumRevealTransition } from '
 import { localEthereumRevealBindings } from '../../../../scripts/shared/ethereum111kLocalReveal.ts';
 import { loadMetadataTemplates, renderMetadata, type MetadataTemplates } from '../../../../scripts/ethereum-metadata/catalog.ts';
 import { mapWithConcurrency } from '../src/mapWithConcurrency.ts';
+import { bundledRevealOrigin } from '../src/ethereumRevealCollectionBlocks.ts';
 
 const CONTRACT_A = `0x${'11'.repeat(20)}`;
 const CONTRACT_B = `0x${'22'.repeat(20)}`;
@@ -136,11 +137,20 @@ test('native reveal isolates old Sepolia, replacement Sepolia and mainnet with o
       scopedTemplates.artwork.name = `${scope.deploymentId} #{{tokenId}}`;
       templates.set(scope.deploymentId, scopedTemplates);
       const templateJson = JSON.stringify(scopedTemplates.artwork);
-      const registered = await env.OPS_DB.prepare(buildEthereumRevealRegistration({ ...scope,
-        dropId: '111k_devnet', deploymentBlock: 100, catalogVersion: '111k-v5', templateJson,
-        templateSha256: createHash('sha256').update(templateJson).digest('hex') })).first<Record<string, unknown>>();
+      const templateSha256 = createHash('sha256').update(templateJson).digest('hex');
+      const legacy = scope.deploymentId === 'old-sepolia';
+      const registration = legacy
+        ? env.OPS_DB.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,
+          metadata_base_uri,deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms)
+          VALUES(?,'111k_devnet',?,?,?,100,'111k-v5',?,?,'provisioning',1,1,1) RETURNING *`)
+          .bind(scope.deploymentId, scope.chainId, scope.contractAddress, scope.metadataBaseUri, templateJson, templateSha256)
+        : env.OPS_DB.prepare(buildEthereumRevealRegistration({ ...scope, dropId: '111k_devnet', deploymentBlock: 100,
+          catalogVersion: '111k-v5', templateJson, templateSha256 }));
+      const registered = await registration.first<Record<string, unknown>>();
       assert.ok(registered);
       let deployment = parseEthereumRevealDeployment(registered);
+      const origin = bundledRevealOrigin(deployment.catalogVersion)!;
+      assert.equal(deployment.originManifestSha256, legacy ? undefined : origin.manifestSha256);
       const object = env.ETHEREUM_REVEAL.getByName(objectName(scope));
       for (let attempt = 0; deployment.state === 'provisioning' && attempt < 32; attempt++) {
         await object.initialize(deployment);
@@ -150,6 +160,8 @@ test('native reveal isolates old Sepolia, replacement Sepolia and mainnet with o
         deployment = parseEthereumRevealDeployment(row);
       }
       assert.equal(deployment.state, 'ready');
+      assert.equal(deployment.originManifestSha256, origin.manifestSha256);
+      assert.equal(deployment.originCollectionBlocksSha256, origin.collectionBlocksSha256);
       const activated = await env.OPS_DB.prepare(buildEthereumRevealTransition('activate', deployment, deployment.revision))
         .first<Record<string, unknown>>();
       assert.ok(activated);

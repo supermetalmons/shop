@@ -110,6 +110,27 @@ function amendCatalog(f: ReturnType<typeof fixture>, deploymentId: string, catal
     WHERE deployment_id=?`).run(catalogVersion, manifestSha256, previous.state, deploymentId);
 }
 
+test('a release proof protects its deployment until verification, irreversible retirement and drain', async t => {
+  const { database } = fixture(t, { oldState: 'active' });
+  database.exec(`UPDATE ethereum_reveal_deployments SET catalog_update_id='release',catalog_update_started_at_ms=4,
+    revision=revision+1 WHERE deployment_id='old'`);
+  database.prepare(`UPDATE ethereum_reveal_deployments SET effective_catalog_version=catalog_version,
+    effective_catalog_sha256=origin_manifest_sha256,effective_package_sha256=?,catalog_revision=1,revision=revision+1
+    WHERE deployment_id='old'`).run('a'.repeat(64));
+  database.exec(`UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,
+    revision=revision+1 WHERE deployment_id='old'`);
+  const remove = () => database.exec("DELETE FROM ethereum_reveal_release_proofs WHERE deployment_id='old'");
+  const retire = () => database.prepare(`UPDATE ethereum_reveal_deployments SET retired_at_ms=?,replacement_deployment_id='replacement',
+    revision=revision+1 WHERE deployment_id='old'`).run(Date.now());
+  assert.throws(remove, /retirement and drain/);
+  database.exec("UPDATE ethereum_reveal_deployments SET state='paused',revision=revision+1 WHERE deployment_id='old'");
+  assert.throws(retire, /finish verification/);
+  database.prepare("UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE deployment_id='old'").run('b'.repeat(64));
+  assert.throws(remove, /retirement and drain/);
+  retire();
+  assert.throws(remove, /retirement and drain/);
+});
+
 test('an old deployment catalog amendment blocks retirement before creating the Commerce fence', async t => {
   const f = fixture(t);
   f.database.exec(`UPDATE ethereum_reveal_deployments SET catalog_update_id='catalog-in-progress',catalog_update_started_at_ms=1,

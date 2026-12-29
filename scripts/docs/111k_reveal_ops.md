@@ -7,8 +7,8 @@ This runbook covers Mons deployment and maintenance. Share the standalone [VVV i
 The `111k-v22` catalog for new deployments contains 18,271 eggs, 88,164 paintings,
 58 videos, 3,000 3D models, and 1,618 animated artworks. The importer fills the
 111,111-artwork supply from 76,700 available eggs after counting all non-egg
-artworks. The runtime supports the current catalog and explicitly retained ancestor
-catalogs. Unknown-catalog API requests return `409`, watchdog scans skip them, and
+artworks. The runtime supports bundled catalogs and packages activated in the
+reveal ledger. Unknown-catalog API requests return `409`, watchdog scans skip them, and
 their alarms stop. Superseded testnet registrations
 retain ownership records that prevent prefix reuse; their reveal ledgers and CDN
 metadata can be deleted through the retirement procedure below. Registration and
@@ -22,8 +22,12 @@ through the catalog. Ratios are per asset, including videos.
 Painting alts are variants, not additional allocation slots. The
 [catalog guide](../ethereum-metadata/reveal-assets/111k_devnet/README.md) documents
 the repeatable importer and source snapshot. Run `npm run check:ethereum-assets`
-before preparing a deployment. Registration and initialization validate the
-manifest and its compact shared descriptor before using the pool.
+before preparing a deployment. A fresh registration reserves the version,
+manifest checksum and collection-block checksum in the same transaction
+that claims the metadata prefix. The Worker checks these values against
+its bundled catalog before seeding inventory. If a registration was already
+in progress when these checks rolled out, the Worker reserves or verifies
+the original catalog before continuing.
 
 For each updated complete source JSON, import with a higher catalog version,
 review the generated counts and references, and verify representative public
@@ -65,8 +69,7 @@ Use `npm run ethereum:mixed-allocation` for new 111k releases. A signed claim by
 
 ### Define and rehearse a release
 
-Preserve the supplied files unchanged under `.operations/`. For both `inspect`
-and `prepare`, pass a combined `111k.json` or repeat `--source` once per
+Preserve the supplied files unchanged under `.operations/`. Pass a combined `111k.json` or repeat `--source` once per
 supplied family. A single `paintings.json`, `3d.json`, `animated.json` or
 `videos.json` is sufficient. Each file must contain the family's full history,
 including existing painting alternates. The tool identifies families by media
@@ -100,50 +103,165 @@ working copy. Posters without a GIF entry use MP4. Count each pair once.
 3. Each quota specifies `collections` (collection-block names) and an `ownerCount`. For example, `{"collections":["DriFPS","Collage Paintings"],"ownerCount":100}` reserves 100 random new works across both collections. Separate quotas give an exact count to each collection. Omitted collections go entirely to future reveals. Empty quotas send all additions to the future pool. Quotas covering all additions produce an owner-only release.
 4. Use `ordinaryCount` for eggs whose owners can claim an ordinary artwork. The ledger privately selects unused replacement egg media against the deployment’s original inventory and prior reserves. It keeps an artwork available for every outstanding claim through sellout. These seats are in addition to the preassigned quotas. A release supports up to 2,000 ready eggs in total. All artwork selections and token pairings are drawn privately by the ledger.
 
-Use the same inputs for both commands. For example, use
-`inputs=(--source "$paintings" --source "$animated" --gif-receipt "$gif_receipt")`
-for a paintings and GIF release. For one family or one combined file, use
-the following sequence in Bash or Zsh.
+Use an ignored `.operations/` bundle. Set the approved block credits in
+`shared/ethereum/mainnet111kArtists.json` and any painting overrides before
+review. Mainnet packages require full coverage and preserve all prior credits.
+Pass a registered custom template with `--template-file FILE` if needed.
+For a retained predecessor, `--predecessor-source FILE` selects its exact
+normalized source. Run the local review without `--write`. For separate
+exports, use an array such as
+`inputs=(--source "$paintings" --source "$animated" --gif-receipt "$gif_receipt")`.
 
-```sh
+```bash
 inputs=(--source "$source")
-npm run ethereum:mixed-allocation -- inspect "${inputs[@]}" --policy "$policy"
-npm run ethereum:mixed-allocation -- prepare "${inputs[@]}" --policy "$policy" --bundle "$bundle"
-npm run ethereum:mixed-allocation -- rehearse --bundle "$bundle"
-npm run ethereum:mixed-allocation -- promote --bundle "$bundle" --definition-sha256 "$reviewed_digest" --write
-npm run check:ethereum-assets
+npm run ethereum:mixed-allocation -- run --bundle "$bundle" --policy "$policy" "${inputs[@]}"
 ```
 
-Use an ignored `.operations/` bundle. If a draft v2 bundle predates `originCatalogVersion`, prepare it in a new directory and review the new digest. For a retained predecessor the optional `--predecessor-source` selects its exact normalized source. Review the full catalog inputs, quotas, counts and definition digest before promotion. Promotion checks ranged media downloads from the storefront and holder sites and validates the full artwork metadata before installing the reviewed definition locally. Retain the aggregate `mediaPreflight` result from promotion and first apply. It records the object and trait-source counts, check time and definition digest. On a retry, `null` means no new check ran. For deployments with a custom artwork template, pass its registration snapshot with `promote --template-file FILE`. Rehearsal uses disposable local inventory. Neither step applies a live allocation.
+The runner freezes the inputs in `$bundle.run/`, prepares the catalog and
+rehearses publication and recovery in disposable local storage. Review the
+exports, complete input, groups, quotas, media, credits, predecessor, target
+and counts. Save both printed digests. They identify the definition and
+`$bundle/catalog-package.json`, including its artist mapping.
 
-The bundle's `original-input.json` is the complete working source. Keep it
-alongside the unchanged exports for release evidence. To resume from frozen
-inputs, use `--source "$bundle/original-input.json"` alone with the original
-policy. The frozen file already includes any verified GIF rows.
+Keep the bundle and its sibling `.run` directory together, separate from
+your originals. If the initial freeze is interrupted, repeat the original
+command without `--write` using the same files in the same order. Once
+`$bundle.run/` exists, resume review with `run --bundle "$bundle"`.
+An existing v2 prepared bundle can start here too. Supply the original
+exports and policy when available. For external Sepolia bundles, the runner
+saves one private pointer in `.operations/mixed-locations/<deploymentId>/`
+before preparation so retirement can find even an interrupted run. To
+register an earlier external bundle, repeat the local review from the
+checkout that will handle retirement.
 
 ### Apply and verify
 
-Deploy the reviewed catalog and application support before activation. Use the routine API rollout gate and deploy the frontend when its catalog or media support changes. Allow the configured Durable Object code propagation interval. Confirm that storefront sales and reveals are active, the live predecessor still matches, and there are enough eligible minted eggs and free egg slots for the reviewed split. A future-only release needs only free slots. Full media companions and traits must already be published.
+Before the first packaged release, apply Ops migration
+`0041_reveal_catalog_packages.sql` and follow the routine API rollout
+procedure. The migration reserves the recorded manifests and collection
+blocks for in-use v5–v22 catalogs and keeps earlier known manifest hashes.
+Resolve any conflicting history before retrying. Provisioning requires both
+origin checksums. Allow time for Durable Object code propagation.
 
-For the active Sepolia storefront, use the commands below. For an explicitly selected deployment, including mainnet, append `--deployment-id "$hatch_deployment"` to each command.
+Subsequent catalog updates with supported media use the running application.
+Roll out support for new media, code or package formats first. The runner
+never deploys a Worker or sends a marketplace transaction.
 
-```sh
-npm run ethereum:mixed-allocation -- status --batch-id "$batch" --expected-revision "$revision"
-npm run ethereum:mixed-allocation -- apply --batch-id "$batch" --expected-revision "$revision" --write
-npm run ethereum:mixed-allocation -- status --batch-id "$batch"
+Confirm the target deployment, active sales and reveals, eligible egg capacity
+and published media companions. For the current Sepolia storefront leave
+`target` empty. For another deployment, set
+`target=(--deployment-id "$hatch_deployment")` and use that same selection on
+every write. Mainnet requires explicit authorization and its deployment ID.
+Use the reviewed digests and the original registry revision.
+
+```bash
+target=()
+npm run ethereum:mixed-allocation -- run --bundle "$bundle" "${target[@]}" \
+  --definition-sha256 "$reviewed_digest" --package-sha256 "$package_digest" \
+  --expected-revision "$revision" --write
 ```
 
-New writes freeze their original registry revision. Retry the same batch with the same journal. The operator may use `refresh-scan --write` after an incomplete or exhausted scan, or `refresh-activation --write` if the validation block is replaced. An unactivated attempt can be cancelled with `cancel --write`. After activation, resume forward. If the first registry claim loses a race before preparation exists, inspect the cleared registry pointer and unstarted status before using the current revision with a new private `--journal` path.
+The runner promotes the source locally, checks generated assets and stages
+the package through the private maintenance service. Staging verifies the
+deployment, predecessor, media and package without changing the active
+catalog. It reserves the version across deployments, as do bundled v2
+allocations and empty-pool rebuilds. Every reuse must match the manifest
+and collection-block checksums. Batch IDs, quotas and credits can differ.
+Reservations survive cancellation and retirement. On conflict, restore the
+canonical history and review new additions under a new version.
 
-Follow publication, the scheduler observation interval, verification and temporary-generation cleanup to completion. Each verification pass checks the stored holder documents and samples one public token URL per nonempty page for the canonical bytes and cache headers. Check the target catalog and cleared registry pointer, 111,111 slots, the reviewed ready/future counts, zero conflicts, and public availability. `verify --write` runs another verification pass and advances its audit cursor. Retain aggregate evidence. The [holder API](owner_hatching_api.md) documents signed claims, transfers and retries.
+New packages require the current owner supplement. If later code adds owner
+batches, resume with the original supplement and credits. Before applying,
+the runner checks the storefront and live media. Activation records the
+package hash and catalog revision. Each deployment retains its packages
+in SQLite. Check package support before rolling back a Worker.
+
+Publication clears the update pointer so the scheduler can verify the active
+package. Until Ops accepts the verification checksum, new catalog claims,
+empty-pool rebuilds and retirement stay blocked. Sales, reveals and holder
+claims continue. Check `pendingVerifications` in
+`npm run ethereum-reveal-control -- status --deployment-id "$hatch_deployment"`
+if the lower-level operation shows `complete` but verification is unfinished.
+
+### Resume a release
+
+Use the same bundle and deployment selection. The runner keeps the original
+approval and revision. If you move the checkout, keep `.operations/` with it.
+The runner resolves local journals relative to the checkout and keeps external
+paths absolute. After publication a pause and reactivation can advance the
+registry revision. It must stay stable during verification.
+
+```bash
+npm run ethereum:mixed-allocation -- run --bundle "$bundle" "${target[@]}" --write
+npm run ethereum:mixed-allocation -- status --batch-id "$batch" "${target[@]}"
+```
+
+- Restore damaged exports or prepared files from the reviewed operation.
+  The runner checks them on resume, before each activation and before
+  archival. If local promotion was lost, restore the matching checkout
+  or run the printed `promote` command with both digests and the saved
+  template, then `npm run check:ethereum-assets`.
+- Keep `.verified.json` and `.acknowledged.json` beside the application
+  journal. The first records the verified observation and schedule privately.
+  Resume resends its checksum to Ops if needed. Once acknowledged, interrupted
+  archival and indexing resume locally from the frozen files, even after
+  another catalog activates. Conflicting installed manifests or block
+  bindings stop replay. Restore the reviewed checkout before running
+  repository-wide archive checks.
+- A conflict with the shared catalog input blocks activation. If the batch
+  already activated, resume it to finish verification. Preserve both inputs
+  and resolve the archive conflict before retrying local archival.
+- If the revision changed before staging or the initial claim lost a race,
+  confirm the same idle predecessor, unchanged catalog revision, cleared
+  pointer and unstarted batch. Repeat the full approval with the current
+  revision and a fresh private `--journal FILE`. Keep the previous journal.
+
+Use the lower-level commands for diagnosis with the same batch, deployment,
+original journal and package digest. Use `refresh-scan --write` for an
+incomplete or exhausted scan and `refresh-activation --write` for a replaced
+validation block. Only an unactivated attempt can be cancelled with
+`cancel --write`. After activation, resume forward.
+
+For an operation already running under a bundled definition before this
+upgrade, continue with the original `apply --batch-id ID --write` and
+journal, then verify and archive as before. The individual `inspect`,
+`prepare`, `rehearse` and `promote` commands remain available.
 
 ### Retained release history
 
-When recording a completed release, [compress and verify the generated
-catalog files](../ethereum-metadata/reveal-assets/111k_devnet/README.md#release-archives)
-in its public release directory. Link to `source.json.gz` and `manifest.json.gz`.
-Keep the working bundle, original exports and complete input unchanged.
-The mixed allocation tools read compressed predecessors directly.
+The runner waits for publication, two verification passes separated by the
+observation interval, a cleared registry pointer and removal of temporary
+allocation data. It requires a scheduled watchdog success after that interval
+for the exact deployment, revisions, catalog and package, with a positive
+completed count. An explicit Commerce pause permits only independent jobs.
+
+The runner checks public configuration and statistics and sends a checksum
+of the numerically sorted public ready list to the ledger. The ledger
+compares all ready IDs and checks the batch count. A concurrent holder
+claim can change membership, so the runner tries up to three snapshots.
+Persistent mismatches block completion. After a final check of stored
+metadata and sampled public responses, the report records aggregate
+results and the deployment watchdog. The ready count can fall between checks.
+
+The [archive](../ethereum-metadata/reveal-assets/111k_devnet/README.md#release-archives)
+includes the original input, supplied exports, media checks, verified compressed
+source and manifest. New archives use the target catalog's collection blocks
+from the reviewed package. The private bundle retains the full history.
+The first mainnet expansion for a catalog owns its release page and index
+entry. A second deployment using that version, Sepolia releases and
+same-version batches use their own `batch-<id>/` directories. The first
+release's evidence stays intact.
+The runner checks historical owner GIF and MP4 rows against the reviewed
+supplement. When both exports include the same original, its dimensions must
+match and either export may omit the block label. The archive retains both
+complete inputs and links the mainnet release to its own copy.
+For v5 through v9 the runner checks the historical source in place and
+writes the compressed pair inside the batch directory. Existing evidence
+stays unchanged.
+Review all public files, including decompressed records, before committing.
+Keep assignments, raw observations and operation journals private.
+
+### Historical cutoff migration
 
 Before the first rollout, stop starting legacy operator jobs on **mainnet and active Sepolia**. Keep sales, reveals and holder claims online. Compare outstanding ordinary claims with free non-egg inventory and resolve any existing shortfall.
 
@@ -193,24 +311,79 @@ Resume an interrupted publication with the same manifest. Verification checks ev
 
 Maintain ordered artist names in [the mainnet credit mapping](../../shared/ethereum/mainnet111kArtists.json) under the exact `collection block` label. Check the source names and credits for each new block. For paintings, record exceptions in [the range overrides](../../shared/ethereum/mainnet111kArtistOverrides.json) as `[firstAssetId, lastAssetId, artists]`. Each inclusive range must fit one block. Use catalog painting IDs in ascending order without overlap. Other categories always use the block default.
 
-The first published artwork JSON places one `artist` trait per name immediately after `collection block`. Enrichment preserves those credits. Deploy mapping updates with the API Worker for new reveals and holder hatches. The maintenance checksum covers both files. Existing credits require a separate backfill. Check for prior corrections first because an existing artist annotation is immutable.
+The first published artwork JSON places one `artist` trait per name immediately after `collection block`. Enrichment preserves those credits. Catalog packages carry the mapping for new reveals and holder hatches. Both credit files contribute to the checksum. A correction to previously published credits still requires the separate backfill procedure below. Check for prior corrections first because an existing artist annotation is immutable.
 
-Keep sales, reveals and claims active. Set `dir` to a fresh private directory under `.operations/` for each correction. Compare the read-only attribute audit and CDN baseline with the intended credits. Deploy with `npm run deploy:api`, verify adoption and recheck intervening hatches. Save only published artworks needing changes in `$dir/targets.json` as a nonempty array of unique NFT token ID strings. Omit `--targets` on a new operation only for a collection-wide scan.
+Keep sales, reveals and claims active. Set `dir` to a fresh private
+directory under `.operations/` for each correction. Keep all audits,
+CDN snapshots, target lists, journals and per-token evidence there.
+For a targeted or explicitly dated correction, save a read-only attribute
+audit before building the list.
 
 ```bash
 : "${dir:?Set dir to the private operation directory}"
-args=(--deployment-id mainnet-v1 --journal "$dir/journal.json" --targets "$dir/targets.json")
+: "${artist_deployment:?Set the registered mainnet deployment ID}"
+umask 077
+mkdir -p "$dir"
+npm run --silent ethereum-reveal-control -- backfill-attributes \
+  --deployment-id "$artist_deployment" --audit > "$dir/attribute-audit.json"
+```
+
+Compare the audit and CDN baseline with the intended credits. Save only
+published artworks needing changes in `$dir/targets.json` as a nonempty
+array of unique NFT token ID strings. Deploy with `npm run deploy:api`
+and verify adoption, including Durable Object code propagation. Use the
+original audit's `frozenThroughMs` for the first targeted apply. The
+following example assumes a targeted correction. For a default
+collection-wide scan omit `--targets`, the `audit_cutoff` calculation
+and `--frozen-through-ms`.
+
+```bash
+args=(--deployment-id "$artist_deployment" --journal "$dir/journal.json" --targets "$dir/targets.json")
+audit_cutoff=$(node --input-type=module -e '
+  import { readFileSync } from "node:fs"
+  const audit = JSON.parse(readFileSync(process.argv[1], "utf8"))
+  if (audit.deploymentId !== process.argv[2] || !audit.audit || !Number.isSafeInteger(audit.frozenThroughMs)) process.exit(1)
+  console.log(audit.frozenThroughMs)
+' "$dir/attribute-audit.json" "$artist_deployment")
 npm run ethereum:artist-metadata -- inspect "${args[@]}"
 ```
 
-The first apply pins the deployment, mapping, cutoff and targets. On resume, inspect the same journal first. If the sample was saved, skip its apply command and verify it before continuing.
+Choose the registered mainnet deployment explicitly. `mainnet-v1` owns
+the original `111k/` prefix. Other mainnet deployments use
+`111k/<deploymentId>/`. The CLI checks the contract, deployment block,
+prefix, registry and catalog revisions, and active package digest on
+every run. Keep the same deployment ID when resuming a journal.
+
+The first apply pins the deployment, mapping, cutoff and targets. For an
+active package, review the complete mapping before this step. If the
+mapping changes, the ledger checks coverage and immutable annotations,
+then records the deployed mapping, checksum and `switchedAtMs` atomically.
+Future reveals and holder claims use the corrected mapping immediately.
+The original catalog package stays immutable. A bundled catalog uses
+the deployed Worker mapping directly and has no switch receipt.
+
+A default collection-wide scan covers artwork frozen through the recorded
+switch time, including when the response to the first write was lost.
+Without a switch it uses the cutoff saved on the first apply.
+Explicit target lists and `--frozen-through-ms` retain their original limits.
+
+The next package must preserve those corrected credits. If a pending
+release was staged with superseded credits, prepare and review a fresh
+batch before claiming the registry. On resume, inspect the same artist
+journal first. If the sample was saved, skip its apply command and verify
+it before continuing.
 
 ```bash
-npm run ethereum:artist-metadata -- apply "${args[@]}" --write --max-pages 1 --page-size 4
+npm run ethereum:artist-metadata -- apply "${args[@]}" --write --max-pages 1 --page-size 4 \
+  --frozen-through-ms "${audit_cutoff:?Check the original attribute audit}"
 npm run ethereum:artist-metadata -- verify "${args[@]}" --max-pages 1 --page-size 4 --evidence "$dir/sample.jsonl"
 ```
 
-Stop unless the first page confirms `published == scanned > 0` and every sampled CDN file matches its expected artist and original non-artist traits. A failed page may have partial writes. Reconcile those before retrying with the same journal and targets.
+For a targeted correction, require `published == scanned > 0` on the first
+page. A collection-wide scan can also count eggs and already credited works.
+Check each sampled CDN file for the expected credits and unchanged
+non-artist traits. A failed page may have partial writes. Reconcile those
+before retrying with the same journal and targets.
 
 ```bash
 npm run ethereum:artist-metadata -- apply "${args[@]}" --write --page-size 128 --parallel 4
@@ -223,7 +396,75 @@ Watch config, stats and ready-egg reads. Slow or stop if publication or reads de
 npm run ethereum:artist-metadata -- verify "${args[@]}" --parallel 4 --later-cutoff --evidence "$dir/verify.jsonl"
 ```
 
-Targeted verification stays within the pinned list, so separately audit new reveals and hatches. Run `npm run check:commerce-d1` once after production backfill. Keep per-token evidence private.
+### Check reveals and hatches during rollout
+
+For a targeted or explicitly dated correction, check the interval between
+the original audit and adoption of the new credits. A targeted
+`verify --later-cutoff` still checks only the original target list.
+Use `inspect` with the original journal to check for `switchedAtMs`.
+
+**With a switch receipt**, run the read-only `catch-up` audit on the
+original journal. It checks both new reveals and older eggs hatched
+after the original cutoff through the switch time. Use a fresh evidence
+filename. Retry if publication is incomplete or conflicted.
+
+```bash
+npm run ethereum:artist-metadata -- catch-up --deployment-id "$artist_deployment" \
+  --journal "$dir/journal.json" --evidence "$dir/intervening.json"
+```
+
+**Without a switch receipt**, including bundled deployments and packages
+already using the intended mapping, run a second read-only attribute
+audit after rollout and publication settle. Omit `--frozen-through-ms`
+so the audit includes new reveals. The `catch-up` command requires a
+recorded switch.
+
+```bash
+npm run --silent ethereum-reveal-control -- backfill-attributes \
+  --deployment-id "$artist_deployment" --audit > "$dir/post-rollout-audit.json"
+```
+
+Check that both audits succeeded for the same deployment and registry
+revision and that the new cutoff is later. Compare `tokens` by `tokenId`.
+Review new IDs, eggs that became artworks, and changes to the asset,
+metadata revision or checksum. Check the published CDN JSON against
+`metadataSha256`, then compare the ordered artist traits with the approved
+block credits and painting overrides. Resolve missing rows or publication
+mismatches before continuing. Save only published artworks still needing
+correction as a private array of unique token ID strings in
+`$dir/intervening.json`.
+
+### Correct any missed credits
+
+Skip this step if the list is empty. Review every entry against the CDN
+and approved credits. Keep the original targets and journal unchanged.
+Use a fresh journal for this separate targeted correction.
+
+```bash
+followup=(--deployment-id "$artist_deployment" --journal "$dir/intervening-journal.json" --targets "$dir/intervening.json")
+npm run ethereum:artist-metadata -- inspect "${followup[@]}"
+npm run ethereum:artist-metadata -- apply "${followup[@]}" --write --max-pages 1 --page-size 4
+npm run ethereum:artist-metadata -- verify "${followup[@]}" --max-pages 1 --page-size 4 --evidence "$dir/intervening-sample.jsonl"
+```
+
+Check the sample as above before continuing. Resume interrupted writes
+with the same follow-up journal. Use fresh evidence filenames on retries.
+
+```bash
+npm run ethereum:artist-metadata -- apply "${followup[@]}" --write --page-size 128 --parallel 4
+npm run ethereum:artist-metadata -- verify "${followup[@]}" --parallel 4 --evidence "$dir/intervening-verify.jsonl"
+```
+
+### Finish verification
+
+After a successful scheduled invocation, verify the corrected cohort again.
+For targeted or dated scans, repeat the rollout check. With a switch
+receipt, run `catch-up` on the original journal without `--evidence` and
+confirm `needsCredit` is zero. Otherwise repeat the post-rollout audit
+with a fresh output path and confirm no intervening artworks still need
+credits. Check newer reveals and hatches as well.
+Run `npm run check:commerce-d1` once after production backfill. Publish
+only aggregate results.
 
 ## Empty mainnet pool rebuild
 
@@ -236,8 +477,8 @@ trait enrichment instead of retaining egg-migration mappings.
 Set `hatch_bundle` to its promoted future-only mixed bundle or a retained historical empty-pool input. First inspect any existing catalog operation. Cancel only an unactivated operation
 with its original revision and preserve its bundle and journal. Pause the selected
 reveal deployment using its current registry revision. Freeze one new operation ID
-of the form `empty-` followed by 32 hexadecimal characters and retain the paused
-revision for every retry:
+of the form `empty-` followed by 32 hexadecimal characters. A staged package
+and a rebuild cannot share an ID. Keep the paused revision for every retry.
 
 ```sh
 npm run ethereum:empty-pool -- apply --bundle "$hatch_bundle" --deployment-id "$hatch_deployment" --operation-id "$empty_operation" --expected-revision "$paused_revision" --write
@@ -377,7 +618,13 @@ npm run ethereum-reveal-control -- status --manifest "$target_manifest"
 npm run ethereum-reveal-control -- activate --manifest "$target_manifest" --expected-revision <new-revision> --write
 ```
 
-These commands pause and resume one collection for maintenance. During a replacement, pause the retired collection using its separate `old_manifest`; activate only the replacement's `new_manifest` from the registration steps above.
+These commands pause and resume one collection for maintenance. Before a
+replacement, finish any pending release verification on the old deployment.
+Use its separate `old_manifest` to pause reveal admission and check status
+again before closing the old sale. If verification is still pending, keep
+the original storefront and sale available, resume admission on that
+deployment and finish the original release first. Activate the replacement
+using its `new_manifest` from the registration steps above.
 
 For the current catalog, pausing stops new admission while previously admitted recovery/publication continues and frozen results remain readable. Retiring a catalog version stops its API execution and background work. Commerce reset does not delete reveal state. Mainnet and the current collection retain their ledgers and metadata. Use a fresh contract and prefix for a replacement collection.
 
@@ -472,10 +719,21 @@ After retirement commits, `finalize` can recover from a pause/resume of the same
 replacement. It revalidates the replacement and frozen artwork before recording
 fresh control revisions, while retaining the original retirement evidence.
 
-Artifact cleanup uses deployment identity, publication journals, and matching
-release evidence to recognize old files. It prunes the superseded deployment’s
-mixed release definitions and its default `.operations/<deploymentId>/<batchId>.journal.json` files.
-It rejects symlinks, scope mismatches,
+Artifact cleanup uses deployment identity, publication journals and matching
+release evidence to recognize old files. Finish any running release or
+archive operation before planning. The plan covers the retired deployment's
+mixed definitions, generated bundle and `.run` files, external bundle pointers,
+application journals and their verification and acknowledgment files.
+It also covers private scheduler observations and the deployment's verified
+`batch-<batchId>/` directories under each catalog version. The shared
+catalog root, original exports, mainnet evidence and other deployments'
+batches stay in place. Previously reviewed bundles under `.operations/`
+can also be matched by their paired definition and run journal.
+
+The finalizer checks the plan against the files before starting deletion.
+After interruption it verifies the remaining files against the same
+checksum indexes, then checks again for retired artifacts. It rejects
+symlinks, scope mismatches,
 changed inventories, and references from current/shared inputs. Resolve such a
 failure before retrying; do not bypass the guard or delete the current signed
 journal. Mainnet, pre111k, shared assets, and unrelated data are protected.

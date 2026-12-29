@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -7,8 +9,13 @@ import { getInstalledMixedAllocation } from '../../../../shared/ethereum/install
 import { MIXED_MAINNET_BATCH_ID } from '../../../../shared/ethereum/mixedAllocation20261117.ts';
 import { type MixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
-import { mixedAllocationControlMain as command } from '../../../../scripts/ops/ethereumMixedAllocationControl.ts';
+import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { mixedAllocationCounts, mixedReleaseBlockData, mixedReleaseBlockHash } from '../../../../shared/ethereum/revealMixedAllocation.ts';
+import { bundledCollectionBlocks } from '../../../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
+import { ASSET_DIRECTORY, encodeRevealCatalog } from '../../../../scripts/ethereum-metadata/revealCatalogHistory.ts';
+import { mixedAllocationControlMain as command, readPromotedRelease } from '../../../../scripts/ops/ethereumMixedAllocationControl.ts';
 import { withEthereumRevealMaintenance } from '../../../../scripts/shared/ethereumRevealMaintenance.ts';
+import { mockMethod } from '../../../helpers/mockMethod.ts';
 
 function mixedAllocationControlMain(args: string[], dependencies: Parameters<typeof command>[1]) {
   return command([...args, '--batch-id', MIXED_MAINNET_BATCH_ID, '--deployment-id', 'mainnet-v1'], dependencies);
@@ -36,6 +43,78 @@ async function journalPath(t: TestContext) {
   t.after(() => rm(dir,{recursive:true,force:true}));
   return join(dir,'mainnet.journal.json');
 }
+
+test('a single process sees the newly promoted batch and rejects conflicting descriptors or collection blocks', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'mixed-promotion-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'shared/ethereum');
+  await mkdir(directory, { recursive: true });
+  const save = (name: string, value: unknown) => writeFile(join(directory, name + '.json'), JSON.stringify(value));
+  const { definition, targetCatalog } = getInstalledMixedAllocation('mainnet-mixed-v11-20261119');
+  const catalog = { ...targetCatalog, catalogVersion: '111k-v987654321' };
+  const target = computeRevealCatalogDescriptor(catalog);
+  const { binding, ranges } = mixedReleaseBlockData(bundledCollectionBlocks, definition.target);
+  const blocks = { version: 1 as const, source: catalog.source, catalogs: [{ ...binding, ...target }], ranges };
+  await mkdir(join(root, ASSET_DIRECTORY), { recursive: true });
+  const blocksPath = join(root, ASSET_DIRECTORY, 'collection-blocks.json');
+  const batchId = 'newly-promoted';
+  const release = { ...definition, target, batchId, collectionBlocksSha256: mixedReleaseBlockHash(blocks, target) };
+  await save('mixedAllocationReleases', []);
+  assert.throws(() => readPromotedRelease(batchId, root), /Unknown or conflicting/);
+  await save('mixedAllocationReleases', [release]);
+  await save('revealCatalogCurrent', encodeRevealCatalog(catalog, target));
+  await save('revealCatalog', target);
+  await writeFile(blocksPath, JSON.stringify(blocks));
+  assert.deepEqual(readPromotedRelease(batchId, root), { definition: release, targetCatalog: catalog });
+  await save('revealCatalog', definition.target);
+  assert.throws(() => readPromotedRelease(batchId, root), /descriptor/);
+  await save('revealCatalog', target);
+  await writeFile(blocksPath, JSON.stringify({ ...blocks, catalogs: [binding] }));
+  assert.throws(() => readPromotedRelease(batchId, root), /collection block binding/);
+  ranges.painting[0][1] = 'Changed after promotion';
+  await writeFile(blocksPath, JSON.stringify(blocks));
+  assert.throws(() => readPromotedRelease(batchId, root), /collection blocks/);
+});
+
+test('apply rechecks promoted blocks when the package digest comes only from the journal', async t => {
+  const path = await journalPath(t);
+  const batchId = 'mainnet-mixed-v11-20261119';
+  const { definition: release } = getInstalledMixedAllocation(batchId);
+  const { predecessor, target, sourceSha256 } = release;
+  const { readyCount, preassignedCount, futureCount } = mixedAllocationCounts(release);
+  const packageSha256 = 'a'.repeat(64);
+  const args = ['--batch-id', batchId, '--deployment-id', deployment.deploymentId, '--journal', path];
+  const actions: string[] = [];
+  const deps = {
+    registry: async () => ({ ...deployment, revision: 10, catalogUpdateId: batchId,
+      effectiveCatalogVersion: predecessor.catalogVersion, effectiveCatalogSha256: predecessor.manifestSha256 }),
+    transport: async (request: MixedAllocationMaintenanceRequest) => {
+      actions.push(request.action);
+      assert.equal(request.packageSha256, packageSha256);
+      if (request.action === 'activate') throw new Error('Interrupted at activation');
+      return status({ batchId, phase: 'prepared', readyCount, grailCount: preassignedCount, futureCount, sourceSha256,
+        targetVersion: target.catalogVersion, targetSha256: target.manifestSha256 });
+    },
+  };
+  await assert.rejects(command(['apply', '--write', ...args, '--package-sha256', packageSha256, '--expected-revision', '9'], deps),
+    /Interrupted at activation/);
+  assert.deepEqual(actions, ['status', 'activate']);
+  const { binding, ranges } = mixedReleaseBlockData(bundledCollectionBlocks, target);
+  ranges.painting[0][1] = 'Changed after promotion';
+  const changed = JSON.stringify({ ...bundledCollectionBlocks, catalogs: [binding], ranges });
+  const read = fs.readFileSync;
+  const disk = mockMethod(t, fs, 'readFileSync', (file, options) =>
+    String(file).endsWith('collection-blocks.json') ? changed : read(file, options));
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await command(['status', ...args], deps)).phase, 'prepared');
+    await assert.rejects(command(['apply', '--write', ...args], deps), /collection blocks/);
+    assert.deepEqual(actions, ['status', 'activate', 'status']);
+  } finally {
+    disk.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('mixed command preserves the source-bound operation across a lost activation and monotonically finishes both verification passes and cleanup', async t => {
   const path = await journalPath(t);
@@ -388,4 +467,24 @@ test('first apply reports aggregate media evidence before begin and distinguishe
   assert.deepEqual((await run()).mediaPreflight, receipt);
   assert.equal((await run()).mediaPreflight, null);
   assert.deepEqual(reported, [receipt]);
+});
+
+test('private ready-list comparisons keep only the match flag after transport disposal', async () => {
+  for (const readyListMatched of [true, false]) {
+    const expected = status({ batchId: 'packaged', phase: 'complete', complete: true, remainingCleanup: 0, readyListMatched });
+    const request: MixedAllocationMaintenanceRequest = { action: 'status', batchId: expected.batchId,
+      deploymentId: expected.deploymentId, expectedRevision: 9, definitionSha256: 'a'.repeat(64),
+      packageSha256: 'b'.repeat(64), readyListSha256: 'c'.repeat(64) };
+    const { proxy, revoke } = Proxy.revocable({ ...expected, readyListSha256: request.readyListSha256,
+      tokenIds: ['1'], assignments: ['private'] }, { ownKeys: () => [] });
+    const result = await withEthereumRevealMaintenance(transport => transport.mixedAllocation!(request), async () => ({
+      env: { REVEAL_MAINTENANCE: {
+        mixedAllocation: async input => { assert.deepEqual(input, request); return proxy; },
+        inspectRetired: async () => { throw new Error('Unused'); },
+        purgeRetired: async () => { throw new Error('Unused'); },
+      } },
+      dispose: async () => revoke(),
+    }));
+    assert.deepEqual(result, expected);
+  }
 });

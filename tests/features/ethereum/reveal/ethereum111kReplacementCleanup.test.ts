@@ -655,6 +655,22 @@ test('post-cleanup recreation fails the scheduler observation audit', async () =
   assert.equal(f.journal().artifacts.report?.complete, true);
 });
 
+test('a release proof found by the post-scheduler storage inspection blocks completion', async () => {
+  const f = fixture();
+  const { maintenance } = f.deps;
+  f.deps.maintenance = run => maintenance(transport => run({
+    ...transport,
+    async inspectRetired(request) {
+      const state = await transport.inspectRetired(request);
+      const deletedAt = f.journal().metadataDeletedAtMs;
+      return deletedAt && f.deps.now() >= deletedAt + 300_000 ? { ...state, storageEmpty: false } : state;
+    },
+  }));
+  await assert.rejects(f.run(), /storage purge was not confirmed/);
+  assert.equal(f.journal().artifacts.report?.complete, true);
+  assert.equal(f.journal().complete, undefined);
+});
+
 for (const timing of ['final media check', 'final artifact check']) test(`a replacement conflict during the ${timing} blocks completion`, async () => {
   const f = fixture();
   if (timing === 'final media check') {

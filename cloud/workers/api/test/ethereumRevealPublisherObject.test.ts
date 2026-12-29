@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
+import { encodeRevealCatalog } from '../../../../scripts/ethereum-metadata/revealCatalogHistory.ts';
 import { resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -32,7 +35,7 @@ const currentContract = `0x${'22'.repeat(20)}`;
 const control = { paused: 0, revision: 4, paused_at_ms: null, chain_id: 11155111, contract_address: currentContract,
   reset_guard_id: null, last_reset_id: null, updated_at_ms: 1 };
 
-function fixture() {
+function fixture(catalogPayload?: () => Promise<string>) {
   const registry = { row: { ...registration } as Record<string, unknown> | null };
   const objects = new Map<string, { body: string; etag: string; httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string> }>();
   const writes: Array<{ key: string; body: string; options: R2PutOptions }> = [];
@@ -69,7 +72,7 @@ function fixture() {
     id: { equals: (id: DurableObjectId) => id.toString() === name } } as never,
     { ETHEREUM_REVEAL_METADATA: bucket, OPS_DB: database, COMMERCE_DB: database,
       ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: currentContract,
-      ETHEREUM_REVEAL: { getByName: () => ({ validatePublication: async (_scope: unknown, job: MetadataWrite) => {
+      ETHEREUM_REVEAL: { getByName: () => ({ catalogPayload, validatePublication: async (_scope: unknown, job: MetadataWrite) => {
         const current = desired.get(job.tokenId);
         return !current || current.metadataRevision === job.metadataRevision && current.metadataJson === job.metadataJson &&
           current.allowMissing === job.allowMissing && JSON.stringify(current.expectedJsons) === JSON.stringify(job.expectedJsons);
@@ -627,6 +630,68 @@ test('attribute preparation retries recoverable sources and distinguishes invali
   });
   assert.equal((await publisher.prepareAttributes(scope, { ...source, catalogVersion: '111k-v9' }, Date.now() + 5_000)).status, 'prepared');
   assert.equal(f.writes.length, 0);
+});
+
+test('attribute publisher checks the active manifest digest on cold load and reuses verified package data', async t => {
+  const catalog = { ...getRevealCatalog('111k-v9')!, catalogVersion: '111k-v999999' };
+  const target = computeRevealCatalogDescriptor(catalog);
+  const { payload } = encodeRevealCatalog(catalog, target);
+  let response = payload.replace('111k-v999999', '111k-v999998');
+  const load = t.mock.fn(async () => response);
+  const f = fixture(load);
+  Object.assign(f.registry.row!, { effective_package_sha256: 'a'.repeat(64), catalog_revision: 1,
+    effective_catalog_version: target.catalogVersion, effective_catalog_sha256: target.manifestSha256 });
+  const publisher = f.reopen(attributePublisherName(scope));
+  const requests = t.mock.method(globalThis, 'fetch', async () => Response.json({ 'collection block': 'Test', attributes: [] }));
+  t.mock.method(console, 'error', () => {});
+  const prepare = () => publisher.prepareAttributes(scope, { category: 'painting', assetId: 41171,
+    catalogVersion: target.catalogVersion, catalogSha256: target.manifestSha256,
+    baseJson: '{"attributes":[{"trait_type":"type","value":"painting"}]}' }, Date.now() + 5000);
+  assert.equal((await prepare()).status, 'source-unavailable');
+  assert.equal(requests.mock.callCount(), 0);
+  response = payload;
+  assert.equal((await prepare()).status, 'prepared');
+  assert.equal((await prepare()).status, 'prepared');
+  assert.equal(load.mock.callCount(), 2);
+  f.registry.row!.retired_at_ms = 100;
+  f.registry.row!.replacement_deployment_id = 'replacement';
+  f.registry.row!.state = 'paused';
+  assert.equal((await prepare()).status, 'source-unavailable');
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+test('the first package can enrich after local activation while D1 still points to the bundled predecessor', async t => {
+  const catalog = { ...getRevealCatalog('111k-v9')!, catalogVersion: '111k-v999998' };
+  const target = computeRevealCatalogDescriptor(catalog);
+  const { payload } = encodeRevealCatalog(catalog, target);
+  let active = false;
+  const load = t.mock.fn(async (...args: unknown[]) => {
+    assert.equal((args[0] as { catalogUpdateId: string }).catalogUpdateId, 'first-package');
+    assert.deepEqual(args.slice(1), [target.catalogVersion, target.manifestSha256]);
+    if (!active) throw new Error('The ledger has not activated this generation.');
+    return payload;
+  });
+  const f = fixture(load);
+  const publisher = f.reopen(attributePublisherName(scope));
+  const requests = t.mock.method(globalThis, 'fetch', async () => Response.json({ 'collection block': 'Test', attributes: [] }));
+  t.mock.method(console, 'error', () => {});
+  const prepare = () => publisher.prepareAttributes(scope, { category: 'painting', assetId: 41171,
+    catalogVersion: target.catalogVersion, catalogSha256: target.manifestSha256,
+    baseJson: '{"attributes":[{"trait_type":"type","value":"painting"}]}' }, Date.now() + 5000);
+  assert.equal((await prepare()).status, 'source-unavailable');
+  assert.equal(load.mock.callCount(), 0);
+  Object.assign(f.registry.row!, { catalog_update_id: 'first-package', catalog_update_started_at_ms: 4, revision: 4 });
+  assert.equal((await prepare()).status, 'source-unavailable');
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(requests.mock.callCount(), 0);
+  active = true;
+  assert.equal((await prepare()).status, 'prepared');
+  assert.equal(load.mock.callCount(), 2);
+  Object.assign(f.registry.row!, { effective_package_sha256: 'a'.repeat(64), catalog_revision: 1, revision: 5,
+    effective_catalog_version: target.catalogVersion, effective_catalog_sha256: target.manifestSha256 });
+  assert.equal((await prepare()).status, 'prepared');
+  assert.equal(load.mock.callCount(), 2);
+  assert.equal(requests.mock.callCount(), 2);
 });
 
 test('attribute preparation bounds source reads and retirement waits for aborted I/O to settle', async t => {

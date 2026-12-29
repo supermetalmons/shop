@@ -6,30 +6,32 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { registeredRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import { ARTIST_METADATA_MAX_PAGE_SIZE, parseArtistMetadataRequest, requireArtistMetadataScope, type ArtistMetadataEvidence, type ArtistMetadataPage, type ArtistMetadataRequest,
   type ArtistMetadataScope } from '../../shared/ethereum/artistMetadataMaintenance.ts';
 import { MAINNET_111K_ARTISTS_SHA256 } from '../../shared/ethereum/mainnet111kArtists.ts';
-import type { EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
+import { ETHEREUM_REVEAL_DEPLOYMENT_ID, type EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
 import { isRevealArtworkTokenId } from '../../shared/ethereum/revealMaintenance.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { privateHatchPath } from '../ethereum-metadata/privateHatchPath.ts';
-import { writeDurableJsonJournalAsync } from '../shared/durableJsonJournal.ts';
+import { reserveCliStdout } from '../shared/cliOutput.ts';
+import { writeDurableJsonJournalAsync, writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { withEthereumRevealMaintenance } from '../shared/ethereumRevealMaintenance.ts';
 import { runEthereumRevealControl } from './ethereumRevealControl.ts';
 
 type Counts = { scanned: number; eggs: number; credited: number; published: number };
 type Journal = {
   version: 1; scope: ArtistMetadataScope; after: string | null; scanComplete: boolean; pending: string[];
-  conflicts: string[]; counts: Counts; targets?: string[];
+  conflicts: string[]; counts: Counts; targets?: string[]; switchedAtMs?: number;
 };
 type Send = (request: ArtistMetadataRequest) => Promise<ArtistMetadataPage>;
 type Dependencies = { deployment?: () => Promise<EthereumRevealDeployment | undefined>; send?: Send };
 type ArtworkRequest = ArtistMetadataRequest & { action: 'apply' | 'verify'; limit: number };
 type Paging = { limit: number; maxPages: number; parallel: number };
 const MAX_PARALLEL = 4;
-const usage = 'Usage: ethereum:artist-metadata <inspect|apply|verify> --deployment-id mainnet-v1 --journal PRIVATE_JSON' +
+const usage = 'Usage: ethereum:artist-metadata <inspect|apply|verify|catch-up> --deployment-id ID --journal PRIVATE_JSON' +
   ` [--write for apply] [--max-pages N] [--page-size 1..${ARTIST_METADATA_MAX_PAGE_SIZE}] [--parallel 1..${MAX_PARALLEL}]` +
-  ' [--targets PRIVATE_JSON] [--frozen-through-ms MS] [--later-cutoff] [--evidence PRIVATE_JSONL]';
+  ' [--targets PRIVATE_JSON] [--frozen-through-ms MS] [--later-cutoff] [--evidence PRIVATE_FILE]';
 
 function blankCounts(): Counts { return { scanned: 0, eggs: 0, credited: 0, published: 0 }; }
 
@@ -50,7 +52,10 @@ function parseJournal(source: string): Journal {
     new Set([...journal.pending, ...journal.conflicts]).size !== journal.pending.length + journal.conflicts.length || !journal.counts ||
     !Object.keys(blankCounts()).every(key => count(journal.counts[key as keyof Counts]))) throw new Error('Invalid artist metadata journal.');
   parseArtistMetadataRequest({ action: 'inspect', scope: journal.scope });
+  if (journal.switchedAtMs !== undefined && (!journal.scope.packageSha256 || !count(journal.switchedAtMs) ||
+    journal.switchedAtMs < journal.scope.frozenThroughMs)) throw new Error('Invalid artist switch receipt.');
   if (journal.targets !== undefined) {
+    if (journal.scope.includeSwitch) throw new Error('Targeted writes must keep their original cutoff.');
     journal.targets = targetIds(journal.targets);
     const ids = new Set(journal.targets);
     if (journal.after && !ids.has(journal.after) || [...journal.pending, ...journal.conflicts].some(id => !ids.has(id))) {
@@ -74,12 +79,14 @@ async function readOptional(path: string) {
   }
 }
 
-function loadScope(deployment: EthereumRevealDeployment | undefined, frozenThroughMs: number) {
-  if (!deployment) throw new Error('Active 111k mainnet registry record is unavailable.');
+function loadScope(deployment: EthereumRevealDeployment | undefined, deploymentId: string, frozenThroughMs: number, includeSwitch: boolean) {
+  const catalog = deployment && registeredRevealCatalog(deployment);
+  if (!deployment || deployment.deploymentId !== deploymentId || !catalog) throw new Error('Selected 111k mainnet registry record is unavailable.');
   const scope: ArtistMetadataScope = {
-    deploymentId: 'mainnet-v1', chainId: 1, contractAddress: deployment.contractAddress, metadataBaseUri: 'https://cdn.mons.shop/111k/',
+    deploymentId, chainId: 1, contractAddress: deployment.contractAddress, metadataBaseUri: deployment.metadataBaseUri,
     deploymentBlock: deployment.deploymentBlock, expectedRevision: deployment.revision, catalogRevision: deployment.catalogRevision!,
-    catalogVersion: deployment.effectiveCatalogVersion!, catalogSha256: deployment.effectiveCatalogSha256!,
+    catalogVersion: catalog.catalogVersion, catalogSha256: catalog.manifestSha256,
+    ...(deployment.effectivePackageSha256 && { packageSha256: deployment.effectivePackageSha256, ...(includeSwitch && { includeSwitch: true }) }),
     mappingSha256: MAINNET_111K_ARTISTS_SHA256, operationId: `artist-${randomUUID().replaceAll('-', '')}`, frozenThroughMs,
   };
   parseArtistMetadataRequest({ action: 'inspect', scope });
@@ -87,19 +94,30 @@ function loadScope(deployment: EthereumRevealDeployment | undefined, frozenThrou
   return scope;
 }
 
+function cutoffFor(scope: ArtistMetadataScope, switchedAtMs?: number) {
+  return scope.includeSwitch && switchedAtMs ? switchedAtMs : scope.frozenThroughMs;
+}
+
 function validatePage(page: ArtistMetadataPage, request: ArtistMetadataRequest) {
-  const statusIds = [...page.deferred, ...page.conflicts, ...page.records.map(row => row.tokenId)];
+  const catchUp = request.action === 'catch-up';
+  const cutoff = catchUp ? page.switchedAtMs : request.frozenThroughMs ?? cutoffFor(request.scope, page.switchedAtMs);
+  const statusIds = [...page.deferred, ...page.conflicts, ...page.records.map(row => row.tokenId), ...(page.needsCredit ?? [])];
   const planned = request.action === 'plan' ? page.plannedTokenIds : undefined;
   const ids = planned ?? statusIds;
   const retryIds = request.retryTokenIds === undefined ? null : new Set(request.retryTokenIds);
   if (page.action !== request.action || Object.entries(request.scope).some(([key, value]) =>
-    page.scope[key as keyof ArtistMetadataScope] !== value) || page.frozenThroughMs !== (request.frozenThroughMs ?? request.scope.frozenThroughMs) ||
+    page.scope[key as keyof ArtistMetadataScope] !== value) || page.frozenThroughMs !== cutoff ||
+    page.switchedAtMs !== undefined && (!page.started || !request.scope.packageSha256 || !count(page.switchedAtMs) ||
+      page.switchedAtMs < request.scope.frozenThroughMs) ||
+    (catchUp ? !page.switchedAtMs || !Array.isArray(page.needsCredit) || page.published !== 0 ||
+      (page.next !== null) !== (page.scanned === request.limit) : page.needsCredit !== undefined) ||
     typeof page.started !== 'boolean' || ![page.scanned, page.eggs, page.credited, page.published].every(count) ||
     page.scanned > (request.limit ?? 0) || (request.action === 'plan'
       ? !Array.isArray(planned) || page.scanned !== planned.length || page.eggs + page.credited + page.published + statusIds.length !== 0 ||
         planned.some((id, index) => index > 0 && id <= planned[index - 1]) ||
         page.next !== (planned.length === request.limit ? planned.at(-1) : null)
-      : page.plannedTokenIds !== undefined || page.scanned !== page.eggs + page.credited + page.published + page.deferred.length + page.conflicts.length) ||
+      : page.plannedTokenIds !== undefined || page.scanned !== page.eggs + page.credited + page.published +
+        page.deferred.length + page.conflicts.length + (page.needsCredit?.length ?? 0)) ||
     page.records.length !== (request.action === 'verify' ? page.eggs + page.credited : 0) ||
     page.records.some((row, index) => index > 0 && row.tokenId <= page.records[index - 1].tokenId) ||
     new Set(ids).size !== ids.length || !ids.every(id => isRevealArtworkTokenId(id) && id > (request.after ?? '') &&
@@ -150,7 +168,7 @@ async function scanPages(send: Send, request: ArtworkRequest, after: string | nu
 }
 
 function applySummary(journal: Journal) {
-  return { scope: journal.scope, frozenThroughMs: journal.scope.frozenThroughMs, ...journal.counts,
+  return { scope: journal.scope, frozenThroughMs: cutoffFor(journal.scope, journal.switchedAtMs), switchedAtMs: journal.switchedAtMs, ...journal.counts,
     deferred: journal.pending.length, conflicts: journal.conflicts.length, scanComplete: journal.scanComplete,
     complete: journal.scanComplete && !journal.pending.length && !journal.conflicts.length };
 }
@@ -160,9 +178,14 @@ function accumulate(counts: Counts, page: ArtistMetadataPage) {
 }
 
 async function apply(journal: Journal, send: Send, path: string, { limit, maxPages, parallel }: Paging) {
-  const status = await call(send, { action: 'inspect', scope: journal.scope });
-  if (!status.started) await call(send, { action: 'start', scope: journal.scope });
   const save = () => writeDurableJsonJournalAsync({ filePath: path, value: journal, mode: 'replace' });
+  let status = await call(send, { action: 'inspect', scope: journal.scope });
+  if (!status.started) status = await call(send, { action: 'start', scope: journal.scope });
+  if (status.switchedAtMs !== journal.switchedAtMs) {
+    if (journal.switchedAtMs || journal.counts.scanned || journal.scanComplete) throw new Error('The pinned artist switch time changed.');
+    journal.switchedAtMs = status.switchedAtMs;
+    await save();
+  }
   const request: ArtworkRequest = { scope: journal.scope, action: 'apply', limit };
   let pages = 0;
   let lastReport = Date.now();
@@ -304,6 +327,29 @@ async function verify({ scope, targets }: Journal, send: Send, { limit, maxPages
   }
 }
 
+async function catchUp(journal: Journal, send: Send, limit: number, evidence?: string) {
+  const { scope, switchedAtMs } = journal;
+  if (!switchedAtMs) throw new Error('Catch-up requires a recorded artist mapping switch.');
+  const counts = blankCounts();
+  const needed: string[] = [];
+  let after: string | null = null;
+  let pages = 0;
+  do {
+    const page = await call(send, { action: 'catch-up', scope, limit, after });
+    if (page.conflicts.length || page.deferred.length) throw new Error('Intervening artwork publication is incomplete or conflicted. Retry the same catch-up audit.');
+    accumulate(counts, page);
+    needed.push(...page.needsCredit!);
+    after = page.next;
+    pages++;
+  } while (after !== null);
+  if (evidence) {
+    await mkdir(dirname(evidence), { recursive: true, mode: 0o700 });
+    writeJsonOnce(evidence, needed);
+  }
+  return { scope, switchedAtMs, frozenThroughMs: switchedAtMs, ...counts, deferred: 0, conflicts: 0, pages,
+    needsCredit: needed.length, complete: needed.length === 0 };
+}
+
 export async function artistMetadataMain(argv: string[], dependencies: Dependencies = {}) {
   const { positionals, values, tokens } = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
     'deployment-id': { type: 'string' }, journal: { type: 'string' }, write: { type: 'boolean' }, 'page-size': { type: 'string' },
@@ -312,15 +358,19 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
   } });
   const options: string[] = tokens.flatMap(token => token.kind === 'option' ? [token.name] : []);
   const [command] = positionals;
-  if (positionals.length !== 1 || !['inspect', 'apply', 'verify'].includes(command) || new Set(options).size !== options.length ||
-    values['deployment-id'] !== 'mainnet-v1' || !values.journal?.trim() || Boolean(values.write) !== (command === 'apply') ||
-    Boolean(values['later-cutoff'] || values.evidence) && command !== 'verify' ||
+  const deploymentId = values['deployment-id'];
+  if (positionals.length !== 1 || !['inspect', 'apply', 'verify', 'catch-up'].includes(command) || new Set(options).size !== options.length ||
+    !deploymentId || !ETHEREUM_REVEAL_DEPLOYMENT_ID.test(deploymentId) || !values.journal?.trim() || Boolean(values.write) !== (command === 'apply') ||
+    values['later-cutoff'] && command !== 'verify' || values.evidence !== undefined && !['verify','catch-up'].includes(command) ||
+    command === 'catch-up' && ['max-pages', 'parallel', 'frozen-through-ms'].some(key => options.includes(key)) ||
     values['frozen-through-ms'] !== undefined && values['later-cutoff'] ||
     command === 'inspect' && ['page-size', 'max-pages', 'parallel', 'frozen-through-ms'].some(key => options.includes(key))) throw new Error(usage);
   const path = privateHatchPath(values.journal);
   const targets = values.targets === undefined ? undefined : targetIds(JSON.parse(await readFile(privateHatchPath(values.targets), 'utf8')));
   const evidence = values.evidence === undefined ? undefined : privateHatchPath(values.evidence);
-  if (evidence === path) throw new Error('Use a distinct private path for artist verification evidence.');
+  if (evidence === path || evidence && values.targets && evidence === resolve(values.targets)) {
+    throw new Error('Use a distinct private path for artist verification evidence.');
+  }
   const limit = optionalInteger(values['page-size'], ARTIST_METADATA_MAX_PAGE_SIZE) ??
     (command === 'apply' ? 16 : ARTIST_METADATA_MAX_PAGE_SIZE);
   const paging = { limit, maxPages: optionalInteger(values['max-pages']) ?? Number.MAX_SAFE_INTEGER,
@@ -329,25 +379,37 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
   const explicitCutoff = optionalInteger(values['frozen-through-ms'], now);
   const run = async () => {
     const source = await readOptional(path);
-    if (!source && command === 'verify') throw new Error('Artist verification requires the original private journal.');
+    if (!source && (command === 'verify' || command === 'catch-up')) throw new Error('Artist verification requires the original private journal.');
     const journal: Journal = source ? parseJournal(source) : {
       version: 1, scope: loadScope(await (dependencies.deployment?.() ??
-        runEthereumRevealControl(['status', '--deployment-id', 'mainnet-v1']).then(value => value.deployments?.[0])), explicitCutoff ?? now),
+        runEthereumRevealControl(['status', '--deployment-id', deploymentId]).then(value => value.deployments?.[0])),
+      deploymentId, explicitCutoff ?? now, !targets && explicitCutoff === undefined),
       after: null, scanComplete: false, pending: [], conflicts: [], counts: blankCounts(), targets,
     };
+    if (journal.scope.deploymentId !== deploymentId) throw new Error('Resume the pinned artist deployment.');
     if (targets && JSON.stringify(targets) !== JSON.stringify(journal.targets)) throw new Error('Resume the pinned artist targets.');
     if (journal.scope.mappingSha256 !== MAINNET_111K_ARTISTS_SHA256 || command === 'apply' &&
       explicitCutoff !== undefined && explicitCutoff !== journal.scope.frozenThroughMs) throw new Error('Resume the pinned artist map and cutoff.');
     if (command === 'apply' && !source) await writeDurableJsonJournalAsync({ filePath: path, value: journal, mode: 'create' });
-    const cutoff = values['later-cutoff'] ? now : explicitCutoff ?? journal.scope.frozenThroughMs;
-    const execute = async (send: Send) => {
-      if (command === 'inspect') {
-        const state = await call(send, { action: 'inspect', scope: journal.scope });
-        return { ...applySummary(journal), started: state.started };
-      }
+    const execute = async (transport: Send) => {
+      const send: Send = async request => {
+        const page = await transport(request);
+        if (page.switchedAtMs !== journal.switchedAtMs && (journal.switchedAtMs ||
+          !['inspect','start'].includes(request.action))) throw new Error('The pinned artist switch time changed.');
+        return page;
+      };
       if (command === 'apply') return apply(journal, send, path, paging);
+      if (command === 'inspect' || journal.scope.packageSha256) {
+        const state = await call(send, { action: 'inspect', scope: journal.scope });
+        journal.switchedAtMs = state.switchedAtMs;
+        if (command === 'inspect') return { ...applySummary(journal), started: state.started };
+        if (!state.started) throw new Error('Artist correction has not started.');
+      }
+      if (command === 'catch-up') return catchUp(journal, send, limit, evidence);
+      const cutoff = values['later-cutoff'] ? now : explicitCutoff ?? cutoffFor(journal.scope, journal.switchedAtMs);
+      if (cutoff < cutoffFor(journal.scope, journal.switchedAtMs)) throw new Error('Artist verification cannot stop before the pinned cutoff.');
       parseArtistMetadataRequest({ scope: journal.scope, action: 'verify', after: null, limit, frozenThroughMs: cutoff });
-      return verify(journal, send, paging, cutoff, evidence);
+      return { ...await verify(journal, send, paging, cutoff, evidence), switchedAtMs: journal.switchedAtMs };
     };
     if (dependencies.send) return execute(dependencies.send);
     return withEthereumRevealMaintenance(transport => {
@@ -361,7 +423,8 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  artistMetadataMain(process.argv.slice(2)).then(result => console.log(JSON.stringify(result, null, 2))).catch((error: unknown) => {
+  const output = reserveCliStdout();
+  artistMetadataMain(process.argv.slice(2)).then(result => output(result, 2)).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

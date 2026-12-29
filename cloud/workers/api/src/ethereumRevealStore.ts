@@ -224,8 +224,7 @@ export class EthereumRevealStore {
       tokens.some(id => !/^[1-9]\d*$/.test(id) || Number(id) > REVEAL_ARTWORK_COUNT) ||
       crates.some(crate => crate.tokenIds.length !== revealCrateSize(crate.crateTokenId))) throw new Error('Invalid verified reveal ranges.');
     return this.transaction(() => {
-      deployment = this.catalogUpdate.reader.effectiveDeployment(deployment);
-      const catalog = this.catalogUpdate.reader.activeCatalog();
+      const { catalog, catalogRevision, support } = this.catalogUpdate.reader.artworkContext();
       const existing = new Map(this.frozen(tokens).map(artwork => [artwork.tokenId, artwork]));
       for (const crate of crates) {
         this.sql.exec('INSERT OR IGNORE INTO crates(crate_token_id) VALUES(?)', crate.crateTokenId);
@@ -246,10 +245,10 @@ export class EthereumRevealStore {
           const { origin, effective } = reservation;
           const value = buildNewRevealedArtwork({ templateJson: deployment.templateJson, tokenId, crateTokenId: crate.crateTokenId,
             category: effective.category, assetId: effective.assetId, observation, catalog, deployment, allocatedEgg: effective.category === 'egg',
-            ownerHatching: this.catalogUpdate.ownerHatching.reader.slotOverride(origin) !== null });
+            ownerHatching: this.catalogUpdate.ownerHatching.reader.slotOverride(origin) !== null, artists: support?.artists }, support?.blocks);
           this.sql.exec(`UPDATE assignments SET token_id=?,artwork_json=?,metadata_json=?,placeholder_json=?,frozen_at_ms=?,assignment_revision=?
             WHERE category=? AND asset_id=? AND token_id IS NULL`, tokenId, JSON.stringify(value.artwork), value.metadataJson,
-            value.placeholderJson, now, deployment.catalogRevision ?? 0, origin.category, origin.assetId);
+            value.placeholderJson, now, catalogRevision, origin.category, origin.assetId);
           this.sql.exec('INSERT INTO publication(token_id) VALUES(?)', tokenId);
         }
         this.sql.exec(`INSERT OR IGNORE INTO observations(transaction_hash,block_hash,crate_token_id,block_number,token_ids_json)

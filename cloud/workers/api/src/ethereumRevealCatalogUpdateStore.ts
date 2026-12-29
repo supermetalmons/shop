@@ -7,7 +7,6 @@ import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal
 import { REVEAL_ASSET_FAMILIES, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { validateRevealCatalogUpdateBatch } from '../../../../shared/ethereum/revealCatalogUpdate.js';
-import { lookupRevealCollectionBlock } from '../../../../shared/ethereum/revealCollectionBlocks.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumRevealMixedAllocation } from './ethereumRevealMixedAllocation.js';
 import { EthereumOwnerHatchingStore } from './ethereumOwnerHatchingStore.js';
@@ -28,6 +27,12 @@ import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 import { initializeRevealCatalogSchemaV1 } from './ethereumRevealSchema/catalog.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
+export function requireEmptyRebuildId(sql: RevealSql, operationId: string): void {
+  if (sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reveal_catalog_packages'").toArray().length &&
+    sql.exec('SELECT 1 FROM reveal_catalog_packages WHERE batch_id=?', operationId).toArray().length) {
+    throw new Error('Empty-pool operation ID is reserved by a staged catalog package.');
+  }
+}
 
 export class EthereumRevealCatalogUpdateStore {
   readonly ownerHatching: EthereumOwnerHatchingStore;
@@ -42,13 +47,11 @@ export class EthereumRevealCatalogUpdateStore {
         return { category: row.category, assetId: row.asset_id };
       },
       build: (tokenId, asset, original) => {
-        const deployment = JSON.parse(this.reader.settings()!.deployment_json) as EthereumRevealDeployment;
+        const { catalog, deployment, support } = this.reader.artworkContext();
         const built = buildNewRevealedArtwork({ templateJson: deployment.templateJson, tokenId,
           crateTokenId: original.artwork.crateTokenId, category: asset.category, assetId: asset.assetId,
-          observation: original.artwork.observation, catalog: this.reader.activeCatalog(), deployment, ownerHatching: true });
-        const grail = getOwnerHatchingGrail(asset.category, asset.assetId);
-        const block = grail?.collectionBlock ?? lookupRevealCollectionBlock(revealCollectionBlocks(this.reader.effectiveCatalog()), asset.category, asset.assetId);
-        built.artwork.collectionBlock = block;
+          observation: original.artwork.observation, catalog, deployment, ownerHatching: true, artists: support?.artists }, support?.blocks);
+        built.artwork.collectionBlock = built.collectionBlock;
         return { artwork: built.artwork,
           metadataJson: asset.attributesJson ? applyRevealAttributePayload(built.metadataJson, asset.attributesJson,
             isMainnet111kArtistDeployment(deployment)).metadataJson : built.metadataJson };
@@ -208,6 +211,7 @@ export class EthereumRevealCatalogUpdateStore {
     }
     if (request.version !== 'mixed') validateRevealCatalogUpdateBatch(request);
     this.initialize();
+    requireEmptyRebuildId(this.sql, operationId);
     const existing = this.reader.status(operationId);
     if (existing) {
       if (existing.mode !== 'empty-rebuild' || existing.batchSha256 !== batch.batchSha256 || existing.phase === 'cancelled') {

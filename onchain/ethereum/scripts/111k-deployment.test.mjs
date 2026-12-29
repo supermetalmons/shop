@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decode } from '@metamask/abi-utils';
@@ -404,7 +405,8 @@ test('the journaled Sepolia lifecycle resumes interruptions and rejects stale un
     if (loseResponse) { loseResponse = false; throw new Error('Simulated lost broadcast response'); }
     return hash;
   };
-  const overrides = { configuration: { deployer: f.owner, owner: f.owner }, releaseLocationOptions,
+  const unexpectedQuery = () => assert.fail('Only pause-old and open should read the predecessor registry');
+  const overrides = { configuration: { deployer: f.owner, owner: f.owner }, releaseLocationOptions, query: unexpectedQuery,
     rpc: injectedRpc, cast: f.cast, sleep: async () => {}, maxReceiptPolls: 2,
     resolvePredecessor: async () => ({ chainId: 11155111, contractAddress: old.contractAddress,
       metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/v98/' }),
@@ -523,12 +525,53 @@ test('the journaled Sepolia lifecycle resumes interruptions and rejects stale un
   assert.equal(reserved.mintRecipients.reduce((sum, recipient) => sum + recipient.released, 0n), released);
   await assert.rejects(invoke('finalize'), /Confirm sale opening/);
   assert.equal(cleanupCalls.length, 0);
+  const ops = new DatabaseSync(':memory:');
+  t.after(() => ops.close());
+  ops.exec(`CREATE TABLE ethereum_reveal_deployments (deployment_id TEXT PRIMARY KEY, chain_id INTEGER,
+      drop_id TEXT, contract_address TEXT, state TEXT, catalog_update_id TEXT, replacement_deployment_id TEXT)`);
+  const register = ops.prepare("INSERT INTO ethereum_reveal_deployments VALUES (?, ?, ?, ?, 'active', NULL, NULL)");
+  register.run('v99', 11155111, '111k_devnet', token);
+  register.run('another-chain', 1, '111k', old.contractAddress);
+  overrides.query = sql => {
+    assert.match(sql, /^SELECT /);
+    return ops.prepare(sql).all();
+  };
+  await t.test('closing the old sale requires a paused, verified predecessor scoped to the frozen contract', async () => {
+    const journal = fs.readFileSync(journalPath);
+    await assert.rejects(invoke('pause-old'), /no such table: ethereum_reveal_release_proofs/);
+    ops.exec(`CREATE TABLE ethereum_reveal_release_proofs (deployment_id TEXT, checkpoint_sha256 TEXT);
+      INSERT INTO ethereum_reveal_release_proofs VALUES ('v99', NULL)`);
+    await assert.rejects(invoke('pause-old'), /missing from the reveal registry/);
+    register.run('v98', 11155111, '111k_devnet', old.contractAddress);
+    await assert.rejects(invoke('pause-old'), /pause reveal admission/);
+    ops.exec("UPDATE ethereum_reveal_deployments SET state = 'paused', catalog_update_id = 'batch' WHERE deployment_id = 'v98'");
+    await assert.rejects(invoke('pause-old'), /Finish any catalog update/);
+    ops.exec("UPDATE ethereum_reveal_deployments SET catalog_update_id = NULL WHERE deployment_id = 'v98'");
+    ops.exec("INSERT INTO ethereum_reveal_release_proofs VALUES ('v98', NULL)");
+    await assert.rejects(invoke('pause-old'), /pending catalog verification/);
+    assert.deepEqual(fs.readFileSync(journalPath), journal);
+    assert.deepEqual(await read(old.contractAddress, 'saleActive()', ['bool']), [true]);
+    ops.exec("UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256 = 'verified' WHERE deployment_id = 'v98'");
+  });
   await assert.rejects(invoke('open'), /previous|old|pause/i);
+  interruptBeforeBroadcast = true;
+  await assert.rejects(invoke('pause-old'), /Simulated interruption before broadcast/);
+  const signedPause = json(journalPath).actions['pause-old-sale'];
+  ops.exec("INSERT INTO ethereum_reveal_release_proofs VALUES ('v98', NULL)");
+  await assert.rejects(invoke('pause-old'), /pending catalog verification/);
+  assert.equal(sends, 2);
+  ops.exec("UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256 = 'verified' WHERE deployment_id = 'v98'");
   await invoke('pause-old');
+  assert.equal(json(journalPath).actions['pause-old-sale'].raw, signedPause.raw);
   await invoke('pause-old');
   assert.equal(sends, 4);
   assert.deepEqual(await read(old.contractAddress, 'saleActive()', ['bool']), [false]);
   assert.deepEqual(await read(old.contractAddress, 'redemptionsPaused()', ['bool']), [true]);
+  ops.exec("INSERT INTO ethereum_reveal_release_proofs VALUES ('v98', NULL)");
+  await assert.rejects(invoke('open'), /pending catalog verification/);
+  assert.equal(json(journalPath).actions.open, undefined);
+  assert.equal(cleanupCalls.length, 0);
+  ops.exec("UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256 = 'verified' WHERE deployment_id = 'v98'");
   await assert.rejects(invoke('open'), /Replacement cleanup is incomplete/);
   const durableOpen = structuredClone(json(journalPath).actions.open);
   assert.ok(durableOpen.receipt);
@@ -537,7 +580,11 @@ test('the journaled Sepolia lifecycle resumes interruptions and rejects stale un
   await assert.rejects(invoke('finalize'), /Replacement cleanup is incomplete/);
   assert.equal(sends, 5);
   cleanupOutcome = 'complete';
+  ops.exec("UPDATE ethereum_reveal_deployments SET replacement_deployment_id = 'another-chain' WHERE deployment_id = 'v98'");
+  await assert.rejects(invoke('open'), /retired for another replacement/);
+  ops.exec("UPDATE ethereum_reveal_deployments SET replacement_deployment_id = 'v99' WHERE deployment_id = 'v98'");
   const replayedOpen = await invoke('open');
+  overrides.query = unexpectedQuery;
   assert.equal(replayedOpen.cleanup.complete, true);
   assert.equal(replayedOpen.transactions[0].alreadySatisfied, true);
   assert.equal(json(journalPath).actions.open.raw, durableOpen.raw);
@@ -693,6 +740,7 @@ test('zero-reservation releases verify and resume without signing or consuming a
   let cleaned = false;
   const overrides = { configuration: { deployer: f.owner, owner: f.owner }, releaseLocationOptions, rpc, cast: f.cast,
     sleep: async () => {}, maxReceiptPolls: 2,
+    query: () => [{ state: 'paused', catalog_update_id: null, replacement_deployment_id: null, pending_proof: 0 }],
     resolvePredecessor: async () => ({ chainId: 11155111, contractAddress: old.contractAddress,
       metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/zero-old/' }),
     cleanupReplacement: async () => { cleaned = true; return { complete: true }; } };

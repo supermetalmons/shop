@@ -1,5 +1,6 @@
+import {z} from 'zod';
 import {apiWorkerName} from '../../cloud/workers/api/resources.ts';
-import {scheduledJobGroups, SCHEDULED_JOB_EVENT} from '../../shared/scheduledJobs.ts';
+import {sameRevealWatchdog, scheduledJobsForRun, SCHEDULED_COMMERCE_PAUSED_EVENT, SCHEDULED_JOB_EVENT, SCHEDULED_REVEAL_WATCHDOG_EVENT} from '../../shared/scheduledJobs.ts';
 import {operatorEnvironment, wranglerOperatorArgs} from '../shared/cloudflareCli.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -7,18 +8,26 @@ import {closeSync, mkdtempSync, openSync, writeFileSync, writeSync} from 'node:f
 import {resolve} from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 import {parseArgs} from 'node:util';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {privateDirectory} from '../tarot/claimLinks.ts';
-import {loadMainnetEnvironment, mainnetDirectory, root} from './mainnet-state.mjs';
 
-export const scheduledJobs = Object.freeze(Object.keys(scheduledJobGroups));
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+export const scheduledJobs = Object.freeze(scheduledJobsForRun(false));
 const cron = '*/5 * * * *';
 const maximumTimeoutMs = 11 * 60_000;
 const versionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const counterFields = ['attempted', 'completed', 'deferred', 'skipped', 'failed'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function validateOptions({versionId, afterMs, timeoutMs = maximumTimeoutMs}) {
+export const watchdogEvidence = z.strictObject({
+  deploymentId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), registryRevision: z.int().positive(),
+  catalogVersion: z.string().regex(/^111k-v[1-9]\d{0,8}$/), catalogRevision: z.int().positive(),
+  manifestSha256: z.string().regex(/^[a-f0-9]{64}$/), packageSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+function validateOptions({versionId, afterMs, timeoutMs = maximumTimeoutMs, watchdog}) {
+  if (watchdog !== undefined) watchdogEvidence.parse(watchdog);
   assert.ok(typeof versionId === 'string' && versionPattern.test(versionId), 'A Worker version UUID is required');
   assert.ok(Number.isSafeInteger(afterMs) && afterMs > 0, 'An explicit publication cutoff in milliseconds is required');
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= maximumTimeoutMs, 'Observation timeout must be at most eleven minutes');
@@ -29,8 +38,15 @@ function milliseconds(value) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-export function scheduledObservation(event, {versionId, afterMs}, observedAtMs = Date.now()) {
-  validateOptions({versionId, afterMs});
+export function successfulJob(row, requireReveal) {
+  return row.outcome === 'succeeded' && row.failed === 0 &&
+    counterFields.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0) &&
+    (!requireReveal || row.job !== 'ethereumReveal' ||
+      row.completed > 0 && row.completed === row.attempted && !row.deferred && !row.skipped);
+}
+
+export function scheduledObservation(event, {versionId, afterMs, watchdog}, observedAtMs = Date.now()) {
+  validateOptions({versionId, afterMs, watchdog});
   if (!record(event) || event.scriptName !== apiWorkerName || !record(event.event) || event.event.cron !== cron ||
     event.scriptVersion?.id !== versionId) return null;
   const scheduledTimeMs = milliseconds(event.event.scheduledTime);
@@ -42,6 +58,7 @@ export function scheduledObservation(event, {versionId, afterMs}, observedAtMs =
   if (!Array.isArray(event.exceptions) || event.exceptions.length !== 0) throw new Error('Scheduled invocation has exceptions or missing exception evidence');
   if (!Array.isArray(event.logs)) throw new Error('Scheduled invocation logs are missing');
   const jobs = new Map();
+  let commercePaused = false, matched = false;
   for (const log of event.logs) {
     if (!record(log) || !Array.isArray(log.message)) continue;
     for (const message of log.message) {
@@ -49,21 +66,35 @@ export function scheduledObservation(event, {versionId, afterMs}, observedAtMs =
       if (typeof entry === 'string') {
         try { entry = JSON.parse(entry); } catch { continue; }
       }
-      if (!record(entry) || entry.event !== SCHEDULED_JOB_EVENT) continue;
+      if (!record(entry)) continue;
+      if (entry.event === SCHEDULED_COMMERCE_PAUSED_EVENT) {
+        if (commercePaused) throw new Error('Duplicate Commerce pause evidence');
+        commercePaused = true;
+      }
+      if (watchdog && entry.event === SCHEDULED_REVEAL_WATCHDOG_EVENT && entry.deploymentId === watchdog.deploymentId) {
+        if (matched || entry.outcome !== 'succeeded' || !sameRevealWatchdog(entry, watchdog)) {
+          throw new Error('Duplicate or mismatched reveal watchdog evidence');
+        }
+        matched = true;
+      }
+      if (entry.event !== SCHEDULED_JOB_EVENT) continue;
       if (!scheduledJobs.includes(entry.job) || jobs.has(entry.job)) throw new Error('Scheduled job evidence is duplicated or unexpected');
-      if (entry.outcome !== 'succeeded' || entry.failed !== 0) throw new Error('A scheduled reconciliation job failed');
-      if (!Number.isSafeInteger(entry.durationMs) || entry.durationMs < 0 ||
-        counterFields.some(key => !Number.isSafeInteger(entry[key]) || entry[key] < 0)) {
-        throw new Error('Scheduled reconciliation counters are invalid');
+      if (!successfulJob(entry, false) || !Number.isSafeInteger(entry.durationMs) || entry.durationMs < 0) {
+        throw new Error('A scheduled reconciliation job failed or has invalid counters');
       }
       jobs.set(entry.job, {job: entry.job, outcome: 'succeeded', durationMs: entry.durationMs,
         ...Object.fromEntries(counterFields.map(key => [key, entry[key]]))});
     }
   }
-  if (jobs.size !== scheduledJobs.length) throw new Error('Scheduled invocation did not report every reconciliation job');
+  const required = scheduledJobsForRun(commercePaused);
+  if (commercePaused && !watchdog || jobs.size !== required.length || required.some(job => !jobs.has(job))) {
+    throw new Error('Scheduled invocation did not report every reconciliation job');
+  }
+  if (watchdog && !matched) return null;
+  if (watchdog && !successfulJob(jobs.get('ethereumReveal'), true)) throw new Error('Invalid scheduled reveal watchdog counters');
   return {version: 1, status: 'observed', workerVersionId: versionId, cron, afterMs, scheduledTimeMs, eventTimestampMs,
     observedAtMs, invocationOutcome: 'ok', exceptionCount: 0, jobCount: jobs.size,
-    jobs: scheduledJobs.map(job => jobs.get(job))};
+    ...(watchdog && {commercePaused, watchdog}), jobs: required.map(job => jobs.get(job))};
 }
 
 export function jsonObjectStream(onObject, maximumBytes = 2 * 1024 * 1024) {
@@ -159,9 +190,16 @@ export function mainnetTailArguments(versionId) {
 }
 
 export async function runMainnetObservation(options) {
+  assert.ok(options.watchdog === undefined, 'DMX observation requires all scheduled jobs');
   validateOptions(options);
+  const {loadMainnetEnvironment, mainnetDirectory} = await import('./mainnet-state.mjs');
   loadMainnetEnvironment();
-  const directory = resolve(options.directory ?? mainnetDirectory, 'observation');
+  return runScheduledObservation({...options, directory: options.directory ?? mainnetDirectory});
+}
+
+export async function runScheduledObservation(options) {
+  validateOptions(options);
+  const directory = resolve(options.directory, 'observation');
   privateDirectory(directory, root);
   const runDirectory = mkdtempSync(resolve(directory, 'cron-'));
   const stdout = openSync(resolve(runDirectory, 'tail.stdout.private.log'), 'wx', 0o600);

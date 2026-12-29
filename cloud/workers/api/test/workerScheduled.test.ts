@@ -548,7 +548,9 @@ test('OPS cleanup preserves completion and backlog logs while commerce is paused
     .map((field) => [field, opsJob[field]])), {
     attempted: 6, completed: 1, deferred: 5, skipped: 0, failed: 0,
   });
-  assert.deepEqual(logs.filter((entry) => entry.event !== 'scheduled_reconciliation_job'), [
+  assert.equal(logs.filter(entry => entry.event === 'scheduled_reconciliation_job_commerce_paused').length, 1);
+  assert.deepEqual(logs.filter((entry) => entry.event !== 'scheduled_reconciliation_job' &&
+    entry.event !== 'scheduled_reconciliation_job_commerce_paused'), [
     { event: 'receipt_transfer_rate_limit_cleanup_completed', deletedCount: rateLimitCount, limitReached: true, hasMore: true },
     { event: 'staff_auth_cleanup_completed', ...staffCounts },
     { event: 'anonymous_auth_cleanup_completed', ...anonymousCounts },

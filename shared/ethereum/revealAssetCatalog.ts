@@ -28,6 +28,10 @@ export type RevealAssetCatalog = {
 };
 export type RevealAssetCatalogDescriptor = { catalogVersion: string; manifestSha256: string };
 
+export function sameRevealCatalog(value: RevealAssetCatalogDescriptor | null | undefined, expected: RevealAssetCatalogDescriptor) {
+  return value?.catalogVersion === expected.catalogVersion && value.manifestSha256 === expected.manifestSha256;
+}
+
 export const REVEAL_ASSET_FAMILIES = { egg: 'eggs', painting: 'paintings', video: 'videos', '3d': '3d', animated: 'animated' } as const;
 const MEDIA_PATHS = {
   eggs: ['eggs/{id}.png'],
@@ -97,7 +101,7 @@ function baseUrl(value: unknown): value is string {
 }
 
 export function isRevealCatalogDescriptor(value: unknown): value is RevealAssetCatalogDescriptor {
-  return record(value) && keys(value, ['catalogVersion', 'manifestSha256']) &&
+  return record(value) && Object.keys(value).length === 2 && keys(value, ['catalogVersion', 'manifestSha256']) &&
     typeof value.catalogVersion === 'string' && CATALOG_VERSION.test(value.catalogVersion) &&
     typeof value.manifestSha256 === 'string' && SHA256.test(value.manifestSha256);
 }

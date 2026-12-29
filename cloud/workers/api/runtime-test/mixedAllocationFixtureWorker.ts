@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { getStandaloneOwnerHatchingBatch, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
-import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
+import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { REVEAL_ASSET_FAMILIES } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { mixedAllocationCounts, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { authorizeOwnerHatch } from '../src/ethereumOwnerHatching.ts';
@@ -17,7 +17,7 @@ import type { EthereumRevealPublisherObject } from '../src/ethereumRevealPublish
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../../shared/ethereum/protocol.ts';
 
-import { mixedAllocationScope, parseMixedAllocationMaintenanceRequest } from '../../../../shared/ethereum/mixedAllocationMaintenance.ts';
+import { mixedAllocationScope, parseMixedAllocationMaintenanceRequest, parseStageMixedReleaseRequest } from '../../../../shared/ethereum/mixedAllocationMaintenance.ts';
 import { EthereumMixedAllocationOperation } from '../src/ethereumMixedAllocationOperation.ts';
 import artworkTemplate from '../../../../scripts/ethereum-metadata/templates/artwork.json';
 import { getMainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.ts';
@@ -40,7 +40,7 @@ const fixtureRpcEnv = { ETHEREUM_111K_CHAIN_ID: String(deployment.chainId), ALCH
 const nativeNow = Date.now;
 let clockOffset = 0;
 Date.now = () => nativeNow() + clockOffset;
-type FixtureRequest = { expectedRevision?: number; definitionSha256?: string; offset?: number; signature?: string; kind?: 'animated' | 'painting' };
+type FixtureRequest = { packageSha256?: string; expectedRevision?: number; definitionSha256?: string; offset?: number; signature?: string; kind?: 'animated' | 'painting' };
 type FixtureChain = { reorg: number; head: number; clock_offset: number; redeemed_token: string | null };
 const blockHash = (reorg: number, block: number) => `0x${(reorg * 10000 + block).toString(16).padStart(64, '0')}`;
 
@@ -50,7 +50,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
   private readonly definition: MixedAllocationDefinition;
   private readonly store: EthereumRevealStore;
   private readonly choices: number[] = [];
-  private readonly operations: EthereumOwnerHatchingOperations;
+  private readonly operations!: EthereumOwnerHatchingOperations;
   private readonly registry: EthereumMixedAllocationOperation | undefined;
 
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -71,7 +71,10 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
       assert.ok(value >= 0 && value < max, 'Invalid fixture random choice.');
       return value;
     });
-    const release = { batchId, definition: this.definition, targetCatalog: getRevealCatalog(this.definition.target.catalogVersion, this.definition.target.manifestSha256)! };
+    const staged = this.update.reader.packages.get(batchId);
+    if (this.definition.version === 2 && !staged) return;
+    const release = staged ? { ...staged, batchId } : { batchId, definition: this.definition,
+      targetCatalog: getRevealCatalog(this.definition.target.catalogVersion, this.definition.target.manifestSha256)! };
     const operations = (requireCurrent: (expected?: number) => Promise<void>) => new EthereumOwnerHatchingOperations({
       env: { ...env, ...fixtureRpcEnv } as unknown as Env, sql: ctx.storage.sql, store: this.store, transaction,
       recover: async ids => this.store.frozen(ids).length === ids.length, requireCurrent, wake: async () => {},
@@ -84,9 +87,9 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     }
   }
 
-  private run(action: OwnerHatchingMaintenanceRequest['action'], expectedRevision = deployment.revision, definitionSha256?: string) {
+  private run(action: OwnerHatchingMaintenanceRequest['action'], expectedRevision = deployment.revision, definitionSha256?: string, packageSha256?: string) {
     const request = { action, deploymentId: deployment.deploymentId, batchId, expectedRevision,
-      ...(this.definition.version === 2 ? { definitionSha256 } : {}) };
+      ...(this.definition.version === 2 ? { definitionSha256, packageSha256 } : {}) };
     return this.registry ? this.registry.run(parseMixedAllocationMaintenanceRequest(request)) : this.operations.run(deployment, request);
   }
 
@@ -386,8 +389,54 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         clockOffset = state.clock_offset;
         globalThis.fetch = this.fixtureFetch(state);
       }
-      if (path.startsWith('operation/')) return Response.json(await this.run(path.slice('operation/'.length) as OwnerHatchingMaintenanceRequest['action'], input.expectedRevision, input.definitionSha256));
+      if (path.startsWith('operation/')) return Response.json(await this.run(path.slice('operation/'.length) as OwnerHatchingMaintenanceRequest['action'], input.expectedRevision, input.definitionSha256, input.packageSha256));
       switch (path) {
+        case 'claim-package': {
+          const { token_id, grail_category, grail_asset_id } = this.sql.exec<{ token_id: string; grail_category: string; grail_asset_id: number }>(
+            'SELECT token_id,grail_category,grail_asset_id FROM owner_hatching_tokens WHERE batch_id=? AND grail_asset_id IS NOT NULL LIMIT 1',
+            batchId).one();
+          const group = this.definition.groups.find(entry => entry.category === grail_category &&
+            entry.firstId <= grail_asset_id && entry.lastId >= grail_asset_id);
+          assert.ok(group);
+          await authorizeOwnerHatch({ ...this.env, ...fixtureRpcEnv } as unknown as Env, deployment, token_id, input.signature!);
+          const claim = this.update.ownerHatching.hatch(token_id);
+          assert.equal(claim.kind, 'hatched');
+          if (claim.kind !== 'hatched' || claim.artwork.category !== grail_category ||
+            claim.artwork.collectionBlock !== group.collectionBlock) throw new Error('Rehearsal claim did not match the frozen block.');
+          assert.deepEqual(this.update.ownerHatching.hatch(token_id), claim);
+          break;
+        }
+        case 'stage-package': {
+          const current = await readEthereumRevealDeployment(this.env.OPS_DB, deployment);
+          assert.ok(current);
+          const request = parseStageMixedReleaseRequest(input);
+          result = await this.update.reader.packages.stage(request, current, this.env.OPS_DB);
+          break;
+        }
+        case 'verify-package': {
+          const current = await readEthereumRevealDeployment(this.env.OPS_DB, deployment);
+          const stored = this.update.reader.packages.get(this.update.reader.effectiveCatalog()?.generation);
+          assert.equal(current?.effectivePackageSha256, input.packageSha256);
+          assert.equal(stored?.packageSha256, input.packageSha256);
+          assert.ok(stored && this.registry);
+          const ids = this.update.reader.ownerHatching.readyTokenIds();
+          const compare = (values: string[]) => this.registry!.run(parseMixedAllocationMaintenanceRequest({
+            action: 'status', deploymentId: deployment.deploymentId, batchId, expectedRevision: stored.expectedRevision,
+            definitionSha256: hash(JSON.stringify(this.definition)), packageSha256: input.packageSha256,
+            readyListSha256: hash(JSON.stringify(values)),
+          }));
+          const verified = await compare(ids);
+          assert.equal(verified.readyListMatched, true);
+          assert.equal(verified.readyCount - verified.hatched, ids.length);
+          assert.equal((await compare([...ids.slice(1), '111111'])).readyListMatched, false);
+          assert.deepEqual(this.update.reader.activeCatalog(), stored?.targetCatalog);
+          assert.deepEqual(this.update.reader.packages.blocks(this.update.reader.effectiveCatalog()), stored?.blocks);
+          assert.equal(this.update.reader.effectiveCatalog()?.manifestSha256, current?.effectiveCatalogSha256);
+          if (this.definition.target.catalogVersion !== this.definition.predecessor.catalogVersion) {
+            assert.equal(getRevealCatalog(this.definition.target.catalogVersion), undefined);
+          }
+          break;
+        }
         case 'seed': result = this.seed(); break;
         case 'seed-metadata': await this.seedMetadata(); break;
         case 'near-capacity': result = this.leaveNearCapacity(); break;

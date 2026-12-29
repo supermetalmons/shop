@@ -9,7 +9,6 @@ import { revealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 import { acknowledgedEnrichmentHash, matchesEnrichmentChecksum } from './ethereumRevealEnrichmentStore.js';
 import { EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
-import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
 
 const PAGE_SIZE = 256;
@@ -58,7 +57,7 @@ function auditRevealAttributePage(sql: RevealSql, afterTokenId: string | null, f
     ${hasJobs ? `LEFT JOIN reveal_enrichment e ON e.token_id=page.token_id AND e.version=? AND ${jobRevision}=${actualRevision}` : ''}
     ORDER BY page.token_id`, afterTokenId ?? '', frozenThroughMs, PAGE_SIZE, ...(hasJobs ? [REVEAL_ENRICHMENT_VERSION] : [])).toArray();
   const catalogs = new EthereumRevealCatalogReader(sql);
-  const blocks = revealCollectionBlocks(catalogs.effectiveCatalog());
+  const blocks = catalogs.packages.blocks(catalogs.effectiveCatalog());
   const tokens = rows.map(row => {
     const current = catalogs.canonicalMetadata([row.token_id])[0];
     if (!current) throw new Error('Published artwork is missing canonical metadata.');

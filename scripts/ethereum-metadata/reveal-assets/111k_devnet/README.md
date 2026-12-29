@@ -142,10 +142,14 @@ The importer can rebuild [`revealCatalogCurrent.json`](../../../../shared/ethere
 from the current manifest with `npm run ethereum:assets -- import`. It leaves
 historical entries and their recorded hashes unchanged at the same revision.
 
-The Worker bundles the compact files and reads the list of supported versions
-at startup. It decodes, verifies and freezes each catalog on first use. The
-current catalog stays cached alongside the two most recently used historical
-catalogs. Eviction leaves the release files and supported versions intact.
+The Worker bundles the compact files for registration and historical reads.
+For live expansions, the [mixed release runner](../../../docs/111k_reveal_ops.md#mixed-allocation)
+stages a package containing the compact target, exact collection block ranges,
+artist mapping and allocation definition in the deployment's reveal ledger.
+The ledger checks the package digest again when loading a generation after
+restart. The registry records the active package digest and catalog revision.
+A subsequent Worker build can include the same catalog without changing the
+package selected by the ledger.
 
 ### Release archives
 
@@ -154,8 +158,9 @@ v9 and generated manifests use `manifest.json.gz` from v10. Earlier sources
 are the original inputs and stay in plain JSON. The installed files here and
 private operation bundles also stay in plain JSON.
 
-For a completed release, copy the reviewed source, manifest and original input
-into its release directory. Run the following commands with the release version.
+The runner archives and checks a completed release. For manual recovery,
+copy the reviewed source, manifest and original input into its release
+directory and run the following commands with the release version.
 
 ```sh
 npm run ethereum:assets -- archive --catalog-version "$catalog_version"
