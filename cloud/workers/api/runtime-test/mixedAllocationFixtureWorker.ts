@@ -431,6 +431,12 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
           assert.equal(claim.kind, 'hatched');
           if (claim.kind !== 'hatched' || claim.artwork.category !== grail_category ||
             claim.artwork.collectionBlock !== group.collectionBlock) throw new Error('Rehearsal claim did not match the frozen block.');
+          if (deployment.chainId === 1) {
+            const stored = this.update.reader.packages.get(batchId);
+            assert.ok(stored);
+            const artists = stored.artists.get(group.collectionBlock, group.category, grail_asset_id);
+            assert.deepEqual(claim.artwork.attributes?.filter(trait => trait.trait_type === 'artist').map(trait => trait.value), artists);
+          }
           assert.deepEqual(this.update.ownerHatching.hatch(token_id), claim);
           break;
         }
@@ -465,7 +471,16 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
           }
           break;
         }
-        case 'seed': result = this.seed(); break;
+        case 'seed': {
+          result = this.seed();
+          if (this.definition.version === 2) {
+            const current = await readEthereumRevealDeployment(this.env.OPS_DB, deployment);
+            assert.ok(current);
+            const { artistsSha256, collectionBlocksSha256 } = this.update.reader.packages.predecessor(current);
+            result = { artistsSha256, collectionBlocksSha256 };
+          }
+          break;
+        }
         case 'seed-metadata': await this.seedMetadata(); break;
         case 'near-capacity': result = this.leaveNearCapacity(); break;
         case 'capacity-before-begin':

@@ -1,4 +1,6 @@
 import { ETHEREUM_REVEAL_DEPLOYMENT_ID } from './revealDeployment.ts';
+import type { RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import type { EthereumRevealMaintenanceRequest } from './revealMaintenance.ts';
 import { validateMixedAllocationDefinition, type MixedAllocationDefinition } from './revealMixedAllocation.ts';
 import type { OwnerHatchingMaintenanceRequest, OwnerHatchingMaintenanceResult } from './ownerHatchingMaintenance.ts';
 import { MIXED_MAINNET_BATCH_ID } from './mixedAllocation20261117.ts';
@@ -54,6 +56,15 @@ export function parseMixedAllocationMaintenanceRequest(value: unknown): MixedAll
     !Number.isSafeInteger(row.expectedRevision) || Number(row.expectedRevision) < 1) throw new Error('Invalid mixed allocation identity or action.');
   return row as MixedAllocationMaintenanceRequest;
 }
+
+export type MixedReleasePredecessor = EthereumRevealMaintenanceRequest & RevealAssetCatalogDescriptor & {
+  chainId: number;
+  contractAddress: string;
+  catalogRevision: number;
+  collectionBlocksSha256: string;
+  artistsSha256: string;
+  artistsJson: string;
+};
 
 export type StageMixedReleaseRequest = Pick<MixedAllocationMaintenanceRequest, 'deploymentId' | 'batchId' | 'expectedRevision'> & {
   definitionSha256: string;

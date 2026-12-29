@@ -14,7 +14,7 @@ import { finalizeMixedRelease, saveReleaseProof } from '../../scripts/ethereum-m
 import {
   completedMixedRelease, verifiedObservation, verifyMixedRelease, type EvidenceInput, type EvidenceDependencies,
 } from '../../scripts/ethereum-metadata/mixedReleaseEvidenceChecks.ts';
-import { prepareMixedPackage } from '../../scripts/ethereum-metadata/stageMixedRelease.ts';
+import { prepareMixedPackage, previewMixedPackage } from '../../scripts/ethereum-metadata/stageMixedRelease.ts';
 import { runMixedRelease } from '../../scripts/ethereum-metadata/mixedReleaseRun.ts';
 import { openMixedRun, parseMixedRun } from '../../scripts/ethereum-metadata/mixedReleaseRunJournal.ts';
 import { ordinaryRevealCatalogSource } from '../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
@@ -507,27 +507,58 @@ test('Sepolia and mainnet share an archive across different predecessor historie
   const preview = await finalizeMixedRelease(sepolia.input, sepolia.dependencies);
   assert.equal(preview.directory, join(archive, 'batch-sepolia-v18'));
   assert.ok((await readFile(join(preview.directory, 'supplied-input-2.json'))).equals(models));
-  assert.equal(JSON.parse(await readFile(join(preview.directory, 'preflight.json'), 'utf8')).supplied[1].sha256, sha256(models));
+  const previewReceipt = JSON.parse(await readFile(join(preview.directory, 'preflight.json'), 'utf8'));
+  assert.equal(previewReceipt.supplied[1].sha256, sha256(models));
+  assert.deepEqual(previewReceipt.catalogChanges, {
+    addedByFamily: { paintings: 81, videos: 0, '3d': 0, animated: 0 },
+    mediaFilesAdded: { png: 81 }, paintingAlternatesAdded: 0,
+    blocks: [{ family: 'paintings', collectionBlock: 'Toy Wife Machine', added: 81 }],
+  });
   await writeFile(modelPath, models);
   assert.deepEqual(sepolia.calls, ['registry', 'scheduler', 'config', 'stats', 'hatching/ready', 'compare', 'verify', 'registry']);
-  assert.equal(sha256(await readFile(join(archive, 'original-input.json'))), sha256(reordered));
-  await archiveCatalogs(releases, { check: true });
+  const sharedInput = join(archive, 'original-input.json');
+  const sharedChecksum = join(archive, 'original-input.sha256');
+  const checkArchive = () => archiveCatalogs(releases, { check: true });
+  const checkSharedInput = async () => {
+    assert.equal(await readFile(sharedChecksum, 'utf8'), sha256(reordered) + '\n');
+    await checkArchive();
+    await writeFile(sharedInput, reordered + '\n');
+    await assert.rejects(checkArchive, /Existing catalog input differs.*original-input/);
+    await writeFile(sharedInput, reordered);
+    await rm(sharedChecksum);
+    await assert.rejects(checkArchive, /Existing catalog input differs.*original-input/);
+    await writeFile(sharedChecksum, sha256(reordered) + '\n');
+    await checkArchive();
+  };
+  await checkSharedInput();
   const blocksFile = join(archive, 'collection-blocks.json');
   const blocks = await readFile(blocksFile, 'utf8');
   const { binding, ranges } = mixedReleaseBlockData(bundledCollectionBlocks, mainnet.target);
   assert.deepEqual(JSON.parse(blocks), { version: 1, source: targetCatalog.source, catalogs: [binding], ranges });
   assert.equal(await readFile(join(preview.directory, 'collection-blocks.json'), 'utf8'), blocks);
-  assert.equal(JSON.parse(await readFile(join(preview.directory, 'preflight.json'), 'utf8')).collectionBlocksFileSha256, sha256(blocks));
-  const production = await prepare({ ...mainnet, sourceSha256: sha256(mainnetInput) }, mainnetInput);
-  const sharedInput = join(archive, 'original-input.json');
+  assert.equal(previewReceipt.collectionBlocksFileSha256, sha256(blocks));
+  const sharedDefinition = { ...mainnet, batchId: 'shared-mainnet-v18', sourceSha256: sha256(mainnetInput) };
+  const production = await prepare(sharedDefinition, mainnetInput);
+  const candidate = { bundle: production.input.bundle, definition: sharedDefinition,
+    definitionSha256: production.input.promotionMedia!.definitionSha256 };
+  const approved = { ...candidate, packageSha256: production.input.packageSha256 };
+  const changedBlocks = JSON.parse(blocks);
+  changedBlocks.ranges.painting[0][1] = 'Changed historical block';
+  for (const changed of [JSON.stringify(changedBlocks, null, 2) + '\n', blocks + '\n']) {
+    await writeFile(blocksFile, changed);
+    await assert.rejects(checkArchive, /collection blocks|collection-blocks/i);
+    await assert.rejects(prepareMixedPackage(approved, releases), /collection blocks|collection-blocks/i);
+    assert.equal(await readFile(join(preview.directory, 'collection-blocks.json'), 'utf8'), blocks);
+    assert.equal(await readFile(blocksFile, 'utf8'), changed);
+  }
+  await writeFile(blocksFile, blocks);
+  await checkArchive();
+  assert.deepEqual(await prepareMixedPackage(approved, releases), { packageSha256: approved.packageSha256 });
   const resized = JSON.stringify({ ...JSON.parse(reordered), [gifPath]: [gif.aspectRatio.width * 2, gif.aspectRatio.height * 2] });
   assert.equal(sha256(ordinaryRevealCatalogSource(resized)), targetCatalog.source.sha256);
   await writeFile(sharedInput, resized);
-  const candidate = { bundle: production.input.bundle, definition: { ...mainnet, sourceSha256: sha256(mainnetInput) },
-    definitionSha256: production.input.promotionMedia!.definitionSha256 };
   await assert.rejects(prepareMixedPackage(candidate, releases), /Existing catalog input differs/);
-  await assert.rejects(prepareMixedPackage({ ...candidate, packageSha256: production.input.packageSha256 }, releases),
-    /Existing catalog input differs/);
+  await assert.rejects(prepareMixedPackage(approved, releases), /Existing catalog input differs/);
   await writeFile(sharedInput, reordered);
   production.registry.revision = production.input.status.registryRevision = 12;
   const complete = () => finalizeMixedRelease(production.input, production.dependencies);
@@ -546,7 +577,16 @@ test('Sepolia and mainnet share an archive across different predecessor historie
   const result = await replay();
   assert.equal(result.directory, archive);
   assert.equal(await readFile(blocksFile, 'utf8'), blocks);
-  assert.equal(JSON.parse(await readFile(join(archive, 'preflight.json'), 'utf8')).collectionBlocksFileSha256, sha256(blocks));
+  const preflightPath = join(archive, 'preflight.json');
+  const preflight = await readFile(preflightPath, 'utf8');
+  const receipt = JSON.parse(preflight);
+  assert.equal(receipt.collectionBlocksFileSha256, sha256(blocks));
+  assert.match(receipt.catalogChanges.artistMappingSha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(receipt.catalogChanges, await previewMixedPackage(approved));
+  assert.deepEqual(receipt.catalogChanges.blocks, [
+    { ...previewReceipt.catalogChanges.blocks[0], credits: [{ artists: ['Petra Cortright'], count: 81 }] },
+  ]);
+  assert.equal(JSON.parse(frozen).preflightSha256, sha256(preflight));
   assert.equal(sha256(await readFile(join(archive, 'original-input.json'))), sha256(reordered));
   assert.equal(await readFile(join(archive, 'batch-original-input.json'), 'utf8'), mainnetInput);
   assert.match(await readFile(join(archive, 'README.md'), 'utf8'), /Complete input.*batch-original-input.json/);
@@ -577,6 +617,34 @@ test('Sepolia and mainnet share an archive across different predecessor historie
   assert.ok((await readFile(join(archive, 'supplied-input.json'))).equals(await readFile(production.input.sources[0].path)));
   const primary = await readFile(join(archive, 'verification.json'), 'utf8');
   const verification = JSON.parse(primary);
+  assert.equal(verification.preflightSha256, sha256(preflight));
+  await checkSharedInput();
+  const distinctInput = join(archive, 'batch-original-input.json');
+  await writeFile(distinctInput, reordered);
+  await assert.rejects(checkArchive, /checksum mismatch.*batch-original-input/);
+  await writeFile(distinctInput, mainnetInput);
+  const supplied = join(preview.directory, 'supplied-input-2.json');
+  await writeFile(supplied, Buffer.concat([models, Buffer.from('\n')]));
+  await assert.rejects(checkArchive(), /checksum mismatch.*supplied-input-2/);
+  await writeFile(supplied, models);
+  const replaceReceipt = async () => {
+    const bytes = JSON.stringify(receipt, null, 2) + '\n';
+    await writeFile(preflightPath, bytes);
+    await writeFile(join(archive, 'verification.json'), JSON.stringify({ ...verification, preflightSha256: sha256(bytes) }));
+  };
+  await writeFile(preflightPath, preflight + ' ');
+  await assert.rejects(checkArchive(), /preflight checksum mismatch/);
+  receipt.catalogChanges.blocks[0].credits[0].artists = ['Historical credit'];
+  await replaceReceipt();
+  await assert.rejects(checkArchive(), /Catalog changes differ/);
+  receipt.catalogChanges.artistMappingSha256 = 'a'.repeat(64);
+  await replaceReceipt();
+  await checkArchive();
+  receipt.catalogChanges.mediaFilesAdded.png++;
+  await replaceReceipt();
+  await assert.rejects(checkArchive(), /Catalog changes differ/);
+  await writeFile(preflightPath, preflight);
+  await writeFile(join(archive, 'verification.json'), primary);
   assert.equal(verification.packageSha256, production.input.packageSha256);
   assert.equal(verification.registry.revision, 12);
   assert.equal(verification.registry.catalogRevision, 4);
@@ -603,6 +671,8 @@ test('Sepolia and mainnet share an archive across different predecessor historie
     const bytes = await readCatalogArchive(join(file.parentPath, file.name));
     assert.doesNotMatch(bytes.toString('utf8'), /PRIVATE-DO-NOT-PUBLISH|"(tokenIds?|rewardIds?|assignments|drawOrder|reservedArtworkIds?)"\s*:/);
   }
+  await rm(preview.directory, { recursive: true });
+  await checkSharedInput();
   assert.ok((await readCatalogArchive(join(archive, 'source.json.gz'))).equals(normalized));
   const changed = JSON.parse(frozen);
   changed.watchdog.packageSha256 = 'a'.repeat(64);
@@ -612,6 +682,42 @@ test('Sepolia and mainnet share an archive across different predecessor historie
   await writeFile(join(archive, 'verification.json'), '{}');
   await assert.rejects(complete, /evidence differs/);
   assert.equal(await readFile(join(archive, 'verification.json'), 'utf8'), '{}');
+});
+
+test('an interrupted mainnet archive can recover its checksum only from the matching earlier checkpoint', async t => {
+  const root = await temporaryRoot(t);
+  const releases = join(root, 'releases');
+  await mkdir(releases);
+  await writeFile(join(releases, 'README.md'), '| 111K mainnet artwork catalog | [historical](other/) |\n');
+  const original = await readFile('releases/111k-catalog-v18/original-input.json', 'utf8');
+  const { input, dependencies, calls } = await preparedFixture(root, mainnet, original);
+  input.sources.push({ path: join(input.bundle, 'original-input.json'), sha256: sha256(original) });
+  const { directory } = await finalizeMixedRelease(input, dependencies);
+  const before = calls.slice();
+  const preflight = JSON.parse(await readFile(join(directory, 'preflight.json'), 'utf8'));
+  delete preflight.catalogChanges;
+  const legacy = JSON.stringify(preflight, null, 2) + '\n';
+  const observation = JSON.parse(await readFile(input.journal + '.verified.json', 'utf8'));
+  const pin = join(directory, 'original-input.sha256');
+  const source = join(directory, 'original-input.json');
+  for (const file of ['original-input.sha256', 'preflight.json', 'supplied-input.json', 'README.md', 'verification.json']) {
+    await rm(join(directory, file));
+  }
+  const replay = () => finalizeMixedRelease({ ...input, status: undefined }, dependencies);
+  await assert.rejects(replay, /Existing catalog input differs/);
+  input.journal += '.legacy';
+  observation.preflightSha256 = sha256(legacy);
+  await saveReleaseProof(input.journal, mainnet.batchId, input.expectedRevision, observation, dependencies.proofQuery);
+  dependencies.proofQuery = async () => assert.fail('Checkpoint already acknowledged');
+  await writeFile(source, original + '\n');
+  await assert.rejects(replay, /Interrupted mainnet archive differs.*original-input/);
+  await assert.rejects(readFile(pin), { code: 'ENOENT' });
+  await writeFile(source, original);
+  await replay();
+  assert.equal(await readFile(pin, 'utf8'), mainnet.sourceSha256 + '\n');
+  assert.equal(await readFile(join(directory, 'preflight.json'), 'utf8'), legacy);
+  assert.deepEqual(await archiveCatalogs(releases, { check: true }), { checked: 1 });
+  assert.deepEqual(calls, before);
 });
 
 test('verified archive replay can rebuild a missing installed version but rejects catalog and archive conflicts', async t => {
@@ -668,11 +774,11 @@ test('verified archive replay can rebuild a missing installed version but reject
 });
 
 test('historical source files remain immutable and each v5–9 batch has both verified archives', async t => {
-  const root = await temporaryRoot(t);
-  const releases = join(root, 'releases');
-  await mkdir(join(releases, '.cache'), { recursive: true });
   const previous = 'releases/111k-catalog-v9/source.json.gz';
   for (const version of [5, 6, 7, 8, 9]) {
+    const root = await temporaryRoot(t);
+    const releases = join(root, 'releases');
+    await mkdir(join(releases, '.cache'), { recursive: true });
     const catalogVersion = '111k-v' + version;
     const targetCatalog = getRevealCatalog(catalogVersion)!;
     const target = getRevealCatalogDescriptor(catalogVersion)!;
@@ -714,6 +820,38 @@ test('historical source files remain immutable and each v5–9 batch has both ve
       assert.equal(result.directory, directory);
       const readme = await readFile(join(directory, 'README.md'), 'utf8');
       assert.match(readme, /\(source.json.gz\).*\(manifest.json.gz\)/);
+      const preflight = JSON.parse(await readFile(join(directory, 'preflight.json'), 'utf8'));
+      assert.deepEqual(preflight.catalogChanges.blocks, []);
+      assert.deepEqual(preflight.catalogChanges.mediaFilesAdded, {});
+      const check = () => archiveCatalogs(releases, { check: true });
+      const checkVersion = () => archiveCatalogs(releases, { check: true, catalogVersion });
+      assert.deepEqual(await check(), { checked: 1 });
+      assert.deepEqual(await checkVersion(), { checked: 1 });
+      for (const name of ['original-input.json', 'supplied-input.json', 'source.json.gz', 'manifest.json.gz']) {
+        const file = join(directory, name);
+        const bytes = await readFile(file);
+        await writeFile(file, name.endsWith('.gz') ? gzipSync('changed') : 'changed');
+        await assert.rejects(check, /Catalog archive checksum mismatch/);
+        await writeFile(file, bytes);
+      }
+      const manifest = join(directory, 'manifest.json.gz');
+      const bytes = await readFile(manifest);
+      await rm(manifest);
+      await assert.rejects(checkVersion, /Missing catalog evidence.*manifest.json.gz/);
+      await writeFile(manifest, bytes);
+      delete preflight.catalogChanges;
+      const legacy = JSON.stringify(preflight, null, 2) + '\n';
+      const observation = JSON.parse(await readFile(f.input.journal + '.verified.json', 'utf8'));
+      observation.preflightSha256 = sha256(legacy);
+      f.input.journal += '.legacy';
+      await writeFile(f.input.journal + '.verified.json', JSON.stringify(observation, null, 2) + '\n', { mode: 0o600 });
+      await writeFile(join(directory, 'preflight.json'), legacy);
+      await rm(join(directory, 'README.md'));
+      await rm(join(directory, 'verification.json'));
+      await finalizeMixedRelease({ ...f.input, status: undefined }, f.dependencies);
+      assert.equal(await readFile(join(directory, 'preflight.json'), 'utf8'), legacy);
+      assert.match(await readFile(join(directory, 'README.md'), 'utf8'), /\[Media checks\]/);
+      assert.deepEqual(await check(), { checked: 1 });
     } else {
       const definition: Definition = { ...mainnet, ...policy, groups: [], target, sourceSha256: sha256(normalizedSource),
         collectionBlocksSha256: mixedReleaseBlockHash(bundledCollectionBlocks, target) };
@@ -723,6 +861,7 @@ test('historical source files remain immutable and each v5–9 batch has both ve
       assert.equal((await prepare()).directory, directory);
       await rm(join(directory, 'manifest.json.gz'));
       assert.equal((await prepare()).directory, directory);
+      if (version < 8) await assert.rejects(archiveCatalogs(releases, { check: true }), /Catalog preflight checksum mismatch/);
     }
     assert.equal(sha256(await readFile(original)), before);
     assert.equal(sha256(await readCatalogArchive(join(directory, 'source.json.gz'))), targetCatalog.source.sha256);

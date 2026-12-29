@@ -14,6 +14,7 @@ import { runEthereumRevealControl } from '../ops/ethereumRevealControl.ts';
 import type { CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { withEthereumRevealMaintenance } from '../shared/ethereumRevealMaintenance.ts';
 import { currentWorkerDeployment, readWorkerMetadata } from '../shared/workerDeployment.ts';
+import { observedReady, observedScheduler, publicationComplete } from './mixedReleaseCompletion.ts';
 
 type Preflight = Awaited<ReturnType<typeof import('./mixedMedia.ts').preflightMixedMedia>>;
 type Release = Extract<MixedAllocationDefinition, { version: 2 }>;
@@ -39,10 +40,7 @@ export const verifiedObservation = z.strictObject({
   preflightSha256: z.string().regex(/^[a-f0-9]{64}$/),
   registryRevision: z.int().positive(), catalogRevision: z.int().positive(), observationUntilMs: z.int().positive(),
   generationSeeded: z.literal(111_111), published: z.int().min(0).max(2_000), remainingCleanup: z.literal(0),
-  workerVersionId: z.uuid(), scheduledTimeMs: z.int().positive(), verifiedAtMs: z.int().positive(),
-  commercePaused: z.boolean(), jobCount: z.int().positive(), revealCompleted: z.int().positive().max(100), watchdog: watchdogEvidence,
-  readyListMatched: z.literal(true), batchReadyAtCheck: z.int().min(0).max(2_000),
-  verificationPasses: z.int().min(3), hatched: z.int().nonnegative(), publiclyReady: z.int().min(0).max(111_111),
+  ...observedScheduler, watchdog: watchdogEvidence, ...observedReady,
   schedule: z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/), z.enum(['commerce', 'independent'])),
 }).refine(({ schedule, commercePaused, jobCount }) => {
   const groups = Object.values(schedule);
@@ -80,11 +78,9 @@ function released(input: EvidenceInput, release: Release, status: Status) {
 
 export function completedMixedRelease(input: EvidenceInput, release: Release, status: Status, now: number) {
   const counts = mixedAllocationCounts(release);
-  assert.ok(released(input, release, status) &&
-    status.generationSeeded === 111_111 && status.readyCount === counts.readyCount && status.grailCount === counts.preassignedCount &&
-    status.futureCount === counts.futureCount && status.activationSelected === counts.readyCount &&
-    status.staged === counts.totalCount && status.published === counts.readyCount && status.pendingEnrichment === 0 && status.failedEnrichment === 0 &&
-    status.retrying === 0 && status.conflicts === 0 && Number.isSafeInteger(status.verificationPasses) &&
+  assert.ok(released(input, release, status) && publicationComplete(counts, status) &&
+    status.grailCount === counts.preassignedCount && status.activationSelected === counts.readyCount &&
+    status.staged === counts.totalCount && Number.isSafeInteger(status.verificationPasses) &&
     status.verificationPasses >= 2 && status.verificationInProgress === false && status.observationUntilMs !== null &&
     Number.isSafeInteger(status.observationUntilMs) && status.observationUntilMs > 0 && status.observationUntilMs <= now,
   'Incomplete mixed publication, verification, scheduler interval or cleanup.');

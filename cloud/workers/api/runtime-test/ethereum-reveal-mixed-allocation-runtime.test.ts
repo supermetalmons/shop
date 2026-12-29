@@ -7,9 +7,14 @@ import { prepareMixedRelease } from '../../../../scripts/ethereum-metadata/mixed
 import { rehearseMixedBundle, rehearsePreparedMixedRelease } from '../../../../scripts/ethereum-metadata/rehearseMixedAllocation.ts';
 
 import { readArtworkSource } from '../../../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
+import { getInstalledMixedAllocation } from '../../../../shared/ethereum/installedMixedAllocation.ts';
+import { createMainnet111kArtists, mainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.ts';
+import releases from '../../../../shared/ethereum/mixedAllocationReleases.json';
+import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import { validateOwnerHatchingCatalog } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
+import { bundledCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
 
 test('the frozen November mixed release exchanges only free eggs under concurrent reveal and owner activity', { timeout: 240_000 }, async () => {
   const directory = fileURLToPath(new URL('../../../../releases/111k-catalog-v10/', import.meta.url));
@@ -77,6 +82,20 @@ for (const style of ['mixed','future','ordinary'] as const) {
     assert.equal(result.verificationPasses,2);
   });
 }
+
+test('mainnet rehearsal separates new credits from the predecessor with later painting overrides', { timeout: 180_000 }, async () => {
+  const { definition, targetCatalog } = getInstalledMixedAllocation(releases.find(row => row.target.catalogVersion === '111k-v11')!.batchId);
+  const predecessor = getRevealCatalog(definition.predecessor.catalogVersion)!;
+  const ownerSupplement: unknown = supplement;
+  validateOwnerHatchingCatalog(ownerSupplement);
+  const mapping = structuredClone(mainnet111kArtists.mapping);
+  delete mapping.source[definition.groups[0].collectionBlock];
+  const release = { definition, targetCatalog, predecessor, ownerSupplement, collectionBlocks: bundledCollectionBlocks };
+  const rehearse = () => rehearsePreparedMixedRelease({ ...release, predecessorArtists: createMainnet111kArtists(mapping) });
+  assert.equal((await rehearse()).published, 14);
+  mapping.source[bundledCollectionBlocks.ranges.painting[0][1]] = ['corrected predecessor credit'];
+  await assert.rejects(rehearse(), /changes existing artist credits/);
+});
 
 test('ordinary release preparation uses the registered origin to bound fresh media', async () => {
   const origin = getRevealCatalog('111k-v5')!;

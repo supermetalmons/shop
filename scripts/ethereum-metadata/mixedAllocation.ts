@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { validateMainnet111kPaintingOverrides } from '../../shared/ethereum/mainnet111kArtists.ts';
+import { validateMainnet111kPaintingOverrides, type Mainnet111kArtistLookup } from '../../shared/ethereum/mainnet111kArtists.ts';
+import { readMixedPredecessor } from './mixedReleasePredecessor.ts';
 import previousOwnerCatalog from '../../releases/111k-catalog-v10/predecessor-owner-supplement.json';
 import { validateOwnerHatchingCatalog, type OwnerHatchingCatalog } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { computeRevealCatalogDescriptor, REVEAL_ASSET_FAMILIES, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../shared/ethereum/revealAssetCatalog.ts';
@@ -102,6 +103,7 @@ export type MixedReleasePolicy = Pick<Extract<MixedAllocationDefinition, { versi
 
 export type PreparedMixedRelease = {
   definition: MixedAllocationDefinition; predecessor: RevealAssetCatalog; targetCatalog: RevealAssetCatalog;
+  predecessorArtists?: Mainnet111kArtistLookup;
   collectionBlocks: RevealCollectionBlocks; ownerSupplement: OwnerHatchingCatalog; normalizedSource: string; originalSource: string;
 };
 
@@ -275,5 +277,7 @@ export async function readPreparedMixedRelease(directory: string): Promise<Prepa
     definition.target.manifestSha256 !== definition.predecessor.manifestSha256 && normalized !== normalizedSource ||
     Object.keys(installed).length !== Object.keys(original).length || Object.entries(installed).some(([path, values]) =>
       !original[path] || values.some((value, i) => original[path][i] !== value))) throw new Error('Frozen mixed source changed.');
-  return { definition, predecessor, targetCatalog, collectionBlocks, ownerSupplement, normalizedSource, originalSource };
+  const previous = readMixedPredecessor(directory, definition, collectionBlocks);
+  return { definition, predecessor, targetCatalog, collectionBlocks, ownerSupplement, normalizedSource, originalSource,
+    ...(previous && { predecessorArtists: previous.artists }) };
 }

@@ -9,13 +9,14 @@ import { writeDurableJsonJournal } from '../shared/durableJsonJournal.ts';
 import { recoverMixedFreeze, trackExternalMixedBundle, trackMixedFreeze } from '../shared/ethereumMixedReleaseLocations.ts';
 import { privateHatchPath } from './privateHatchPath.ts';
 import { mixedReleaseFileCommand } from './promoteMixedRelease.ts';
+import { mixedPredecessorFile } from './mixedReleasePredecessor.ts';
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const count = z.int().nonnegative();
 export const mixedRunMedia = z.strictObject({ mediaObjects: count, traitSources: count, checkedAt: z.iso.datetime(), definitionSha256: digest });
 const inputKind = z.enum(['policy', 'source', 'gif-receipt', 'predecessor-source', 'template-file']);
 export const mixedBundleFiles = ['original-input.json', 'source.json', 'definition.json', 'manifest.json', 'predecessor.json',
-  'owner-supplement.json', 'collection-blocks.json', 'catalog-package.json'];
+  'owner-supplement.json', 'collection-blocks.json', 'catalog-package.json', mixedPredecessorFile];
 
 function runJournal(root: string) {
   const storedPath = (folder: string) => z.codec(z.string().min(1), z.string().refine(isAbsolute), {
@@ -31,6 +32,7 @@ function runJournal(root: string) {
   return z.strictObject({
     version: z.literal(1),
     inputs: z.array(z.strictObject({ kind: inputKind, gzip: z.boolean(), sha256: digest })).min(1),
+    predecessorSupportSha256: digest.optional(),
     review: z.strictObject({ definitionSha256: digest, packageSha256: digest, bundleSha256: digest }).optional(),
     approval: z.strictObject({
       deploymentId: z.string().optional(),
@@ -174,11 +176,20 @@ export function readMixedRun(bundle: string, root: string, inputs: Input[] = [])
     }
     return { kind: file.kind, path, sha256: file.sha256 };
   });
+  const predecessorPath = join(bundle, mixedPredecessorFile);
+  function verifyPredecessor() {
+    if (state.predecessorSupportSha256 && fileDigest(predecessorPath) !== state.predecessorSupportSha256) {
+      throw new Error('Frozen predecessor changed. Restore the reviewed files before resuming.');
+    }
+  }
+  verifyPredecessor();
   function verifyFiles() {
     if (frozen.some((file, index) => fileDigest(file.path, file.kind) !== state.inputs[index].sha256)) {
       throw new Error('Mixed run inputs differ from the frozen release.');
     }
-    const files = mixedBundleFiles.map(name => [name, fileDigest(join(bundle, name))]);
+    verifyPredecessor();
+    const files = mixedBundleFiles.filter(name => name !== mixedPredecessorFile || lstatSync(predecessorPath, { throwIfNoEntry: false }))
+      .map(name => [name, fileDigest(join(bundle, name))]);
     const bundleSha256 = hash('sha256', JSON.stringify([state.inputs, files]));
     if (state.review && state.review.bundleSha256 !== bundleSha256) {
       throw new Error('Frozen package or prepared files changed. Restore the reviewed files before resuming.');

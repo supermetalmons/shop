@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { cp, copyFile, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { sha256 } from '../../scripts/ethereum-metadata/catalog.ts';
@@ -250,6 +250,16 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
     { ...nextSource, [`paintings/${painting + 1}.png`]: [80, 80, 'another artwork'] });
   await writeFile(media, 'globalThis.fetch = async () => new Response(null, {status: 404});');
   const priorInstall = await snapshot();
+  const shared = join(root, 'releases/111k-catalog-v11');
+  await mkdir(shared);
+  await copyFile(join(head.bundle, 'original-input.json'), join(shared, 'original-input.json'));
+  await writeFile(join(shared, 'original-input.sha256'), head.approved.sourceSha256 + '\n');
+  await writeFile(join(shared, 'collection-blocks.json'), '{}');
+  const conflictingBlocks = spawnSync(process.execPath, head.promote, options);
+  assert.equal(conflictingBlocks.status, 1);
+  assert.match(conflictingBlocks.stderr, /Shared collection blocks differ/);
+  assert.deepEqual(await snapshot(), priorInstall);
+  await rm(shared, { recursive: true });
   const invalidMedia = spawnSync(process.execPath, head.promote, options);
   assert.equal(invalidMedia.status, 1);
   assert.match(invalidMedia.stderr, /media failed/);

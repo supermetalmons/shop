@@ -1,9 +1,9 @@
 import { createMainnet111kArtists, mainnet111kArtists, type Mainnet111kArtistLookup } from '../../../../shared/ethereum/mainnet111kArtists.js';
-import type { StageMixedReleaseRequest, StageMixedReleaseReceipt } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
+import type { MixedReleasePredecessor, StageMixedReleaseRequest, StageMixedReleaseReceipt } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { decodeRevealCatalogPackage, requireRevealCatalogHistory, revealCatalogPackageHash, validateRevealCatalogPackage } from '../../../../shared/ethereum/revealCatalogPackage.js';
 import { freezeRevealCatalogData } from '../../../../shared/ethereum/revealCatalogHistory.js';
 import { getRevealCatalogDescriptor, registeredRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
-import { sameRevealCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { mixedAllocationHash, mixedReleaseBlockHash } from '../../../../shared/ethereum/revealMixedAllocation.js';
 import { revealCollectionBlocks, bundledRevealOrigin, bundledCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
@@ -108,6 +108,32 @@ export class RevealPackages {
     return { blocks, artists: this.correction.artists, packageSha256 };
   }
 
+  private idlePredecessor(deployment: EthereumRevealDeployment) {
+    const settings = this.reader.settings();
+    const active = this.reader.effectiveCatalog(settings);
+    const blocks = this.blocks(active);
+    const prior = this.artwork(active?.generation);
+    if (!active || !blocks || deployment.catalogUpdateId != null || active.catalogRevision !== deployment.catalogRevision ||
+      !sameRevealCatalog(registeredRevealCatalog(deployment), active) || settings?.candidate_catalog_generation ||
+      prior?.packageSha256 !== deployment.effectivePackageSha256) {
+      throw new Error('A mixed release requires the registered idle predecessor.');
+    }
+    return { active, blocks, artists: prior?.artists ?? mainnet111kArtists, settings };
+  }
+
+  predecessor(deployment: EthereumRevealDeployment): MixedReleasePredecessor {
+    requireSupportedOrigin(deployment.catalogVersion);
+    const { active, artists, settings } = this.idlePredecessor(deployment);
+    const { catalogVersion, manifestSha256, catalogRevision } = active;
+    validateRevealAssetCatalog(this.reader.activeCatalog(settings), { catalogVersion, manifestSha256 });
+    const blocks = this.get(active.generation)?.pkg.collectionBlocks ?? bundledCollectionBlocks;
+    return {
+      deploymentId: deployment.deploymentId, expectedRevision: deployment.revision,
+      chainId: deployment.chainId, contractAddress: deployment.contractAddress, catalogVersion, manifestSha256, catalogRevision,
+      collectionBlocksSha256: mixedReleaseBlockHash(blocks, active), artistsSha256: artists.sha256, artistsJson: JSON.stringify(artists.mapping),
+    };
+  }
+
   async checkBeforeClaim(batchId: string, db: D1Database) {
     const release = this.get(batchId);
     if (!release) throw new Error('The staged catalog package is missing.');
@@ -139,13 +165,9 @@ export class RevealPackages {
       }
       if (expectedRevision === existing.expectedRevision && deployment.revision !== expectedRevision) return receipt;
     }
-    const settings = this.reader.settings();
-    const active = this.reader.effectiveCatalog(settings);
-    const blocks = this.blocks(active);
-    if (!active || !blocks || deployment.deploymentId !== deploymentId || deployment.revision !== expectedRevision ||
-      deployment.catalogUpdateId != null || active.catalogRevision !== deployment.catalogRevision ||
+    const { active, blocks, artists, settings } = this.idlePredecessor(deployment);
+    if (deployment.deploymentId !== deploymentId || deployment.revision !== expectedRevision ||
       existing && existing.sourceRevision !== active.catalogRevision ||
-      !sameRevealCatalog(registeredRevealCatalog(deployment), active) || settings?.candidate_catalog_generation ||
       this.sql.exec('SELECT 1 FROM reveal_catalog_generations WHERE batch_id=?', batchId).toArray().length) {
       throw new Error('Package staging requires the registered idle predecessor and original revision.');
     }
@@ -153,9 +175,8 @@ export class RevealPackages {
       await this.checkBeforeClaim(batchId, db);
       return receipt;
     }
-    const prior = this.artwork(active.generation);
     const { definition } = validateRevealCatalogPackage(pkg, packageSha256,
-      { targetCatalog: this.reader.activeCatalog(settings), blocks, artists: prior?.artists ?? mainnet111kArtists });
+      { targetCatalog: this.reader.activeCatalog(settings), blocks, artists });
     if (definition.batchId !== batchId || definition.deploymentId !== deploymentId ||
       mixedAllocationHash(definition) !== definitionSha256 || !sameRevealCatalog(active, definition.predecessor)) {
       throw new Error('The reviewed package differs from the release or its predecessor.');

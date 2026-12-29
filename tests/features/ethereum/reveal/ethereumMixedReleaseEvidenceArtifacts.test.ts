@@ -90,6 +90,19 @@ test('partial public evidence requires a matching receipt and checks every survi
   assert.throws(f.discover, /Unverified/);
 });
 
+test('only the catalog preflight can exceed the normal receipt limit when retiring many blocks', t => {
+  const f = fixture(t);
+  const blocks = Array.from({ length: 2_000 }, (_, i) => ({ family: 'paintings', collectionBlock: 'Block ' + i, added: 1 }));
+  const preflight = text({ ...f.preflight, catalogChanges: { blocks } });
+  assert.ok(preflight.length > 128 * 1024);
+  f.write(join(f.batch, 'preflight.json'), preflight);
+  const proof = { ...f.verification, preflightSha256: digest(preflight) };
+  f.write(join(f.batch, 'verification.json'), text(proof));
+  assert.deepEqual(f.discover(), [f.batch]);
+  f.write(join(f.batch, 'verification.json'), text({ ...proof, blocks }));
+  assert.throws(f.discover, /Invalid mixed evidence receipt/);
+});
+
 test('retirement rejects contradictory batch ownership, changed checksums and unexpected files before selection', t => {
   const f = fixture(t);
   const path = join(f.batch, 'preflight.json');

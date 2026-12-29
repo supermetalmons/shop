@@ -89,6 +89,30 @@ test('a new catalog and credits can be staged before promotion and followed by a
   assert.throws(() => validateRevealCatalogPackage(next, revealCatalogPackageHash(next), staged), /existing artist credits/);
 });
 
+test('local package review checks earlier credits and overrides against the frozen predecessor', () => {
+  const mapping = structuredClone(mainnet111kArtists.mapping);
+  delete mapping.source.PreFellas;
+  const build = () => buildMixedReleasePackage({ definition, targetCatalog, predecessor, collectionBlocks,
+    ownerSupplement, predecessorArtists: createMainnet111kArtists(mapping) });
+  assert.deepEqual(build(), base);
+  mapping.source.Cows = ['corrected predecessor credit'];
+  assert.throws(build, /changes existing artist credits/);
+  mapping.source.Cows = mainnet111kArtists.mapping.source.Cows;
+  mapping.overrides['driflady bodies'] = [[76_299, 76_786, ['corrected predecessor override']]];
+  assert.throws(build, /changes existing artist credits/);
+});
+
+test('an ordinary batch on the same catalog preserves the previous package’s corrected credits', () => {
+  const repeated = { ...base.definition, batchId: 'ordinary-follow-up', predecessor: base.definition.target,
+    groups: [], ordinaryCount: 1 };
+  const mapping = structuredClone(mainnet111kArtists.mapping);
+  const build = () => buildMixedReleasePackage({ definition: repeated, targetCatalog, predecessor: targetCatalog,
+    collectionBlocks, ownerSupplement, predecessorArtists: createMainnet111kArtists(mapping) });
+  assert.doesNotThrow(build);
+  mapping.source.PreFellas = ['corrected predecessor credit'];
+  assert.throws(build, /changes existing artist credits/);
+});
+
 test('package shape and checksum bind its exact bytes and omit additional private data', () => {
   const digest = revealCatalogPackageHash(base);
   const changed = structuredClone(base);

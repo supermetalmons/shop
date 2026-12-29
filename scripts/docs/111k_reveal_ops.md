@@ -117,16 +117,33 @@ inputs=(--source "$source")
 npm run ethereum:mixed-allocation -- run --bundle "$bundle" --policy "$policy" "${inputs[@]}"
 ```
 
-The runner freezes the inputs in `$bundle.run/`, prepares the catalog and
-rehearses publication and recovery in disposable local storage. Review the
-exports, complete input, groups, quotas, media, credits, predecessor, target
-and counts. Save both printed digests. They identify the definition and
-`$bundle/catalog-package.json`, including its artist mapping.
+The first review reads the policy's deployment through the private maintenance
+binding. It requires Wrangler access and a Worker with `mixedReleasePredecessor`
+support. The read checks the active deployment and catalog revisions, manifest
+and collection blocks. It includes artist corrections already applied to the
+active catalog. The runner saves the result in `$bundle/predecessor-support.json`
+and pins its checksum alongside the input checksums in `$bundle.run/`.
+
+Publication and recovery run in disposable local storage. The rehearsal uses
+the saved predecessor credits and checks the proposed credits independently.
+If existing credits conflict, reconcile the proposed mapping with the active
+one before repeating the rehearsal. If the live catalog or its credits changed
+and the saved inputs no longer match, start a fresh review in a new bundle.
+Keep the original journal for any release already in progress.
+
+Review `catalogChanges` for additions by family, collection block and media
+format, including artist credits on mainnet. Check the complete input, exports,
+groups, quotas and media. Save both printed digests. They identify the
+definition and `$bundle/catalog-package.json`, including its artist mapping.
 
 Keep the bundle and its sibling `.run` directory together, separate from
 your originals. If the initial freeze is interrupted, repeat the original
 command without `--write` using the same files in the same order. Once
 `$bundle.run/` exists, resume review with `run --bundle "$bundle"`.
+If the snapshot was saved just before an interruption and the journal lacks
+its checksum, the runner checks it against the active deployment again.
+An idle registry revision may advance if the catalog revision, manifest,
+blocks and artist credits are unchanged. The original snapshot stays intact.
 An existing v2 prepared bundle can start here too. Supply the original
 exports and policy when available. For external Sepolia bundles, the runner
 saves one private pointer in `.operations/mixed-locations/<deploymentId>/`
@@ -161,7 +178,10 @@ npm run ethereum:mixed-allocation -- run --bundle "$bundle" "${target[@]}" \
   --expected-revision "$revision" --write
 ```
 
-The runner promotes the source locally, checks generated assets and stages
+Before local promotion the runner reads the active predecessor again and checks
+the frozen package against its history. This catches corrections made after
+review, even if the catalog version stayed the same. The runner then promotes
+the source locally, checks generated assets and stages
 the package through the private maintenance service. Staging verifies the
 deployment, predecessor, media and package without changing the active
 catalog. It reserves the version across deployments, as do bundled v2
@@ -191,6 +211,11 @@ The runner resolves local journals relative to the checkout and keeps external
 paths absolute. After publication a pause and reactivation can advance the
 registry revision. It must stay stable during verification.
 
+To inspect a reviewed package during an interrupted promotion, run
+`run --bundle "$bundle"` without `--write`. The preview reads the frozen
+package offline. Resuming with `--write` restores interrupted catalog files
+before loading the installed registry.
+
 ```bash
 npm run ethereum:mixed-allocation -- run --bundle "$bundle" "${target[@]}" --write
 npm run ethereum:mixed-allocation -- status --batch-id "$batch" "${target[@]}"
@@ -211,6 +236,9 @@ npm run ethereum:mixed-allocation -- status --batch-id "$batch" "${target[@]}"
 - A conflict with the shared catalog input blocks activation. If the batch
   already activated, resume it to finish verification. Preserve both inputs
   and resolve the archive conflict before retrying local archival.
+- If the shared collection blocks differ, restore the exact reviewed
+  `collection-blocks.json` at the catalog root before promotion or retry.
+  Run `npm run check:catalog-archives` to verify the restored archive.
 - If the revision changed before staging or the initial claim lost a race,
   confirm the same idle predecessor, unchanged catalog revision, cleared
   pointer and unstarted batch. Repeat the full approval with the current
@@ -225,7 +253,9 @@ validation block. Only an unactivated attempt can be cancelled with
 For an operation already running under a bundled definition before this
 upgrade, continue with the original `apply --batch-id ID --write` and
 journal, then verify and archive as before. The individual `inspect`,
-`prepare`, `rehearse` and `promote` commands remain available.
+`prepare`, `rehearse` and `promote` commands remain available. Standalone
+`rehearse` uses the saved predecessor when present. Older bundles without a
+snapshot use installed credits for local replay. Use `run` for new reviews.
 
 ### Retained release history
 
@@ -266,9 +296,15 @@ The runner checks historical owner GIF and MP4 rows against the reviewed
 supplement. When both exports include the same original, its dimensions must
 match and either export may omit the block label. The archive retains both
 complete inputs and links the mainnet release to its own copy.
+New archives record the shared input checksum separately in
+`original-input.sha256`. Keep it with the catalog when retiring a Sepolia
+batch. The runner verifies those bytes before carrying families forward.
 For v5 through v9 the runner checks the historical source in place and
 writes the compressed pair inside the batch directory. Existing evidence
-stays unchanged.
+stays unchanged. `npm run check:catalog-archives` also checks these batches.
+New `preflight.json` files include the same `catalogChanges` summary as review.
+Git collapses archived input JSON by default. Use `git diff --text` with the
+input paths to inspect the full changes.
 Review all public files, including decompressed records, before committing.
 Keep assignments, raw observations and operation journals private.
 

@@ -68,11 +68,14 @@ test('private reveal maintenance accepts only explicit identities and revisions'
   await assert.rejects(f.maintenance.twinMetadata({ ...request, action: 'prepare' }), /twin metadata scope/);
   await assert.rejects(f.maintenance.artistMetadata({ ...request, action: 'start' }), /artist maintenance scope/);
   assert.deepEqual(Object.getOwnPropertyNames(EthereumRevealMaintenance.prototype).sort(),
-    ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'duplicateCorrection', 'inspectReplacement', 'inspectRetired', 'mixedAllocation', 'ownerHatching', 'purgeRetired', 'rebuildEmptyPool', 'relicImages', 'retireForReplacement', 'stageMixedRelease', 'twinMetadata']);
+    ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'duplicateCorrection', 'inspectReplacement',
+      'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'purgeRetired', 'rebuildEmptyPool', 'relicImages',
+      'retireForReplacement', 'stageMixedRelease', 'twinMetadata']);
   for (const value of [null, {}, { ...request, expectedRevision: 0 }, { ...request, expectedRevision: '4' },
     { ...request, deploymentId: '../old' }, { ...request, contractAddress: currentContract }]) {
     await assert.rejects(f.maintenance.purgeRetired(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.inspectRetired(value), /Invalid reveal maintenance/);
+    await assert.rejects(f.maintenance.mixedReleasePredecessor(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.stageMixedRelease(value), /package staging|reviewed release identity/);
     await assert.rejects(f.maintenance.mixedAllocation(value), /Invalid mixed allocation/);
   }

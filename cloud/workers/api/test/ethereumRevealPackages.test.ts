@@ -115,6 +115,29 @@ function fixture(t: TestContext, initial = deployment, random?: (maximum: number
   return { service, ledger, sql, ops, restart, store, pending, packageCount, context, env, reader: () => new EthereumRevealCatalogReader(sql) };
 }
 
+test('mixed rehearsal reads a bundled predecessor without writing or returning any ledger records', async t => {
+  const { service, ops, ledger, restart } = fixture(t);
+  const input = { deploymentId: deployment.deploymentId, expectedRevision: deployment.revision };
+  const origin = bundledRevealOrigin(deployment.catalogVersion)!;
+  ops.exec('PRAGMA query_only=ON');
+  ledger.exec('PRAGMA query_only=ON');
+  assert.deepEqual(await service.mixedReleasePredecessor(input), {
+    ...input, chainId: deployment.chainId, contractAddress: deployment.contractAddress, ...origin, catalogRevision: 0,
+    artistsSha256: mainnet111kArtists.sha256, artistsJson: JSON.stringify(mainnet111kArtists.mapping),
+  });
+  await assert.rejects(service.mixedReleasePredecessor({ ...input, action: 'begin' }), /Invalid reveal maintenance request/);
+  await assert.rejects(service.mixedReleasePredecessor({ ...input, expectedRevision: 2 }), /expected revision/);
+  await assert.rejects(restart().mixedReleasePredecessor({ ...input, expectedRevision: 4 }), /expected revision/);
+  ledger.exec('PRAGMA query_only=OFF');
+  ledger.exec('UPDATE settings SET ready=0');
+  await assert.rejects(service.mixedReleasePredecessor(input), /not ready/);
+  ledger.exec("UPDATE settings SET ready=1, deployment_json=json_set(deployment_json,'$.deploymentId','other')");
+  await assert.rejects(service.mixedReleasePredecessor(input), /inventory identity/);
+  ops.exec('PRAGMA query_only=OFF');
+  ops.exec("UPDATE ethereum_reveal_deployments SET state='paused', revision=4");
+  await assert.rejects(service.mixedReleasePredecessor({ ...input, expectedRevision: 4 }), /inactive/);
+});
+
 test('a journaled rebuild ID cannot be staged even before the first generation was saved', async t => {
   const mainnet = { ...deployment, chainId: 1, deploymentId: 'mainnet-v1', dropId: '111k', metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const { context, ops, service, packageCount } = fixture(t, mainnet);
@@ -383,11 +406,13 @@ test('staging rejects a busy registry and a D1 revision ahead of the local alloc
   const { service, packageCount, ops } = fixture(t);
   const input = request();
   ops.exec("UPDATE ethereum_reveal_deployments SET catalog_update_id='other',catalog_update_started_at_ms=4,revision=4");
+  await assert.rejects(service.mixedReleasePredecessor({ deploymentId: input.deploymentId, expectedRevision: 4 }), /idle predecessor/);
   await assert.rejects(service.stageMixedRelease({ ...input, expectedRevision: 4 }), /idle predecessor/);
   const { catalogVersion, manifestSha256 } = computeRevealCatalogDescriptor(getRevealCatalog('111k-v6')!);
   ops.prepare(`UPDATE ethereum_reveal_deployments SET effective_catalog_version=?,effective_catalog_sha256=?,
     catalog_revision=1,revision=5`).run(catalogVersion, manifestSha256);
   ops.exec('UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=6');
+  await assert.rejects(service.mixedReleasePredecessor({ deploymentId: input.deploymentId, expectedRevision: 6 }), /idle predecessor/);
   await assert.rejects(service.stageMixedRelease({ ...input, expectedRevision: 6 }), /idle predecessor/);
   assert.equal(packageCount(), 0);
 });
@@ -446,6 +471,11 @@ test('a packaged catalog survives the activation mirror gap and another release 
   const next = structuredClone(pkg);
   Object.assign(next.definition, { batchId: 'next-ordinary', predecessor: target, groups: [], ordinaryCount: 1 });
   const nextInput = { ...request(next), expectedRevision: current().revision };
+  assert.deepEqual(await service.mixedReleasePredecessor({ deploymentId: deployment.deploymentId, expectedRevision: current().revision }), {
+    deploymentId: deployment.deploymentId, expectedRevision: current().revision, chainId: deployment.chainId, contractAddress: deployment.contractAddress,
+    ...target, catalogRevision: 1, collectionBlocksSha256: pkg.definition.collectionBlocksSha256,
+    artistsSha256: mixedAllocationHash(pkg.artists), artistsJson: JSON.stringify(pkg.artists),
+  });
   const receipt = await service.stageMixedRelease(nextInput);
   assert.equal((await service.mixedAllocation({ ...receipt, action: 'status' })).phase, 'unstarted');
   restart();
@@ -537,6 +567,10 @@ test('a verified artist correction survives eviction and governs new reveals, ha
   const { ledger, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos,
     choices, freeze, egg } = await prepareArtistPackage(t);
   const { ownerHatching } = store.catalogUpdate;
+  const input = { deploymentId: scope.deploymentId, expectedRevision: scope.expectedRevision };
+  const before = await service.mixedReleasePredecessor(input);
+  assert.equal(before.artistsJson, JSON.stringify(pkg.artists));
+  assert.equal(before.artistsSha256, mixedAllocationHash(pkg.artists));
   const stale = await stage(successor);
   const old = artists();
   assert.deepEqual(old, ['Former artist']);
@@ -544,10 +578,16 @@ test('a verified artist correction survives eviction and governs new reveals, ha
   await assert.rejects(artist.artistMetadata(current(), { action: 'start', scope: { ...scope, mappingSha256: '0'.repeat(64) } }), /checksum/);
   assert.equal((await artist.artistMetadata(current(), { action: 'inspect', scope })).started, false);
   assert.deepEqual(artists(), old);
-  assert.equal((await artist.artistMetadata(current(), { action: 'start', scope })).started, true);
+  const [start, observed] = await Promise.all([
+    artist.artistMetadata(current(), { action: 'start', scope }),
+    artist.mixedReleasePredecessor(input),
+  ]);
+  assert.equal(start.started, true);
+  assert.deepEqual(observed, { ...before, artistsJson: JSON.stringify(mainnet111kArtists.mapping), artistsSha256: mainnet111kArtists.sha256 });
   const corrected = mainnet111kArtists.get(block, 'video', videos.count);
   assert.deepEqual(artists(), corrected);
   assert.equal((await restart().artistMetadata(current(), { action: 'start', scope })).started, true);
+  assert.deepEqual(await service.mixedReleasePredecessor(input), observed);
   assert.equal(ledger.prepare('SELECT COUNT(*) AS n FROM reveal_artist_corrections').get()!.n, 1);
   assert.throws(() => ledger.exec('DELETE FROM reveal_artist_corrections'), /immutable/);
   assert.deepEqual(reader().packages.get(batchId)!.pkg, pkg);

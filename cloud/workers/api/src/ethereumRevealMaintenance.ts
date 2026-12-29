@@ -22,7 +22,8 @@ import { parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
 import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 
-import { parseStageMixedReleaseRequest, type StageMixedReleaseReceipt, parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
+import { parseStageMixedReleaseRequest, type MixedReleasePredecessor, type StageMixedReleaseReceipt,
+  parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { parseArtistMetadataRequest, type ArtistMetadataPage } from '../../../../shared/ethereum/artistMetadataMaintenance.js';
 import { currentArtistMetadataDeployment } from './ethereumArtistMetadata.js';
 
@@ -60,6 +61,12 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId, true);
     if (deployment.retiredAtMs != null || deployment.state !== 'active') throw new Error('Mixed allocation deployment is inactive.');
     return deployment;
+  }
+
+  async mixedReleasePredecessor(value: unknown): Promise<MixedReleasePredecessor> {
+    const request = parseRevealMaintenanceRequest(value);
+    const deployment = await this.#mixedDeployment(request);
+    return this.#coordinator(deployment).mixedReleasePredecessor(request);
   }
 
   async stageMixedRelease(value: unknown): Promise<StageMixedReleaseReceipt> {

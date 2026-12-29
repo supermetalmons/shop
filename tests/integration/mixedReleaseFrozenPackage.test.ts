@@ -71,11 +71,46 @@ async function preparedSepolia(t: TestContext, location: string) {
   await writeFile(join(bundle, 'definition.json'), pretty(definition));
   const rehearse = t.mock.fn(async () => ({ batchId, runtime: 'fixture', ready: 1, preassigned: 0, future: 0,
     supply: 111_111, published: 1, verificationPasses: 2 }));
-  return { dir, bundle, root, old, definition, policy, policyFile, input, source, prior, rehearse };
+  const control = { registry: async () => ({ ...old, deploymentBlock, catalogVersion: originCatalogVersion, dropId: '111k_devnet',
+    effectiveCatalogVersion: target.catalogVersion, effectiveCatalogSha256: target.manifestSha256,
+    revision: 9, catalogRevision: 3, state: 'active' as const, lastError: null, templateJson: '{}', templateSha256: 'a'.repeat(64),
+    createdAtMs: 1, updatedAtMs: 3, provisionedAtMs: 2, activatedAtMs: 3 }) };
+  const predecessor = async () => ({ ...old, ...target, expectedRevision: 9, catalogRevision: 3,
+    collectionBlocksSha256: definition.collectionBlocksSha256,
+    artistsJson: JSON.stringify(mainnet111kArtists.mapping), artistsSha256: mainnet111kArtists.sha256 });
+  return { dir, bundle, root, old, definition, policy, policyFile, input, source, prior, rehearse, dependencies: { root, rehearse, control, predecessor } };
 }
 
+test('the release runner rejects a mainnet candidate that would undo a live artist correction before staging', async t => {
+  const { candidate } = await fixture(t);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mixed-review-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bundle = join(root, '.operations', 'review');
+  await mkdir(join(root, '.operations'), { mode: 0o700 });
+  await cp(candidate.bundle, bundle, { recursive: true });
+  await rm(join(bundle, 'catalog-package.json'));
+  const { deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock, predecessor, originCatalogVersion } = candidate.definition;
+  const corrected = structuredClone(mainnet111kArtists.mapping);
+  corrected.source['little swag'] = ['live correction'];
+  const blocks = JSON.parse(await readFile(join(bundle, 'collection-blocks.json'), 'utf8'));
+  await assert.rejects(runMixedRelease(['--bundle', bundle], {
+    root,
+    control: { registry: async () => ({ deploymentId, chainId, contractAddress, metadataBaseUri, deploymentBlock, dropId: '111k',
+      catalogVersion: originCatalogVersion, effectiveCatalogVersion: predecessor.catalogVersion, effectiveCatalogSha256: predecessor.manifestSha256,
+      revision: 5, catalogRevision: 1, state: 'active', lastError: null, templateJson: '{}', templateSha256: 'a'.repeat(64),
+      createdAtMs: 1, updatedAtMs: 3, provisionedAtMs: 2, activatedAtMs: 3 }) },
+    predecessor: async request => ({ ...request, ...predecessor, chainId, contractAddress, catalogRevision: 1,
+      collectionBlocksSha256: mixedReleaseBlockHash(blocks, predecessor),
+      artistsJson: JSON.stringify(corrected), artistsSha256: mixedAllocationHash(corrected) }),
+  }), /changes existing artist credits/);
+  await assert.rejects(stat(join(bundle, 'catalog-package.json')), { code: 'ENOENT' });
+  const journal = JSON.parse(await readFile(join(bundle + '.run', 'journal.json'), 'utf8'));
+  assert.ok(journal.predecessorSupportSha256);
+  assert.equal(journal.review, undefined);
+});
+
 test('an interrupted first freeze cannot replace family exports and a custom template with the assembled input', async t => {
-  const { dir, bundle, root, policy, policyFile, input, source, prior, rehearse } = await preparedSepolia(t, 'external');
+  const { dir, bundle, root, policy, policyFile, input, source, prior, rehearse, dependencies } = await preparedSepolia(t, 'external');
   const family = (name: string) => pretty(Object.fromEntries(Object.entries(JSON.parse(source)).filter(([key]) => key.startsWith(name + '/'))));
   const videos = join(dir, 'videos.json'), template = join(dir, 'template.json');
   const originals = [family('paintings'), family('videos'), pretty({ name: 'custom template' })];
@@ -100,27 +135,27 @@ test('an interrupted first freeze cannot replace family exports and a custom tem
   const bare = ['--bundle', bundle];
   const reordered = args.map(arg => arg === input ? videos : arg === videos ? input : arg);
   for (const retry of [bare, [...bare, '--write'], bare, args.slice(0, -2), reordered]) {
-    await assert.rejects(runMixedRelease(retry, { root, rehearse }), /original input/i);
+    await assert.rejects(runMixedRelease(retry, dependencies), /original input/i);
     assert.deepEqual(await copies(scratch), originals);
   }
   await writeFile(template, originals[2] + '\n');
-  await assert.rejects(runMixedRelease(args, { root, rehearse }), /original input/i);
+  await assert.rejects(runMixedRelease(args, dependencies), /original input/i);
   assert.deepEqual(await copies(scratch), originals);
   assert.equal(rehearse.mock.callCount(), 0);
   await writeFile(template, originals[2]);
-  assert.equal((await runMixedRelease(args, { root, rehearse })).phase, 'review');
+  assert.equal((await runMixedRelease(args, dependencies)).phase, 'review');
   assert.deepEqual(await copies(bundle + '.run'), originals);
   await assert.rejects(stat(scratch), { code: 'ENOENT' });
-  assert.equal((await runMixedRelease(bare, { root, rehearse })).phase, 'review');
+  assert.equal((await runMixedRelease(bare, dependencies)).phase, 'review');
   assert.equal(rehearse.mock.callCount(), 1);
 });
 
 for (const location of ['local', 'external']) test(`a rejected first run preserves the ${location} prepared bundle for retry and retirement`, async t => {
-  const { bundle, root, old, definition, policy, policyFile, input, source, prior, rehearse } = await preparedSepolia(t, location);
+  const { bundle, root, old, definition, policy, policyFile, input, source, prior, rehearse, dependencies } = await preparedSepolia(t, location);
   const { deploymentId, batchId } = definition;
   const before = await discoverMixedArtifacts(root, old, []);
   assert.equal(before.files.size, location === 'local' ? 7 : 0);
-  const run = () => runMixedRelease(['--bundle', bundle, '--policy', policyFile, '--source', input, '--predecessor-source', prior], { root, rehearse });
+  const run = () => runMixedRelease(['--bundle', bundle, '--policy', policyFile, '--source', input, '--predecessor-source', prior], dependencies);
   for (const [batch, bytes] of [['wrong-batch', source], [batchId, pretty({ ...JSON.parse(source), 'paintings/2.png': [2, 2, 'Cows'] })]]) {
     await writeFile(policyFile, pretty({ ...policy, batchId: batch }));
     await writeFile(input, bytes);

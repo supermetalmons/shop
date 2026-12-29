@@ -158,9 +158,19 @@ v9 and generated manifests use `manifest.json.gz` from v10. Earlier sources
 are the original inputs and stay in plain JSON. The installed files here and
 private operation bundles also stay in plain JSON.
 
-The runner archives and checks a completed release. For manual recovery,
-copy the reviewed source, manifest and original input into its release
-directory and run the following commands with the release version.
+The runner archives and checks a completed release. New catalog directories
+store the SHA-256 of the exact shared `original-input.json` in
+`original-input.sha256`. This checksum stays at the catalog root when a
+deployment's batch is retired or mainnet supplies a different complete input.
+Earlier catalogs use the checksum in their normalization record, definition
+or primary preflight. If a mainnet archive stopped before writing its
+primary preflight under the earlier format, resume its verified journal.
+The runner restores the checksum only after the original input, collection
+blocks, decompressed source and manifest match the verified package.
+
+For manual recovery, restore the reviewed source, manifest, original input
+and its recorded checksum together. Run the following commands with the
+release version.
 
 ```sh
 npm run ethereum:assets -- archive --catalog-version "$catalog_version"
@@ -173,8 +183,55 @@ decompressed bytes before removing the generated JSON copies. The command
 locks the selected version and stages compressed files under `releases/.cache/`.
 After an interruption, rerun the same archive command to remove abandoned
 temporary files and finish the conversion. Keep original exports, complete inputs
-and verification evidence unchanged. The read-only check reports unfinished
-archives in all release directories from v9 and runs during `npm run check`.
+and verification evidence unchanged. The read-only check runs during
+`npm run check`. It checks generated archives from v9 onward and mixed batches
+from v5 onward. For v5 through v9, each batch contains its own compressed
+source and manifest. The original historical files stay in place.
+
+Every packaged release requires matching preflight and verification records,
+including the release, deployment, package, registry and scheduler identities.
+When the batch ID or definition checksum matches an installed release, both
+must agree with that release. The check also compares the archived allocation
+counts with the quotas in the installed definition and recomputes its
+collection-block checksum from the archived ranges and target binding.
+For earlier mainnet releases, the registry version and manifest checksum in
+`verification.json` must also match the installed target.
+Separate batches may use the same target catalog.
+
+The checker derives the expected artwork and media file counts from the
+predecessor and target catalogs, including posters and painting alternates.
+Packaged releases require both promotion and application media receipts or
+a verified recovery recheck in `preflight.json`. The checker validates every
+supplied receipt. Earlier mainnet releases keep the application receipt in
+`verification.json` and use their original field names.
+
+The check confirms publication, a successful scheduled run after the observation
+deadline, the ready list, final verification pass and cleanup. An unpaused run
+must include at least one Commerce job alongside the independent reveal job.
+Holder claims can lower the batch's ready count between the public check and
+final verification.
+
+A shared catalog can exist before the mainnet release. The archive check
+reconstructs the target version's `collection-blocks.json` from the installed
+catalog and compares the exact bytes at the shared root. Promotion and pending
+activation retries compare that file with the reviewed package. Preserve its
+formatting because the mainnet release reuses the file in place. Once a pinned
+catalog has a release page, supplied exports or either receipt at its root,
+the check requires both receipts and verifies the full set of supplied exports.
+
+For new mixed releases, `preflight.json` records `catalogChanges` alongside
+the original and supplied input hashes. Review this summary for counts by
+family, block, file format and mainnet artist. The archive check verifies the
+preflight checksum and input bytes, then recomputes the additions from the
+two catalogs and archived collection blocks. When the current artist mapping
+matches the archived checksum it also recomputes the credits. After a mapping
+change the recorded names stay bound to the original preflight checksum and
+the check verifies the aggregate credit counts.
+
+Git hides the large archived input diffs by default. Use
+`git diff --text HEAD^ HEAD -- releases/111k-catalog-v23/original-input.json`
+with the release commits and path under review. The original exports stay
+byte-for-byte intact.
 
 ## Collection blocks in reveal responses
 

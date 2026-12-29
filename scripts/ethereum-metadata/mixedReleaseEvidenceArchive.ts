@@ -11,13 +11,14 @@ import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts
 import { mixedOwnerBatches, mixedReleaseBlockHash } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { syncDirectory, syncParentDirectory, writeDurableFile, type DurableFileIo } from '../shared/durableFile.ts';
 import { sha256 } from './catalog.ts';
-import { archiveReviewedCatalog, readCatalogArchive } from './catalogArchive.ts';
+import { archiveReviewedCatalog, checkPinnedCatalogBlocks, readCatalogArchive, readCatalogOriginal } from './catalogArchive.ts';
 import type { PreparedMixedRelease } from './mixedAllocation.ts';
 import { readArtworkSource } from './ownerHatchingCatalog.ts';
 
 type CatalogInput = Pick<PreparedMixedRelease, 'definition' | 'originalSource'>;
 type ArchiveInput = Pick<PreparedMixedRelease, 'targetCatalog' | 'normalizedSource' | 'originalSource'> & {
   definition: Extract<PreparedMixedRelease['definition'], { version: 2 }>;
+  legacyMainnetReplay?: boolean;
 };
 const pretty = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -36,7 +37,8 @@ async function ensureArchive(releases: string, release: ArchiveInput, blocks: st
   const { catalogVersion } = release.definition.target;
   const name = catalogVersion.replace('111k-', '111k-catalog-');
   const path = join(releases, name);
-  if (!stat(path)) {
+  const existing = stat(path);
+  if (!existing) {
     const temporary = await mkdtemp(join(releases, '.cache', 'mixed-'));
     try {
       const staged = join(temporary, name);
@@ -44,10 +46,21 @@ async function ensureArchive(releases: string, release: ArchiveInput, blocks: st
       await writeOnce(join(staged, 'source.json'), release.normalizedSource);
       await writeOnce(join(staged, 'manifest.json'), pretty(release.targetCatalog));
       await writeOnce(join(staged, 'original-input.json'), release.originalSource);
+      await writeOnce(join(staged, 'original-input.sha256'), release.definition.sourceSha256 + '\n');
       await writeOnce(join(staged, 'collection-blocks.json'), blocks);
       await archiveReviewedCatalog(temporary, release.targetCatalog, false);
       await rename(staged, path);
     } finally { await rm(temporary, { recursive: true, force: true }); }
+  } else if (release.legacyMainnetReplay && existing.isDirectory() &&
+    !['original-input.sha256', 'preflight.json', 'verification.json', 'batch-original-input.json'].some(file => stat(join(path, file)))) {
+    const expected = { 'original-input.json': release.originalSource, 'collection-blocks.json': blocks,
+      'source.json.gz': release.normalizedSource, 'manifest.json.gz': pretty(release.targetCatalog) };
+    for (const [file, source] of Object.entries(expected)) {
+      const archived = join(path, file);
+      assert.ok(stat(archived)?.isFile() && (await readCatalogArchive(archived)).equals(Buffer.from(source)),
+        `Interrupted mainnet archive differs from the verified release: ${file}`);
+    }
+    await writeOnce(join(path, 'original-input.sha256'), release.definition.sourceSha256 + '\n');
   }
   await archiveReviewedCatalog(releases, release.targetCatalog, true);
   return path;
@@ -100,12 +113,12 @@ function compatibleInputs(original: string, release: CatalogInput) {
   return release.definition.predecessor.catalogVersion === release.definition.target.catalogVersion || isDeepStrictEqual(saved, reviewed);
 }
 
-export async function checkSharedCatalogInput(releases: string, release: CatalogInput) {
+export async function checkSharedCatalogInput(releases: string, release: CatalogInput, expectedBlocks: () => string | Promise<string>) {
   const version = release.definition.target.catalogVersion;
-  const path = join(releases, version.replace('111k-', '111k-catalog-'), 'original-input.json');
-  if (!stat(path)) return false;
-  const original = await readFile(path, 'utf8');
-  if (original === release.originalSource) return false;
+  const directory = join(releases, version.replace('111k-', '111k-catalog-'));
+  const original = await readCatalogOriginal(directory);
+  await checkPinnedCatalogBlocks(directory, expectedBlocks);
+  if (original === undefined || original === release.originalSource) return false;
   assert.ok(compatibleInputs(original, release), 'Existing catalog input differs from the reviewed release.');
   return true;
 }
@@ -142,7 +155,7 @@ export async function prepareEvidenceArchive(releases: string, release: ArchiveI
   if (version === 5 && !stat(archive)) await mkdir(archive);
   assert.ok(stat(archive)?.isDirectory(), 'Invalid mixed release archive.');
   syncDirectory(releases);
-  const distinctInput = await checkSharedCatalogInput(releases, release);
+  const distinctInput = await checkSharedCatalogInput(releases, release, () => blocks);
   const batchDirectory = join(archive, 'batch-' + batchId);
   const primary = !historical && chainId === 1 && target.catalogVersion !== predecessor.catalogVersion &&
     !stat(batchDirectory) && await ownsPrimary(archive, release.definition);

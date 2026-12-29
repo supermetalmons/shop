@@ -18,7 +18,8 @@ const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
 
 Supply a full 111k.json or repeat --source once per family (paintings.json, 3d.json, animated.json, videos.json).
 Repeat --gif-receipt for new GIF batches whose exports list only posters.
-Run without --write to freeze the inputs, rehearse locally and review the definition and package.
+Run without --write to read the active predecessor, freeze the inputs, rehearse locally and review catalogChanges and both digests.
+The first review needs the private maintenance binding. Interrupted rehearsals reuse the saved predecessor.
 Run with --write to promote, check, stage, apply and record the verified release. Resume using the same bundle.
 Mainnet requires an explicit deployment ID. See scripts/docs/111k_reveal_ops.md#mixed-allocation.`;
 

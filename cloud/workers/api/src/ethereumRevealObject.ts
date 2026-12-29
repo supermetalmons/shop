@@ -27,7 +27,8 @@ import { attributePublisherName } from './ethereumRevealAttributes.js';
 import { acknowledgedEnrichmentHash, matchesEnrichmentChecksum, REVEAL_ENRICHMENT_SLOTS, type RevealEnrichmentClaim, type RevealEnrichmentOutcome } from './ethereumRevealEnrichmentStore.js';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealInspection, EthereumRevealPurgeResult, EthereumRevealReplacementInspection } from '../../../../shared/ethereum/revealMaintenance.js';
 import { backfillRevealAttributePage } from './ethereumRevealAttributeBackfill.js';
-import { parseRevealAttributeBackfillRequest, parseRevealMaintenanceRequest, parseRevealReplacementRequest, requireAttributeBackfillDeployment, requireRetiredRevealDeployment, requireRevealObjectIdentity, requireRevealReplacement,
+import { parseRevealAttributeBackfillRequest, parseRevealMaintenanceRequest, parseRevealReplacementRequest, readRevealMaintenanceDeployment,
+  requireAttributeBackfillDeployment, requireRetiredRevealDeployment, requireRevealObjectIdentity, requireRevealReplacement,
   revealMaintenanceIdentity } from './ethereumRevealMaintenanceSupport.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { EthereumRevealCatalogUpdate, parseCatalogUpdateRequest } from './ethereumRevealCatalogUpdate.js';
@@ -50,7 +51,8 @@ import type { OwnerHatchingEnrichmentError } from './ethereumOwnerHatchingTypes.
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 
 import { getInstalledMixedAllocation } from '../../../../shared/ethereum/installedMixedAllocation.js';
-import { parseStageMixedReleaseRequest, type StageMixedReleaseReceipt, parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
+import { parseStageMixedReleaseRequest, type MixedReleasePredecessor, type StageMixedReleaseReceipt,
+  parseMixedAllocationMaintenanceRequest, type MixedAllocationMaintenanceResult } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { EthereumMixedAllocationOperation, requireMixedDeployment } from './ethereumMixedAllocationOperation.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 
@@ -216,6 +218,20 @@ export class EthereumRevealObject extends DurableObject<Env> {
       return runDuplicateCorrection({ db: this.env.OPS_DB, storage: this.ctx.storage, assertAvailable,
         ledger: action => store.run(action, definition, request.definitionSha256, request.sourceCatalogRevision),
       }, definition, request);
+    });
+  }
+
+  async mixedReleasePredecessor(value: unknown): Promise<MixedReleasePredecessor> {
+    const request = parseRevealMaintenanceRequest(value);
+    return this.#enqueueMixed(async () => {
+      const current = await readRevealMaintenanceDeployment(this.env, request.deploymentId, true);
+      if (current.revision !== request.expectedRevision || current.retiredAtMs != null || current.state !== 'active' ||
+        current.provisionedAtMs === null || current.lastError !== null || !isSupportedRevealDeployment(current) ||
+        !(current.chainId === 1 && current.dropId === '111k' || current.chainId === 11155111 && current.dropId === '111k_devnet')) {
+        throw new Error('Mixed release rehearsal requires the active deployment at the expected revision.');
+      }
+      this.requireMaintenanceInventory(current);
+      return new EthereumRevealCatalogReader(this.ctx.storage.sql).packages.predecessor(current);
     });
   }
 
@@ -1089,15 +1105,15 @@ export class EthereumRevealObject extends DurableObject<Env> {
   private requireMaintenanceInventory(deployment: EthereumRevealDeployment): void {
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
     if (this.retiring || this.rebuildFence.status() || !this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").toArray().length) {
-      throw new Error('Replacement reveal inventory is not provisioned.');
+      throw new Error('Reveal inventory is not provisioned.');
     }
     const saved = this.ctx.storage.sql.exec<{ deployment_json: string; ready: number }>('SELECT deployment_json,ready FROM settings WHERE id=1').toArray()[0];
-    if (!saved || saved.ready !== 1) throw new Error('Replacement reveal inventory is not ready.');
+    if (!saved || saved.ready !== 1) throw new Error('Reveal inventory is not ready.');
     const identity = JSON.parse(saved.deployment_json) as Record<string, unknown>;
     if (!Object.entries(identity).every(([key, entry]) => deployment[key as keyof EthereumRevealDeployment] === entry) ||
       identity.deploymentId !== deployment.deploymentId || identity.contractAddress !== deployment.contractAddress ||
       identity.chainId !== deployment.chainId || identity.metadataBaseUri !== deployment.metadataBaseUri) {
-      throw new Error('Replacement reveal inventory identity does not match its registration.');
+      throw new Error('Reveal inventory identity does not match its registration.');
     }
   }
 

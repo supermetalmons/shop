@@ -236,7 +236,10 @@ export async function runMixedOperation(options: ReturnType<typeof parseOptions>
   let mediaPreflight: MediaPreflight | null = null;
   const execute = async (transport: Transport) => {
     const send = async (action: Action) => {
-      if (action === 'activate') dependencies.beforeActivate?.();
+      if (action === 'activate') {
+        await dependencies.checkPendingInput?.();
+        dependencies.beforeActivate?.();
+      }
       const r = mixedAllocationProgress(await transport({ ...identity, action }));
       if (r.deploymentId !== identity.deploymentId || r.batchId !== identity.batchId || r.sourceSha256 !== operation.sourceSha256 ||
         r.targetVersion !== operation.targetVersion || r.targetSha256 !== operation.targetSha256 ||

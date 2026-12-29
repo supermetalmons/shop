@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { hash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -6,9 +7,11 @@ import { mixedAllocationCounts, mixedAllocationHash, validateMixedAllocationDefi
 import { sameRevealCatalog, validateRevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
 import type { runMixedOperation } from '../ops/ethereumMixedAllocationControl.ts';
 import { writeDurableFile } from '../shared/durableFile.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { withRevealAssetImportLock } from './assetImport.ts';
 import { withMetadataLock } from './lock.ts';
 import type { EvidenceInput } from './mixedReleaseEvidenceChecks.ts';
+import { activeMixedPredecessor, mixedPredecessorFile, readMixedPredecessor } from './mixedReleasePredecessor.ts';
 import { mixedRunMedia, openMixedRun, parseMixedRun } from './mixedReleaseRunJournal.ts';
 import { mixedReleaseFileCommand } from './promoteMixedRelease.ts';
 
@@ -19,6 +22,7 @@ type Definition = Extract<MixedAllocationDefinition, { version: 2 }>;
 type Dependencies = {
   root?: string;
   files?: typeof mixedReleaseFileCommand;
+  predecessor?: Parameters<typeof activeMixedPredecessor>[3];
   rehearse?: typeof import('./rehearseMixedAllocation.ts').rehearseMixedBundle;
   prepare?: typeof import('./stageMixedRelease.ts').prepareMixedPackage;
   stage?: typeof import('./stageMixedRelease.ts').stageMixedRelease;
@@ -100,6 +104,19 @@ async function reviewCandidate({ bundle, write }: Options, run: Run, dependencie
     throw new Error('Mixed release definition changed after preparation.');
   }
   if (!state.review) {
+    if (!state.predecessorSupportSha256) {
+      const { resolveMixedOperation } = await import('../ops/ethereumMixedAllocationControl.ts');
+      const { registry } = await resolveMixedOperation(definition, {
+        command: 'status', batchId, deploymentId: definition.deploymentId, revision: undefined, journalPath: undefined, packageSha256: undefined,
+      }, dependencies.control);
+      const { row, blocks } = await activeMixedPredecessor(bundle, definition, registry, dependencies.predecessor);
+      const savedRevision = readMixedPredecessor(bundle, definition, blocks)?.row.expectedRevision ?? row.expectedRevision;
+      if (savedRevision > row.expectedRevision) throw new Error('The live registry revision predates the saved predecessor.');
+      const file = join(bundle, mixedPredecessorFile);
+      writeJsonOnce(file, { ...row, expectedRevision: savedRevision });
+      state.predecessorSupportSha256 = hash('sha256', readFileSync(file));
+      save();
+    }
     const rehearse = dependencies.rehearse ?? (await import('./rehearseMixedAllocation.ts')).rehearseMixedBundle;
     const rehearsal = await rehearse(bundle);
     if (rehearsal.batchId !== batchId || rehearsal.ready !== counts.readyCount || rehearsal.published !== counts.readyCount ||
@@ -121,7 +138,12 @@ async function advance(options: Options, dependencies: Dependencies) {
   const { state, save, sources, template } = run;
   const { definition, summary } = await reviewCandidate(options, run, dependencies);
   const { batchId, definitionSha256, packageSha256 } = summary;
-  if (!write) return { ...summary, phase: state.complete ? 'complete' : state.approval ? 'approved' : 'review', ...state.complete };
+  if (!write) {
+    const catalogChanges = state.complete ? undefined : await (await import('./stageMixedRelease.ts')).previewMixedPackage({
+      bundle, definition, definitionSha256, packageSha256,
+    });
+    return { ...summary, phase: state.complete ? 'complete' : state.approval ? 'approved' : 'review', catalogChanges, ...state.complete };
+  }
   if (definition.chainId === 1 && !deploymentId) throw new Error('Mainnet writes require the explicit --deployment-id on every run.');
   if (deploymentId && deploymentId !== definition.deploymentId ||
     (!state.approval || options.definitionSha256 !== undefined) && options.definitionSha256 !== definitionSha256 ||
@@ -173,6 +195,12 @@ async function advance(options: Options, dependencies: Dependencies) {
     approved && (approved.sourceCatalogRevision !== sourceCatalogRevision || approved.expectedRevision !== expectedRevision)) {
     throw new Error('Mixed release registry origin or original journal revision changed.');
   }
+  if (!state.promotionMedia) {
+    const active = await activeMixedPredecessor(bundle, definition, registry, dependencies.predecessor);
+    const { checkPromotionPredecessor } = await import('./stageMixedRelease.ts');
+    await checkPromotionPredecessor(candidate, active);
+    run.verifyFiles();
+  }
   if (!approved) {
     state.approval = { deploymentId, expectedRevision, sourceCatalogRevision, journal };
     save();
@@ -215,8 +243,8 @@ async function advance(options: Options, dependencies: Dependencies) {
   }, {
     ...dependencies.control,
     async checkPendingInput() {
-      const { checkSharedCatalogInput } = await import('./mixedReleaseEvidenceArchive.ts');
-      await checkSharedCatalogInput(releases, { definition, originalSource: readFileSync(join(bundle, 'original-input.json'), 'utf8') });
+      const { checkPendingMixedInput } = await import('./stageMixedRelease.ts');
+      await checkPendingMixedInput(candidate, releases);
     },
     async preflight(...args) {
       const receipt = await preflight(...args);

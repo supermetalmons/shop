@@ -72,6 +72,21 @@ test('attribute audit transport materializes bounded token and enrichment RPC fi
   } }, dispose: async () => {} }));
 });
 
+test('predecessor snapshots detach only the active support fields before releasing the maintenance proxy', async () => {
+  const request = { deploymentId: 'catalog-test', expectedRevision: 5 };
+  const snapshot = { ...request, chainId: 1, contractAddress: '0x' + 'ab'.repeat(20), catalogRevision: 3,
+    catalogVersion: '111k-v11', manifestSha256: 'a'.repeat(64), collectionBlocksSha256: 'b'.repeat(64),
+    artistsSha256: 'c'.repeat(64), artistsJson: '{"source":{},"overrides":{}}' };
+  const { proxy, revoke } = Proxy.revocable({ ...snapshot, extra: 'excluded' }, { ownKeys: () => [] });
+  const result = await withEthereumRevealMaintenance(transport => transport.mixedReleasePredecessor!(request),
+    async () => ({ env: { REVEAL_MAINTENANCE: {
+      mixedReleasePredecessor: async value => { assert.deepEqual(value, request); return proxy; },
+      purgeRetired: async () => { throw new Error('Unused.'); },
+      inspectRetired: async () => { throw new Error('Unused.'); },
+    } }, dispose: async () => revoke() }));
+  assert.deepEqual(result, snapshot);
+});
+
 test('package staging detaches the reviewed receipt before releasing the maintenance proxy', async () => {
   const receipt = { deploymentId: 'test', batchId: 'new-catalog', expectedRevision: 3,
     definitionSha256: 'a'.repeat(64), packageSha256: 'b'.repeat(64) };

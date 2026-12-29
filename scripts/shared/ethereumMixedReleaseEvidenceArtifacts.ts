@@ -11,6 +11,8 @@ export type MixedArtifactOwner = {
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const sha = /^[a-f0-9]{64}$/;
+// Sepolia summaries can repeat the package's 1.5 MB of labels plus a formatted row per artwork.
+const maxPreflightBytes = 1_500_000 + 111_111 * 128 + 128 * 1024;
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const checksum = (path: string) => hash('sha256', readFileSync(path));
 
@@ -26,10 +28,10 @@ function files(path: string) {
   return names;
 }
 
-function receipt(path: string): Record<string, any> | undefined {
+function receipt(path: string, maxBytes = 128 * 1024): Record<string, any> | undefined {
   const entry = stat(path);
   if (!entry) return;
-  assert.ok(entry.isFile() && entry.size <= 128 * 1024, 'Invalid mixed evidence receipt or symlink.');
+  assert.ok(entry.isFile() && entry.size <= maxBytes, 'Invalid mixed evidence receipt or symlink.');
   const value = JSON.parse(readFileSync(path, 'utf8'));
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'Invalid mixed evidence receipt.');
   return value;
@@ -143,7 +145,7 @@ export function discoverMixedEvidence(repository: string, old: ReplacementArtifa
       const batchId = /^batch-([a-z0-9][a-z0-9-]{0,63})$/.exec(entry)?.[1];
       const path = join(archive, entry);
       if (!batchId || !directory(path)) continue;
-      const preflight = receipt(join(path, 'preflight.json'));
+      const preflight = receipt(join(path, 'preflight.json'), maxPreflightBytes);
       const verification = receipt(join(path, 'verification.json'));
       if (preflight?.deploymentId !== id && verification?.deploymentId !== id && owners.get(batchId)?.targetVersion !== targetVersion) continue;
       const owner = requireOwner(owners, batchId);

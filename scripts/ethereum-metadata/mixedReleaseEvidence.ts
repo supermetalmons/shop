@@ -11,9 +11,12 @@ import { createAsyncD1MaintenanceQuery } from '../shared/asyncD1MaintenanceQuery
 import { sqlString } from '../shared/commerceD1Maintenance.ts';
 import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { sha256 } from './catalog.ts';
+import { mixedCatalogChanges } from './mixedCatalogChanges.ts';
+import { mediaReceipts } from './mixedMediaReceipts.ts';
+import { observationMatches } from './mixedReleaseCompletion.ts';
 import { prepareEvidenceArchive, writeOnce } from './mixedReleaseEvidenceArchive.ts';
 import { withMetadataLock } from './lock.ts';
-import { readPreparedMixedRelease, type PreparedMixedRelease } from './mixedAllocation.ts';
+import { readPreparedMixedRelease } from './mixedAllocation.ts';
 import {
   verifiedObservation, verifyMixedRelease, type EvidenceDependencies, type EvidenceInput,
 } from './mixedReleaseEvidenceChecks.ts';
@@ -53,26 +56,6 @@ async function suppliedInputs(paths: EvidenceInput['sources'], originalSource: s
   return inputs;
 }
 
-function mediaReceipts(input: Finalization, release: PreparedMixedRelease, definitionSha256: string) {
-  const { totalCount } = mixedAllocationCounts(release.definition);
-  const altCount = ({ categories: { paintings } }: PreparedMixedRelease['targetCatalog']) =>
-    paintings.variants?.alt ? paintings.variants.alt.assetIds?.length ?? paintings.count : 0;
-  const companions = release.definition.groups.reduce((sum, group) =>
-    sum + (group.category === 'painting' ? 0 : group.lastId - group.firstId + 1), 0);
-  const objects = totalCount + companions + altCount(release.targetCatalog) - altCount(release.predecessor);
-  function receipt(value: EvidenceInput['promotionMedia']) {
-    if (!value) return;
-    assert.ok(value.definitionSha256 === definitionSha256 && value.traitSources === totalCount && value.mediaObjects === objects &&
-      typeof value.checkedAt === 'string' && Number.isFinite(Date.parse(value.checkedAt)) && utc(Date.parse(value.checkedAt)) === value.checkedAt,
-    'Invalid or mismatched mixed media receipt.');
-    return { definitionSha256, checkedAt: value.checkedAt, traitSources: totalCount, mediaObjects: objects };
-  }
-  assert.ok(input.promotionMedia && input.applyMedia || input.recheckedMedia, 'Missing mixed release media checks.');
-  return {
-    promotionMedia: receipt(input.promotionMedia), applyMedia: receipt(input.applyMedia), recheckedMedia: receipt(input.recheckedMedia),
-  };
-}
-
 export async function saveReleaseProof(journal: string, batchId: string, expectedRevision: number,
   observed: ReturnType<typeof verifiedObservation.parse>, query?: EvidenceDependencies['proofQuery']) {
   const checkpoint = privateHatchPath(journal + '.verified.json');
@@ -108,7 +91,7 @@ export async function finalizeMixedRelease(input: Finalization, dependencies: Ev
     input.deploymentId === definition.deploymentId), 'Mixed release requires the reviewed deployment selection.');
   assert.ok(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision > 0 &&
     Number.isSafeInteger(input.sourceCatalogRevision) && input.sourceCatalogRevision >= 0, 'Invalid mixed release revision.');
-  const { pkg } = await readFrozenMixedPackage(input.bundle, release, input.packageSha256);
+  const { pkg, targetCatalog, blocks: lookup, artists } = await readFrozenMixedPackage(input.bundle, release, input.packageSha256);
   const checkpoint = privateHatchPath(input.journal + '.verified.json');
   const file = stat(checkpoint);
   assert.ok(!file || file.isFile() && file.size <= 16_384, 'Invalid mixed verification checkpoint.');
@@ -121,21 +104,22 @@ export async function finalizeMixedRelease(input: Finalization, dependencies: Ev
   const counts = mixedAllocationCounts(definition);
   const exports = await suppliedInputs(input.sources, release.originalSource);
   const blocks = pretty(pkg.collectionBlocks);
-  const preflight = pretty({
+  const catalogChanges = mixedCatalogChanges(release.predecessor, targetCatalog, lookup, chainId === 1 ? artists : undefined);
+  const receipt = {
     ...identity, sourceSha256, predecessor, target, ...counts,
     originalRevision: input.expectedRevision, sourceCatalogRevision: input.sourceCatalogRevision, observationUntilMs,
     collectionBlocksFileSha256: sha256(blocks), supplied: exports.map(entry => entry.summary),
-    ...mediaReceipts(input, release, definitionSha256),
-  });
+    ...mediaReceipts(input, catalogChanges, counts.totalCount, definitionSha256),
+  };
+  const legacy = frozen && frozen.preflightSha256 === sha256(pretty(receipt));
+  const preflight = pretty(legacy ? receipt : { ...receipt, catalogChanges });
   const preflightSha256 = sha256(preflight);
   const observed = frozen ?? await verifyMixedRelease({ ...input, status: input.status! }, definition, root, preflightSha256, dependencies);
-  assert.ok(observed.preflightSha256 === preflightSha256 && observed.scheduledTimeMs >= observationUntilMs &&
+  assert.ok(observed.preflightSha256 === preflightSha256 && observationMatches(counts.readyCount, observationUntilMs, observed) &&
     observed.registryRevision >= input.expectedRevision + 3 && observed.catalogRevision === input.sourceCatalogRevision + 1 &&
     observed.published === counts.readyCount && sameRevealWatchdog(observed.watchdog, { ...target, deploymentId,
       packageSha256: input.packageSha256, registryRevision: observed.registryRevision, catalogRevision: observed.catalogRevision }) &&
-    observed.verifiedAtMs >= observed.scheduledTimeMs && observed.verifiedAtMs <= now() && observed.hatched <= counts.readyCount &&
-    observed.batchReadyAtCheck <= counts.readyCount && observed.batchReadyAtCheck >= counts.readyCount - observed.hatched &&
-    observed.publiclyReady >= observed.batchReadyAtCheck,
+    observed.verifiedAtMs <= now(),
   'Mixed verification checkpoint does not match this operation.');
   await saveReleaseProof(input.journal, batchId, input.expectedRevision, observed, dependencies.proofQuery);
   const verifiedUtc = utc(observed.verifiedAtMs);
@@ -163,14 +147,16 @@ export async function finalizeMixedRelease(input: Finalization, dependencies: Ev
   });
   const releases = join(root, 'releases');
   return withMetadataLock(join(releases, '.cache', 'mixed-evidence.lock'), async () => {
-    const { directory, primary, prefix, inputName } = await prepareEvidenceArchive(releases, { ...release, definition }, blocks);
+    const { directory, primary, prefix, inputName } = await prepareEvidenceArchive(releases, {
+      ...release, definition, legacyMainnetReplay: chainId === 1 && !!legacy,
+    }, blocks);
     const links = exports.map(({ summary }, i) => `[Export ${i + 1}](${summary.name})`);
     const readme = [
       `# 111k ${chainId === 1 ? 'mainnet' : 'Sepolia'} catalog ${target.catalogVersion.slice(5)}`,
       `This release made ${quantity(counts.readyCount, 'egg')} ready for holder claims and added ${quantity(counts.futureCount, 'artwork')} for future reveals. Only a signed holder claim hatches an egg.`,
       `At ${verifiedUtc}, holders had hatched ${quantity(observed.hatched, 'egg')} from this release and ${remaining.toLocaleString('en-US')} remained ready. Supply stayed at 111,111 slots.`,
       'The scheduled reveal job succeeded after the observation window. Verification confirmed publication, registry completion, cleanup and public availability.',
-      '[Media checks](preflight.json) · [Verification](verification.json)',
+      `[${legacy ? 'Media checks' : 'Catalog changes and media checks'}](preflight.json) · [Verification](verification.json)`,
       [`[Complete input](${inputName})`, ...links, '[Collection blocks](collection-blocks.json)',
         `[Normalized source](${prefix}source.json.gz)`, `[Manifest](${prefix}manifest.json.gz)`].join(' · '),
     ].join('\n\n') + '\n';

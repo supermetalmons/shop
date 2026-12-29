@@ -7,7 +7,7 @@ import type { GetPlatformProxyOptions } from 'wrangler';
 import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../shared/ethereum/revealMaintenance.ts';
 import type { RelicImagesRequest, RelicImagesResult } from '../../shared/ethereum/relicImages.ts';
 import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../shared/ethereum/ownerHatchingMaintenance.ts';
-import type { StageMixedReleaseRequest, StageMixedReleaseReceipt, MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
+import type { MixedReleasePredecessor, StageMixedReleaseRequest, StageMixedReleaseReceipt, MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealAttributeBackfillRequest, EthereumRevealInspection, EthereumRevealMaintenanceRequest, EthereumRevealPurgeResult,
   EthereumRevealRetirementRequest, EthereumRevealRetirementResult, EthereumRevealRetirementCancellation, EthereumRevealReplacementRequest,
   EthereumRevealReplacementInspection, EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../shared/ethereum/revealMaintenance.ts';
@@ -16,6 +16,7 @@ export type EthereumRevealMaintenanceTransport = {
   artistMetadata?(request: ArtistMetadataRequest): Promise<ArtistMetadataPage>;
   twinMetadata?(request: TwinMetadataMaintenanceRequest): Promise<TwinMetadataMaintenanceResult>;
   duplicateCorrection?(request: DuplicateCorrectionRequest): Promise<DuplicateCorrectionResult>;
+  mixedReleasePredecessor?(request: EthereumRevealMaintenanceRequest): Promise<MixedReleasePredecessor>;
   stageMixedRelease?(request: StageMixedReleaseRequest): Promise<StageMixedReleaseReceipt>;
   mixedAllocation?(request: MixedAllocationMaintenanceRequest): Promise<MixedAllocationMaintenanceResult>;
   ownerHatching?(request: OwnerHatchingMaintenanceRequest): Promise<OwnerHatchingMaintenanceResult>;
@@ -109,6 +110,12 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
       return { deploymentId: r.deploymentId, operationId: r.operationId, definitionSha256: r.definitionSha256,
         expectedRevision: r.expectedRevision, sourceCatalogRevision: r.sourceCatalogRevision, registryRevision: r.registryRevision,
         catalogRevision: r.catalogRevision, phase: r.phase, ledger: duplicateCorrectionLedgerSummary(r.ledger) };
+    }, async mixedReleasePredecessor(request) {
+      const r = await call(() => proxy.env.REVEAL_MAINTENANCE.mixedReleasePredecessor!(request));
+      return { deploymentId: r.deploymentId, expectedRevision: r.expectedRevision, chainId: r.chainId,
+        contractAddress: r.contractAddress, catalogRevision: r.catalogRevision, catalogVersion: r.catalogVersion,
+        manifestSha256: r.manifestSha256, collectionBlocksSha256: r.collectionBlocksSha256,
+        artistsSha256: r.artistsSha256, artistsJson: r.artistsJson };
     }, async stageMixedRelease(request) {
       const result = await call(() => proxy.env.REVEAL_MAINTENANCE.stageMixedRelease!(request));
       return { deploymentId: result.deploymentId, batchId: result.batchId, expectedRevision: result.expectedRevision,

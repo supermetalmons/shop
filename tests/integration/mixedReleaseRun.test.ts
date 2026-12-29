@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { hash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { runMixedRelease } from '../../scripts/ethereum-metadata/mixedReleaseRun.ts';
+import { buildMixedReleasePackage } from '../../scripts/ethereum-metadata/mixedReleasePackage.ts';
+import { bundledCollectionBlocks } from '../../cloud/workers/api/src/ethereumRevealCollectionBlocks.ts';
+import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
+import { mainnet111kArtists } from '../../shared/ethereum/mainnet111kArtists.ts';
+import ownerSupplement from '../../shared/ethereum/ownerHatchingCatalog.json';
+import { validateOwnerHatchingCatalog } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { mixedBundleFiles } from '../../scripts/ethereum-metadata/mixedReleaseRunJournal.ts';
 import { mixedAllocationControlMain } from '../../scripts/ops/ethereumMixedAllocationControl.ts';
 import { discoverMixedArtifacts } from '../../scripts/shared/ethereumMixedReleaseArtifacts.ts';
@@ -12,7 +19,7 @@ import { externalMixedBundles } from '../../scripts/shared/ethereumMixedReleaseL
 import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixedAllocation.ts';
 import type { MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
-import { mixedAllocationCounts, mixedAllocationHash } from '../../shared/ethereum/revealMixedAllocation.ts';
+import { mixedAllocationCounts, mixedAllocationHash, mixedReleaseBlockHash } from '../../shared/ethereum/revealMixedAllocation.ts';
 
 type Dependencies = NonNullable<Parameters<typeof runMixedRelease>[1]>;
 
@@ -31,7 +38,11 @@ async function fixture(t: TestContext, sepolia = false) {
   const counts = mixedAllocationCounts(definition);
   const { readyCount, futureCount, preassignedCount, totalCount } = counts;
   const definitionSha256 = mixedAllocationHash(definition);
-  const packageSha256 = mixedAllocationHash({ name: 'catalog-package' });
+  const predecessor = getRevealCatalog(definition.predecessor.catalogVersion)!;
+  const owners: unknown = ownerSupplement;
+  validateOwnerHatchingCatalog(owners);
+  const pkg = buildMixedReleasePackage({ definition, predecessor, targetCatalog, collectionBlocks: bundledCollectionBlocks, ownerSupplement: owners });
+  const packageSha256 = mixedAllocationHash(pkg);
   const approval = ['--expected-revision', '9', '--definition-sha256', definitionSha256, '--package-sha256', packageSha256];
   const resume = ['--bundle', bundle, '--write', ...(sepolia ? [] : ['--deployment-id', deploymentId])];
   const approve = [...resume, ...approval];
@@ -78,7 +89,10 @@ async function fixture(t: TestContext, sepolia = false) {
         assert.equal(await readFile(args[args.indexOf('--gif-receipt') + 1], 'utf8'), 'gif-receipt-3');
         await mkdir(bundle, { recursive: true });
         await writeFile(join(bundle, 'definition.json'), JSON.stringify(definition));
-        for (const name of ['manifest', 'predecessor', 'collection-blocks', 'owner-supplement', 'source', 'original-input', 'catalog-package']) {
+        await writeFile(join(bundle, 'catalog-package.json'), JSON.stringify(pkg, null, 2) + '\n', { mode: 0o600 });
+        await writeFile(join(bundle, 'predecessor.json'), JSON.stringify(predecessor));
+        await writeFile(join(bundle, 'collection-blocks.json'), JSON.stringify(bundledCollectionBlocks));
+        for (const name of ['manifest', 'owner-supplement', 'source', 'original-input']) {
           await writeFile(join(bundle, name + '.json'), JSON.stringify({ name }), { mode: 0o600 });
         }
       } else if (command === 'promote') {
@@ -87,6 +101,13 @@ async function fixture(t: TestContext, sepolia = false) {
         assert.equal(await readFile(args[args.indexOf('--template-file') + 1], 'utf8'), registry.templateJson);
       }
       return { definitionSha256, catalog: definition.target, sourceSha256: definition.sourceSha256, ...counts, mediaPreflight: media };
+    },
+    predecessor: async request => {
+      step('predecessor');
+      assert.deepEqual(request, { deploymentId, expectedRevision: registry.revision });
+      return { ...request, chainId, contractAddress, catalogRevision: registry.catalogRevision!, ...definition.predecessor,
+        collectionBlocksSha256: mixedReleaseBlockHash(bundledCollectionBlocks, definition.predecessor),
+        artistsJson: JSON.stringify(mainnet111kArtists.mapping), artistsSha256: mainnet111kArtists.sha256 };
     },
     rehearse: async () => {
       step('rehearse');
@@ -163,12 +184,16 @@ async function fixture(t: TestContext, sepolia = false) {
     advanceIdleRevision, locationRoot };
 }
 
-test('freeze and rehearse offline, resume activation, publication and evidence on the original journal', async t => {
+test('freeze the active predecessor, rehearse locally and resume publication on the original journal', async t => {
   const f = await fixture(t);
   const review = await f.run(f.prepare);
   assert.deepEqual(externalMixedBundles(f.locationRoot, review.deploymentId), []);
-  assert.deepEqual(f.steps, ['prepare', 'rehearse', 'package']);
+  assert.deepEqual(f.steps, ['prepare', 'registry', 'predecessor', 'rehearse', 'package']);
   assert.equal(review.phase, 'review');
+  assert.ok('catalogChanges' in review && review.catalogChanges);
+  assert.equal(review.catalogChanges.addedByFamily.paintings, 14);
+  assert.equal(review.catalogChanges.artistMappingSha256, mainnet111kArtists.sha256);
+  assert.doesNotMatch(JSON.stringify(review), /artistsJson|tokenId|assetId/);
   assert.equal(review.definitionSha256, f.definitionSha256);
   const path = join(f.bundle + '.run', 'journal.json');
   assert.equal((await stat(path)).mode & 0o777, 0o600);
@@ -198,6 +223,90 @@ test('freeze and rehearse offline, resume activation, publication and evidence o
   }
 });
 
+test('a fresh review needs matching active catalog support and never substitutes the checkout on a failed read', async t => {
+  const f = await fixture(t);
+  const read = f.dependencies.predecessor!;
+  for (const changed of [{ deploymentId: 'another' }, { expectedRevision: 8 }, { catalogRevision: 2 }, { chainId: 11155111 },
+    { contractAddress: '0x' + '2'.repeat(40) }, { catalogVersion: '111k-v9' }, { manifestSha256: '3'.repeat(64) },
+    { collectionBlocksSha256: '4'.repeat(64) }, { artistsSha256: '5'.repeat(64) }]) {
+    f.dependencies.predecessor = async request => ({ ...await read(request), ...changed });
+    await assert.rejects(f.run(f.prepare), /predecessor/i);
+  }
+  f.dependencies.predecessor = async () => { throw new Error('Offline'); };
+  await assert.rejects(f.run(f.prepare), /Offline/);
+  assert.ok(!f.steps.includes('rehearse'));
+  await assert.rejects(stat(join(f.bundle, 'predecessor-support.json')), { code: 'ENOENT' });
+  f.dependencies.predecessor = read;
+  assert.equal((await f.run(f.prepare)).phase, 'review');
+});
+
+test('an interrupted predecessor freeze can pin the original bytes after an idle registry revision change', async t => {
+  const f = await fixture(t);
+  f.stop.add('rehearse');
+  await assert.rejects(f.run(f.prepare), /Interrupted at rehearse/);
+  const path = join(f.bundle, 'predecessor-support.json');
+  const journal = join(f.bundle + '.run', 'journal.json');
+  const original = await readFile(path);
+  const state = JSON.parse(await readFile(journal, 'utf8'));
+  assert.equal(state.predecessorSupportSha256, hash('sha256', original));
+  delete state.predecessorSupportSha256;
+  await writeFile(journal, JSON.stringify(state, null, 2) + '\n');
+  const resume = () => f.run(['--bundle', f.bundle]);
+  f.advanceIdleRevision();
+  const read = f.dependencies.predecessor!;
+  const changed = structuredClone(mainnet111kArtists.mapping);
+  changed.source['little swag'] = ['updated credit'];
+  f.dependencies.predecessor = async request => ({ ...await read(request),
+    artistsSha256: mixedAllocationHash(changed), artistsJson: JSON.stringify(changed) });
+  await assert.rejects(resume, /conflicts with the frozen operation/);
+  f.dependencies.predecessor = read;
+  f.registry.catalogRevision = 4;
+  await assert.rejects(resume, /conflicts with the frozen operation/);
+  f.registry.catalogRevision = 3;
+  assert.deepEqual(await readFile(path), original);
+  await writeFile(path, JSON.stringify({ ...JSON.parse(original.toString()), expectedRevision: 11 }, null, 2) + '\n');
+  await assert.rejects(resume, /revision/);
+  await writeFile(path, '{}');
+  await assert.rejects(resume, /predecessor/);
+  assert.deepEqual(JSON.parse(await readFile(journal, 'utf8')), state);
+  await writeFile(path, original);
+  f.stop.add('rehearse');
+  await assert.rejects(resume, /Interrupted at rehearse/);
+  assert.deepEqual(await readFile(path), original);
+  assert.equal(JSON.parse(await readFile(journal, 'utf8')).predecessorSupportSha256, hash('sha256', original));
+  f.dependencies.predecessor = async () => { throw new Error('Unexpected live read'); };
+  f.dependencies.control!.registry = async () => { throw new Error('Unexpected registry read'); };
+  assert.equal((await resume()).phase, 'review');
+});
+
+test('saved predecessor is pinned during rehearsal, reused offline and checked again before promotion', async t => {
+  const f = await fixture(t);
+  const read = f.dependencies.predecessor!;
+  f.stop.add('rehearse');
+  await assert.rejects(f.run(f.prepare), /Interrupted at rehearse/);
+  f.dependencies.predecessor = async () => { throw new Error('Unexpected live read'); };
+  const path = join(f.bundle, 'predecessor-support.json');
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const original = await readFile(path);
+  await writeFile(path, '{}');
+  await assert.rejects(f.run(f.prepare), /Frozen predecessor changed/);
+  await writeFile(path, original);
+  const review = await f.run(f.prepare);
+  assert.deepEqual(await f.run(['--bundle', f.bundle]), review);
+  await rm(path);
+  await assert.rejects(f.run(f.approve), /missing or invalid/);
+  await writeFile(path, original, { mode: 0o600 });
+  const correction = structuredClone(mainnet111kArtists.mapping);
+  correction.source['little swag'] = ['corrected artist'];
+  f.dependencies.predecessor = async request => ({ ...await read(request),
+    artistsJson: JSON.stringify(correction), artistsSha256: mixedAllocationHash(correction) });
+  await assert.rejects(f.run(f.approve), /changes existing artist credits/);
+  assert.ok(!f.steps.includes('promote'));
+  assert.equal(JSON.parse(await readFile(join(f.bundle + '.run', 'journal.json'), 'utf8')).approval, undefined);
+  f.dependencies.predecessor = read;
+  assert.equal((await f.run(f.approve)).phase, 'complete');
+});
+
 test('approval binds both digests, explicit mainnet selection, original revision, and exact supplied bytes', async t => {
   const f = await fixture(t);
   await assert.rejects(f.run(f.approve), /without --write/);
@@ -208,7 +317,7 @@ test('approval binds both digests, explicit mainnet selection, original revision
   }
   await assert.rejects(f.run(f.approve.filter(arg => !['--deployment-id','mainnet-v1'].includes(arg))), /explicit --deployment-id/);
   await assert.rejects(f.run([...f.approve, '--write']), /Invalid mixed run/);
-  assert.ok(!f.steps.includes('registry'));
+  assert.equal(f.steps.filter(step => step === 'registry').length, 1);
   await assert.rejects(f.run(f.approve.map(arg => arg === '9' ? '10' : arg)), /original mixed operation/);
   f.dependencies.prepare = async () => ({ packageSha256: '9'.repeat(64) });
   await assert.rejects(f.run(f.approve), /package changed/);
@@ -310,7 +419,7 @@ test('one Sepolia pointer covers retries and cleanup uses the application batch 
   assert.deepEqual(list(), registered);
   const cleanup = await discoverMixedArtifacts(await realpath(f.locationRoot), f.registry, []);
   assert.deepEqual(cleanup.evidence, registered.map(row => row.file));
-  for (const path of [f.path, journal, join(f.bundle, 'definition.json'), join(f.bundle + '.run', 'source-2.json')]) {
+  for (const path of [f.path, journal, join(f.bundle, 'definition.json'), join(f.bundle, 'predecessor-support.json'), join(f.bundle + '.run', 'source-2.json')]) {
     assert.ok(cleanup.files.has(await realpath(path)));
   }
   for (const original of ['0', '1', '2', '3']) assert.ok(!cleanup.files.has(join(f.dir, original)));
@@ -447,7 +556,49 @@ test('a crashed rehearsal resumes from private copies after its lock is stale, w
   await marker(2_000_000_000);
   assert.equal((await f.run(resume)).phase, 'review');
   assert.equal(f.steps.filter(step => step === 'rehearse').length, 2);
-  assert.ok(!f.steps.includes('registry'));
+  assert.equal(f.steps.filter(step => step === 'registry').length, 1);
+});
+
+test('a fresh runner previews an interrupted promotion offline and restores its descriptor only on write', async t => {
+  const f = await fixture(t);
+  const review = await f.run(f.prepare);
+  assert.ok('catalogChanges' in review && review.catalogChanges);
+  f.stop.add('promote');
+  await assert.rejects(f.run(f.approve), /Interrupted at promote/);
+  const file = 'shared/ethereum/revealCatalog.json';
+  const previous = await readFile(file);
+  const interrupted = JSON.stringify({ catalogVersion: '111k-v999999999', manifestSha256: 'a'.repeat(64) });
+  const recovery = join(f.locationRoot, '.cache/111k-assets');
+  await mkdir(recovery, { recursive: true });
+  await mkdir(join(f.locationRoot, 'shared/ethereum'), { recursive: true });
+  await writeFile(join(f.locationRoot, file), interrupted);
+  await writeFile(join(recovery, 'recovery.json'), JSON.stringify([
+    { file, previous: previous.toString('base64'), nextSha256: hash('sha256', interrupted) },
+  ]));
+  execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { registerHooks } from 'node:module';
+    import { join } from 'node:path';
+    const [root, ...args] = process.argv.slice(1);
+    const file = ${JSON.stringify(file)};
+    registerHooks({ load(url, context, next) {
+      if (!url.endsWith('/' + file)) return next(url, context);
+      return { shortCircuit: true, format: 'module', source: 'export default ' + readFileSync(join(root, file), 'utf8') };
+    } });
+    const { runMixedRelease } = await import('./scripts/ethereum-metadata/mixedReleaseRun.ts');
+    const offline = async () => assert.fail('Unexpected remote read during preview');
+    const preview = await runMixedRelease(['--bundle', args[1]], {
+      root, control: { registry: offline, storefront: offline }, predecessor: offline,
+    });
+    assert.equal(preview.phase, 'approved');
+    assert.deepEqual(preview.catalogChanges, ${JSON.stringify(review.catalogChanges)});
+    assert.equal(readFileSync(join(root, file), 'utf8'), ${JSON.stringify(interrupted)});
+    const stop = new Error('Reached package validation');
+    await assert.rejects(runMixedRelease(args, { root, prepare: async () => { throw stop; } }), error => error === stop);
+    await import('./shared/ethereum/revealCatalogRegistry.ts');
+  `, f.locationRoot, ...f.resume], { timeout: 15_000 });
+  assert.deepEqual(await readFile(join(f.locationRoot, file)), previous);
 });
 
 for (const interrupt of ['promote', 'stage', 'preflight']) {
@@ -499,6 +650,70 @@ for (const interrupt of ['promote', 'stage', 'preflight']) {
     }
   });
 }
+
+async function pinSharedInput(f: Awaited<ReturnType<typeof fixture>>) {
+  const root = join(f.locationRoot, 'releases', f.progress.targetVersion.replace('111k-', '111k-catalog-'));
+  const input = await readFile(join(f.bundle, 'original-input.json'));
+  const pkg = JSON.parse(await readFile(join(f.bundle, 'catalog-package.json'), 'utf8'));
+  const inputPath = join(root, 'original-input.json');
+  await mkdir(root, { recursive: true });
+  await writeFile(inputPath, input);
+  await writeFile(join(root, 'original-input.sha256'), hash('sha256', input) + '\n');
+  return { input, inputPath, blocksPath: join(root, 'collection-blocks.json'), blocks: JSON.stringify(pkg.collectionBlocks, null, 2) + '\n' };
+}
+
+test('a staged mainnet retry checks shared root blocks against the frozen package before claiming', async t => {
+  const f = await fixture(t);
+  await f.run(f.prepare);
+  f.stop.add('preflight');
+  await assert.rejects(f.run(f.approve), /Interrupted at preflight/);
+  const { blocksPath, blocks } = await pinSharedInput(f);
+  await assert.rejects(f.run(f.resume), /Shared collection blocks differ/);
+  await writeFile(blocksPath, '{}');
+  await assert.rejects(f.run(f.resume), /Shared collection blocks differ/);
+  assert.ok(!f.steps.includes('rpc-begin'));
+  await writeFile(blocksPath, blocks);
+  assert.equal((await f.run(f.resume)).phase, 'complete');
+  assert.equal(f.steps.filter(step => step === 'stage').length, 1);
+});
+
+test('mainnet rechecks shared files before the first and each subsequent activation request', async t => {
+  const f = await fixture(t);
+  await f.run(f.prepare);
+  const { input, inputPath, blocksPath, blocks } = await pinSharedInput(f);
+  await writeFile(blocksPath, blocks);
+  const control = f.dependencies.control!;
+  const transport = control.transport!;
+  let attempts = 0;
+  control.transport = async request => {
+    if (request.action === 'begin') {
+      f.registry.catalogUpdateId = request.batchId;
+      f.registry.revision++;
+      Object.assign(f.progress, { phase: 'prepared', registryRevision: f.registry.revision, catalogUpdateId: request.batchId });
+      await writeFile(blocksPath, blocks + '\n');
+      return { ...f.progress };
+    }
+    if (request.action === 'activate') {
+      if (++attempts === 1) {
+        f.progress.phase = 'activating';
+        await writeFile(inputPath, '{}');
+        return { ...f.progress };
+      }
+      return transport({ ...request, action: 'begin' });
+    }
+    return transport(request);
+  };
+  await assert.rejects(f.run(f.approve), /Shared collection blocks differ/);
+  assert.equal(attempts, 0);
+  await writeFile(blocksPath, blocks);
+  await assert.rejects(f.run(f.resume), /Existing catalog input differs from its recorded checksum/);
+  assert.equal(attempts, 1);
+  assert.ok(!f.steps.includes('finalize'));
+  await writeFile(inputPath, input);
+  assert.equal((await f.run(f.resume)).phase, 'complete');
+  assert.equal(attempts, 2);
+  assert.equal(f.steps.filter(step => step === 'stage').length, 1);
+});
 
 test('a staged retry validates the approved package and each prepared file before it can activate', async t => {
   const f = await fixture(t, true);
@@ -664,5 +879,5 @@ test('a review with a missing digest cannot be approved or silently regenerated'
   delete saved.review.bundleSha256;
   await writeFile(path, JSON.stringify(saved));
   await assert.rejects(f.run(f.approve), /bundleSha256/);
-  assert.ok(!f.steps.includes('registry'));
+  assert.equal(f.steps.filter(step => step === 'registry').length, 1);
 });

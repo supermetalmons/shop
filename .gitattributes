@@ -1,6 +1,10 @@
 cloud/workers/**/.cloudflare/types/index.d.ts whitespace=-trailing-space
 releases/**/*.json -text
 releases/**/*.jsonl -text
+releases/111k-catalog-v*/original-input.sha256 -text
+releases/111k-catalog-v*/**/original-input.json -diff linguist-generated=true
+releases/111k-catalog-v*/**/batch-original-input.json -diff linguist-generated=true
+releases/111k-catalog-v*/**/supplied-input*.json -diff linguist-generated=true
 scripts/ethereum-metadata/reveal-assets/111k_devnet/*.json -text
 shared/ethereum/*Catalog*.json -text
 *.gz -text

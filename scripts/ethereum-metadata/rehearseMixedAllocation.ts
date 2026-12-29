@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { mixedAllocationControlMain } from '../ops/ethereumMixedAllocationControl.ts';
 import { parseEthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
-import { mixedAllocationHash, validateMixedAllocationDefinition, type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
+import { mixedAllocationHash, mixedReleaseBlockData, mixedReleaseBlockHash, validateMixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
+import { mainnet111kArtists } from '../../shared/ethereum/mainnet111kArtists.ts';
 import { build } from 'esbuild';
 import { Log, LogLevel, Miniflare, type MiniflareOptions } from 'miniflare';
 import { unstable_splitSqlQuery } from 'wrangler';
@@ -18,7 +19,7 @@ import { mixedAllocationScope, type MixedAllocationMaintenanceResult } from '../
 import { getRevealCatalog, getSupportedRevealCatalogVersions } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import artworkTemplate from './templates/artwork.json';
 import { inspectMixedAllocation } from './mixedAllocation.ts';
-import { buildMixedReleasePackage } from './mixedReleasePackage.ts';
+import { buildMixedReleasePackage, type MixedPackageInput } from './mixedReleasePackage.ts';
 import { revealCatalogPackageHash } from '../../shared/ethereum/revealCatalogPackage.ts';
 import { buildRevealCatalogHistory, encodeRevealCatalog } from './revealCatalogHistory.ts';
 
@@ -28,9 +29,7 @@ type Inventory = { revision: number; free: number; reserved: number; frozen: num
 type Snapshot = { inventory: Inventory; fingerprint: string; ready: number; hatched: number };
 type Stage = { metadataStaged: number; generationSeeded: number; phase: string };
 
-type FixtureRelease = Pick<Release, 'predecessor' | 'targetCatalog' | 'ownerSupplement' | 'collectionBlocks'> & { definition: MixedAllocationDefinition };
-
-async function createMixedFixture(release: FixtureRelease) {
+async function createMixedFixture(release: MixedPackageInput) {
   const versions = new Set(release.definition.version === 1 ? ['111k-v8'] : getSupportedRevealCatalogVersions());
   versions.add(release.predecessor.catalogVersion);
   versions.delete(release.targetCatalog.catalogVersion);
@@ -41,13 +40,17 @@ async function createMixedFixture(release: FixtureRelease) {
   });
   const legacy = release.definition.version === 1;
   const descriptor = legacy ? release.definition.target : release.definition.predecessor;
+  const artists = release.predecessorArtists ?? mainnet111kArtists;
   const bindings: Record<string, unknown> = {
     'revealCatalog.json': descriptor,
     'revealCatalogCurrent.json': encodeRevealCatalog(legacy ? release.targetCatalog : release.predecessor, descriptor),
     'revealCatalogHistory.json': buildRevealCatalogHistory(ancestors.filter(catalog =>
       Number(catalog.catalogVersion.slice(6)) < Number(descriptor.catalogVersion.slice(6)))),
     'ownerHatchingCatalog.json': release.ownerSupplement,
+    'mainnet111kArtists.json': artists.mapping.source,
+    'mainnet111kArtistOverrides.json': artists.mapping.overrides,
     'collection-blocks.json': legacy ? release.collectionBlocks : { ...release.collectionBlocks,
+      source: release.predecessor.source, ranges: mixedReleaseBlockData(release.collectionBlocks, descriptor).ranges,
       catalogs: release.collectionBlocks.catalogs.filter(entry =>
         Number(entry.catalogVersion.slice(6)) <= Number(descriptor.catalogVersion.slice(6))) },
   };
@@ -59,9 +62,10 @@ async function createMixedFixture(release: FixtureRelease) {
     bundle: true, write: false, target: 'es2022', platform: 'neutral', format: 'esm', external: ['cloudflare:workers', 'node:*'],
     plugins: [{
       name: 'local-candidate-catalog', setup(plugin) {
-        plugin.onLoad({ filter: /\/(?:revealCatalog(?:Current|History)?|ownerHatchingCatalog|collection-blocks)\.json$/ }, args => ({
-          loader: 'json', contents: JSON.stringify(bindings[basename(args.path)]),
-        }));
+        plugin.onLoad({ filter: /\.json$/ }, args => {
+          const name = basename(args.path);
+          if (Object.hasOwn(bindings, name)) return { loader: 'json', contents: JSON.stringify(bindings[name]) };
+        });
       }
     }]
   });
@@ -103,9 +107,11 @@ async function fixtureRegistry(runtime: Miniflare, root: string) {
   return db;
 }
 
-export async function rehearsePreparedMixedRelease(release: FixtureRelease) {
+export async function rehearsePreparedMixedRelease(release: MixedPackageInput) {
   const { definition } = release;
   if (definition.version !== 2) throw new Error('Reusable rehearsal requires a prepared mixed release.');
+  const pkg = buildMixedReleasePackage(release);
+  const packageSha256 = revealCatalogPackageHash(pkg);
   const { runtime, root, request, restart } = await createMixedFixture(release);
   const dir = await mkdtemp(join(tmpdir(), 'mixed-rehearsal-'));
   try {
@@ -121,11 +127,12 @@ export async function rehearsePreparedMixedRelease(release: FixtureRelease) {
     if (upgraded) await db.prepare(`UPDATE ethereum_reveal_deployments SET revision=3,catalog_revision=1,effective_catalog_version=?,
       effective_catalog_sha256=?,catalog_update_id=NULL,catalog_update_started_at_ms=NULL`)
       .bind(definition.predecessor.catalogVersion, definition.predecessor.manifestSha256).run();
-    await request('seed');
+    assert.deepEqual(await request<unknown>('seed'), {
+      artistsSha256: (release.predecessorArtists ?? mainnet111kArtists).sha256,
+      collectionBlocksSha256: mixedReleaseBlockHash(release.collectionBlocks, definition.predecessor),
+    });
     await request('seed-metadata');
     const assignments = await request<string>('assignment-fingerprint');
-    const pkg = buildMixedReleasePackage(release);
-    const packageSha256 = revealCatalogPackageHash(pkg);
     const identity = { batchId: scope.batchId, deploymentId: scope.deploymentId, expectedRevision: upgraded ? 3 : 2,
       definitionSha256: mixedAllocationHash(definition), packageSha256 };
     await assert.rejects(request('stage-package', { ...identity, packageSha256: '0'.repeat(64), pkg }), /checksum/);

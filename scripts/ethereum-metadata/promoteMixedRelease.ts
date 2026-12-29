@@ -6,7 +6,7 @@ import { MIXED_MAINNET_BATCH_ID, MIXED_ALLOCATION_DEFINITION_SHA256, MIXED_OWNER
 import { mixedAllocationCounts, mixedAllocationHash, mixedReleaseBlockHash, validateMixedAllocationDefinition, type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { readOptionalFile } from '../shared/recoverableFileSet.ts';
 import { withRevealAssetImportLock } from './assetImport.ts';
-import { catalogArchivePath, readCatalogArchive } from './catalogArchive.ts';
+import { catalogArchivePath, checkPinnedCatalogBlocks, readCatalogArchive, readCatalogOriginal } from './catalogArchive.ts';
 import { validateOwnerHatchingCatalog } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { validateRevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
 import { sha256 } from './catalog.ts';
@@ -31,7 +31,7 @@ function archivedSourcePath(version: string) {
 }
 
 async function archivedInput(version: string, normalizedPath?: string) {
-  if (Number(version.slice(6)) >= 9) return (await readOptionalFile(join(archive(version), 'original-input.json')))?.toString('utf8');
+  if (Number(version.slice(6)) >= 9) return readCatalogOriginal(archive(version));
   try { return (await readCatalogArchive(normalizedPath ?? archivedSourcePath(version))).toString('utf8'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -115,6 +115,10 @@ export async function mixedReleaseFileCommand(command: string, args: string[]) {
       const { definition } = release;
       if (definition.version !== 2 || definition.batchId === MIXED_MAINNET_BATCH_ID ||
         mixedAllocationHash(definition) !== values['definition-sha256']) throw new Error('Mixed release differs from reviewed definition.');
+      await checkPinnedCatalogBlocks(archive(definition.target.catalogVersion), async () => {
+        const { packagedCollectionBlocks } = await import('./mixedReleasePackage.ts');
+        return pretty(packagedCollectionBlocks(release.collectionBlocks, definition.target, release.targetCatalog.source));
+      });
       const registry: unknown = await json(registryPath);
       if (!Array.isArray(registry)) throw new Error('Invalid installed mixed release registry.');
       let installed = false;
