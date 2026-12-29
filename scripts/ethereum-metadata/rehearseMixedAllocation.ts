@@ -332,9 +332,8 @@ async function rehearseMixedAllocation(release: Release) {
     while ((await request<Publication>('publish-page')).published < 424) {}
     await restart();
     operation = await request('operation/verify');
-    assert.equal(operation.verificationPasses, 0);
-    assert.equal(operation.verificationInProgress, true);
-    while (operation.verificationInProgress) operation = await request('operation/verify');
+    assert.equal(operation.verificationPasses, 1);
+    assert.equal(operation.verificationInProgress, false);
     assert.equal(operation.phase, 'observing');
     await assert.rejects(request('operation/complete'), /scheduler interval/);
     await request('advance-clock');
@@ -351,8 +350,9 @@ async function rehearseMixedAllocation(release: Release) {
     assert.equal(operation.retrying, 0);
     assert.equal(await request('owner-claim', { kind: 'painting', signature }), painting);
     await restart();
-    do { operation = await request('operation/verify'); } while (operation.verificationInProgress);
-    assert.equal(operation.verificationPasses, 3);
+    operation = await request('operation/verify');
+    assert.equal(operation.verificationInProgress, false);
+    assert.equal(operation.verificationPasses, 2);
     await failTransition('NEW.catalog_update_id IS NULL');
     await assert.rejects(async () => {
       for (let page = 0; page < 1000 && !operation.complete; page++) operation = await request('operation/complete');
@@ -361,13 +361,30 @@ async function rehearseMixedAllocation(release: Release) {
     assert.equal((await request<MixedAllocationMaintenanceResult>('operation/status')).complete, false);
     await unlock();
     await restart();
-    assert.equal((await request<MixedAllocationMaintenanceResult>('operation/complete')).complete, true);
-    assert.equal((await request<MixedAllocationMaintenanceResult>('operation/complete')).complete, true);
+    operation = await request('operation/complete', { signature });
+    assert.equal(operation.complete, true);
+    assert.equal(operation.phase, 'complete');
+    assert.equal(operation.verificationInProgress, true);
+    assert.equal(operation.hatched, 3);
     assert.deepEqual(await registry(), { state: 'active', revision: 7, catalog_update_id: null, catalog_revision: 2 });
+    await restart();
+    assert.equal((await request<Publication>('publish-page')).published, 424);
+    operation = await request('operation/verify', { expectedReads: 1 });
+    assert.equal(operation.complete, true);
+    assert.equal(operation.verificationInProgress, false);
+    assert.equal(operation.verificationPasses, 2);
+    assert.equal((await request<MixedAllocationMaintenanceResult>('operation/complete')).complete, true);
     const audit = await request<{ verification_passes: number }>('complete-audit');
-    assert.equal(audit.verification_passes, 3);
+    assert.equal(audit.verification_passes, 2);
     const final = await request<Snapshot>('snapshot');
-    assert.deepEqual([final.ready, final.hatched], [422, 2]);
+    assert.deepEqual([final.ready, final.hatched], [421, 3]);
+    await request('advance-clock');
+    for (let offset = 0; offset < 424; offset += 16) {
+      operation = await request('operation/verify', { expectedReads: Math.min(16, 424 - offset) });
+      assert.equal(operation.verificationInProgress, offset + 16 < 424);
+    }
+    assert.equal(operation.verificationPasses, 3);
+    await request('complete-audit');
     const next = await request<{ catalogVersion: string; manifestSha256: string }>('later-catalog');
     const laterDb = await runtime.getD1Database('OPS_DB');
     await laterDb.prepare("UPDATE ethereum_reveal_deployments SET revision=8,catalog_update_id='fixture-next',catalog_update_started_at_ms=8").run();

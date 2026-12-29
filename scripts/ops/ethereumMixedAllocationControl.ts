@@ -139,7 +139,7 @@ async function runCommand(command: Command, initial: Result, send: (action: Acti
     } else if (r.complete && r.published === r.readyCount && !r.pendingEnrichment && !r.retrying && !r.verificationInProgress) return r;
     if (r.complete && (r.pendingEnrichment || r.retrying)) {
       await sleep(1_000);
-      r = await send('status');
+      r = await send(command === 'verify' || r.verificationInProgress ? 'verify' : 'status');
       continue;
     }
     if (r.phase === 'observing' && r.observationUntilMs !== null && now() < r.observationUntilMs) {

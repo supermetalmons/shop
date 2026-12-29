@@ -14,6 +14,7 @@ import { fetchRevealAttributePayload, MAX_REVEAL_METADATA_BYTES, readPublishedRe
 import { REVEAL_ARTWORK_COUNT, revealRandomInteger } from './ethereumRevealCatalog.js';
 import { scanCanonicalMetadata } from './ethereumRevealCatalogReader.js';
 import { readRevealArtistAnnotation } from './ethereumRevealArtistAnnotations.js';
+import { hasHatchVerificationPass, MixedHatchVerification, type HatchVerificationRow } from './ethereumMixedHatchVerification.js';
 import type { EthereumOwnerHatchingReader } from './ethereumOwnerHatchingReader.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 
@@ -64,13 +65,14 @@ export function ownerHatchingProgress(deploymentId: string, row: Preparation, re
 
 export class EthereumOwnerHatchingOperations {
   private readonly mixedReleaseSha256?: string;
+  private readonly verification?: MixedHatchVerification;
 
   constructor(private readonly options: Options, private readonly mixed?: MixedAllocationInput) {
     if (mixed) {
       validateRevealAssetCatalog(mixed.targetCatalog, mixed.definition.target);
       this.mixedReleaseSha256 = mixedAllocationHash(mixed.definition);
     }
-    options.transaction(() => {
+    this.verification = options.transaction(() => {
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_preparations (
         batch_id TEXT PRIMARY KEY,request_json TEXT NOT NULL,block_number INTEGER NOT NULL,block_hash TEXT NOT NULL,
         total INTEGER NOT NULL,scanned INTEGER NOT NULL DEFAULT 0,catalog_revision INTEGER NOT NULL,
@@ -91,6 +93,7 @@ export class EthereumOwnerHatchingOperations {
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_activation_candidates (
         batch_id TEXT NOT NULL REFERENCES owner_hatching_activation(batch_id),position INTEGER NOT NULL,token_id TEXT NOT NULL,
         live INTEGER CHECK(live IN (0,1)),PRIMARY KEY(batch_id,position),UNIQUE(batch_id,token_id))`);
+      return mixed ? new MixedHatchVerification(options.sql) : undefined;
     });
   }
 
@@ -159,7 +162,8 @@ export class EthereumOwnerHatchingOperations {
       if (request.action === 'complete') {
         row = this.read(request.batchId);
         const status = this.status(deployment, request.batchId);
-        if (row.verification_passes >= 2 && this.restartMixedVerification(status, row.verification_hatched ?? null)) {
+        if (this.verification && row.verification_passes >= 2 && this.needsMixedVerification(row, status)) {
+          this.options.sql.exec("UPDATE owner_hatching_preparations SET verification_cursor='0' WHERE batch_id=?", row.batch_id);
           await this.options.wake();
           return this.status(deployment, request.batchId);
         }
@@ -528,31 +532,46 @@ export class EthereumOwnerHatchingOperations {
     if (activated) await this.options.wake();
   }
 
-  private restartMixedVerification(status: OwnerHatchingMaintenanceResult, expectedHatches: number | null = status.hatched): boolean {
-    if (!this.mixed) return false;
+  private mixedPublicationPending(status: OwnerHatchingMaintenanceResult): boolean {
     if (status.conflicts || status.failedEnrichment) throw new Error('Mixed publication or enrichment conflicts require inspection.');
-    if (!status.retrying && !status.pendingEnrichment) {
-      if (status.published !== status.readyCount) throw new Error('Mixed owner publication count is inconsistent.');
-      if (status.hatched === expectedHatches) return false;
-    }
-    this.options.sql.exec('UPDATE owner_hatching_preparations SET verification_cursor=? WHERE batch_id=?', '0', status.batchId);
-    return true;
+    if (status.retrying || status.pendingEnrichment) return true;
+    if (status.published !== status.readyCount) throw new Error('Mixed owner publication count is inconsistent.');
+    return false;
+  }
+
+  private needsMixedVerification(row: Preparation, status: OwnerHatchingMaintenanceResult) {
+    return this.mixedPublicationPending(status) || row.verification_hatched !== status.hatched ||
+      !!this.verification?.page(row.batch_id, row.verification_passes, false).length;
+  }
+
+  confirmMixedRelease(deployment: EthereumRevealDeployment) {
+    if (!this.mixed || !this.verification || deployment.catalogUpdateId != null) throw new Error('Mixed registry release is unconfirmed.');
+    const row = this.read(this.mixed.batchId);
+    if (row.phase !== 'complete' || row.verification_cursor !== null) return;
+    if (!this.needsMixedVerification(row, this.status(deployment, row.batch_id))) this.verification.clear(row.batch_id);
   }
 
   private async verify(deployment: EthereumRevealDeployment, row: Preparation, request: SavedRequest): Promise<void> {
     const status = this.status(deployment, row.batch_id);
     if (!['publishing', 'observing', 'complete'].includes(row.phase) ||
       request.readyCount !== 0 && !this.options.store.catalogUpdate.ownerHatching.reader.batchStatus(row.batch_id)) throw new Error('Owner hatching has not activated.');
-    if (this.restartMixedVerification(status) || this.enrichmentPending(status)) { await this.options.wake(); return; }
-    if (status.published !== request.readyCount || status.retrying || status.conflicts) {
+    const progress = this.verification;
+    const pending = progress && this.mixedPublicationPending(status);
+    if (!progress && this.enrichmentPending(status)) { await this.options.wake(); return; }
+    if (!progress && (status.published !== request.readyCount || status.retrying || status.conflicts)) {
       if (row.phase === 'complete') throw new Error('Owner hatching publication verification failed.');
       await this.options.wake();
       return;
     }
     if (row.phase !== 'complete' && row.verification_passes >= 1 && row.observation_until_ms !== null && Date.now() < row.observation_until_ms) return;
-    const cursor = this.mixed && row.verification_hatched !== status.hatched ? 0 : Number(row.verification_cursor ?? 0);
-    const tokens = this.options.sql.exec<{ token_id: string }>(`SELECT token_id FROM owner_hatching_tokens WHERE batch_id=?
-      AND CAST(token_id AS INTEGER)>? ORDER BY CAST(token_id AS INTEGER) LIMIT 16`, row.batch_id, cursor).toArray();
+    const repair = progress && row.verification_passes >= 2 &&
+      (row.phase === 'observing' && (pending || row.verification_cursor !== null || row.verification_hatched !== status.hatched) ||
+        row.phase === 'complete' && hasHatchVerificationPass(this.options.sql, row.batch_id, row.verification_passes)) &&
+      !hasHatchVerificationPass(this.options.sql, row.batch_id, row.verification_passes + 1);
+    const pass = row.verification_passes + (repair ? 0 : 1);
+    const page = progress?.page(row.batch_id, pass);
+    const tokens = page ?? this.options.sql.exec<{ token_id: string }>(`SELECT token_id FROM owner_hatching_tokens WHERE batch_id=?
+      AND CAST(token_id AS INTEGER)>? ORDER BY CAST(token_id AS INTEGER) LIMIT 16`, row.batch_id, Number(row.verification_cursor ?? 0)).toArray();
     const currentMetadata = (tokenId: string) => readRevealArtistAnnotation(this.options.sql, tokenId)
       ? this.options.store.catalogUpdate.reader.canonicalMetadata([tokenId])[0]
       : this.options.store.catalogUpdate.ownerHatching.reader.canonical(tokenId);
@@ -572,21 +591,23 @@ export class EthereumOwnerHatchingOperations {
           if (createHash('sha256').update(bytes).digest('hex') !== targetSha256) error = 'Public owner hatching metadata verification did not match.';
         } catch { error = 'Public owner hatching metadata could not be verified.'; }
       }
-      return { tokenId, metadataRevision, error };
+      return { tokenId, metadataRevision, targetSha256, error };
     }));
     await this.options.requireCurrent();
-    let superseded = false;
-    for (const value of verified) {
-      if (currentMetadata(value.tokenId)?.metadataRevision !== value.metadataRevision) superseded = true;
-      else if (value.error) throw new Error(value.error);
+    const checked: HatchVerificationRow[] = [];
+    for (const [index, value] of verified.entries()) {
+      const current = currentMetadata(value.tokenId);
+      if (current?.metadataRevision !== value.metadataRevision || current.targetSha256 !== value.targetSha256) {
+        if (progress) continue;
+        if (row.phase === 'complete') throw new Error('Owner hatching metadata changed during verification; retry the page.');
+        return;
+      }
+      if (value.error) throw new Error(value.error);
+      if (page) checked.push(page[index]);
     }
     const latest = this.status(deployment, row.batch_id);
-    if (this.restartMixedVerification(latest, status.hatched) || this.enrichmentPending(latest)) { await this.options.wake(); return; }
-    if (superseded) {
-      if (!this.mixed && row.phase === 'complete') throw new Error('Owner hatching metadata changed during verification; retry the page.');
-      return;
-    }
-    if (this.mixed && tokens.length < 16) this.options.store.catalogUpdate.mixed.verify(row.batch_id);
+    const waiting = progress ? this.mixedPublicationPending(latest) : this.enrichmentPending(latest);
+    if (waiting && !progress) { await this.options.wake(); return; }
     const pools = this.options.store.catalogUpdate.reader.pools();
     const assigned = this.options.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM assignments').toArray()[0].count;
     const counts = this.options.sql.exec<{ tokens: number; targets: number; grails: number; fresh: number; used_fresh: number;
@@ -609,10 +630,25 @@ export class EthereumOwnerHatchingOperations {
       const current = this.read(row.batch_id);
       if (current.verification_cursor !== row.verification_cursor || current.verification_passes !== row.verification_passes ||
         current.phase !== row.phase || current.verification_hatched !== row.verification_hatched) return;
-      if (this.mixed) this.options.sql.exec('UPDATE owner_hatching_preparations SET verification_hatched=? WHERE batch_id=?', status.hatched, row.batch_id);
-      if (tokens.length === 16) {
+      if (progress) {
+        progress.record(row.batch_id, pass, checked);
+        if (waiting || progress.page(row.batch_id, pass, false).length) {
+          this.options.sql.exec("UPDATE owner_hatching_preparations SET verification_cursor='0' WHERE batch_id=?", row.batch_id);
+          return;
+        }
+        this.options.store.catalogUpdate.mixed.verify(row.batch_id);
+        this.options.sql.exec('UPDATE owner_hatching_preparations SET verification_hatched=?,verification_cursor=NULL WHERE batch_id=?',
+          latest.hatched, row.batch_id);
+        if (repair) {
+          if (row.phase === 'complete' && deployment.catalogUpdateId !== row.batch_id) progress.clear(row.batch_id);
+          return;
+        }
+        if (row.phase === 'complete' || pass === 1) progress.clear(row.batch_id);
+      } else if (tokens.length === 16) {
         this.options.sql.exec('UPDATE owner_hatching_preparations SET verification_cursor=? WHERE batch_id=?', tokens.at(-1)!.token_id, row.batch_id);
-      } else if (row.phase === 'complete') {
+        return;
+      }
+      if (row.phase === 'complete') {
         this.options.sql.exec(`UPDATE owner_hatching_preparations SET verification_cursor=NULL,verification_passes=verification_passes+1
           WHERE batch_id=?`, row.batch_id);
       } else {
@@ -620,6 +656,7 @@ export class EthereumOwnerHatchingOperations {
           phase='observing',observation_until_ms=COALESCE(observation_until_ms,?) WHERE batch_id=?`, Date.now() + 300_000, row.batch_id);
       }
     });
+    if (waiting) await this.options.wake();
   }
 
   private enrichmentPending(status: OwnerHatchingMaintenanceResult): boolean {

@@ -1,0 +1,47 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-chair-nft-2-v23-20261229",
+  "definitionSha256": "9266fb06e8d66e7afe37b7b22b7f74c6e47ce782b815855188dced9116ad9a2a",
+  "packageSha256": "5621f44b3dc8ebbc29581435ba3802ec2fc7ff4abca6bd61083e5535d6674153",
+  "sourceSha256": "38bf25b85ca2a411f28370498ec029ecbfe73c481fb85ba6799e935a5f6a930f",
+  "predecessor": {
+    "catalogVersion": "111k-v22",
+    "manifestSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9"
+  },
+  "target": {
+    "catalogVersion": "111k-v23",
+    "manifestSha256": "70572fa522e6c85aa2ee511fc9eecb9f48b0bcffb18f1b2ae16dc29afa48ae57"
+  },
+  "preassignedCount": 1001,
+  "totalCount": 2003,
+  "ordinaryCount": 0,
+  "readyCount": 1001,
+  "futureCount": 1002,
+  "originalRevision": 51,
+  "sourceCatalogRevision": 15,
+  "observationUntilMs": 1798554797635,
+  "collectionBlocksFileSha256": "25f4b0c3f1a21cf709ee1d000cf54bacab4ce5a734d06d0da7db95289a4f435d",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "b2c7d0859b810b205d34322e5dc8cb40eed60d0c6f5645f859131a4bdd07c005",
+      "families": [
+        "paintings"
+      ],
+      "rows": 159147
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "9266fb06e8d66e7afe37b7b22b7f74c6e47ce782b815855188dced9116ad9a2a",
+    "checkedAt": "2026-12-29T13:48:31.151Z",
+    "traitSources": 2003,
+    "mediaObjects": 2003
+  },
+  "applyMedia": {
+    "definitionSha256": "9266fb06e8d66e7afe37b7b22b7f74c6e47ce782b815855188dced9116ad9a2a",
+    "checkedAt": "2026-12-29T13:51:12.468Z",
+    "traitSources": 2003,
+    "mediaObjects": 2003
+  }
+}

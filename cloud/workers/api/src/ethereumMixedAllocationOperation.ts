@@ -9,6 +9,7 @@ import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 import { EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
 import { requireCompletedReleaseProof, reserveBundledCatalog } from './ethereumRevealPackages.js';
 import { ownerHatchingProgress, type Preparation, type EthereumOwnerHatchingOperations } from './ethereumOwnerHatchingOperations.js';
+import { hasHatchVerificationPass } from './ethereumMixedHatchVerification.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
 type Journal = { revision: number; sourceRevision: number; releaseHash: string; cancelled?: true };
@@ -159,9 +160,13 @@ export class EthereumMixedAllocationOperation {
       if (snapshot.batch_ready !== readyCount - safe.hatched) throw new Error('Mixed batch ready count is inconsistent.');
       readyListMatched = sha256Text(snapshot.ids) === request.readyListSha256;
     }
-    return { ...safe, complete: safe.complete && registry.catalogUpdateId !== this.release.batchId,
+    const complete = safe.complete && registry.catalogUpdateId !== this.release.batchId;
+    const retainedPass = complete && row !== undefined &&
+      this.host.sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owner_hatching_verification'").toArray().length > 0 &&
+      hasHatchVerificationPass(this.host.sql, row.batch_id, row.verification_passes);
+    return { ...safe, complete,
       ...(readyListMatched === undefined ? {} : { readyListMatched }),
-      verificationInProgress: verificationCursor !== null || row?.verification_hatched != null && row.verification_hatched !== safe.hatched,
+      verificationInProgress: retainedPass || verificationCursor !== null || row?.verification_hatched != null && row.verification_hatched !== safe.hatched,
       verificationPasses: row?.verification_passes ?? 0, generationSeeded: work?.seeded ?? 0,
       futureCount, registryRevision: registry.revision, catalogRevision: registry.catalogRevision!, catalogUpdateId: registry.catalogUpdateId ?? null,
       targetVersion: target.catalogVersion, targetSha256: target.manifestSha256, sourceSha256, ...(remainingCleanup === undefined ? {} : { remainingCleanup }) };
@@ -211,10 +216,11 @@ export class EthereumMixedAllocationOperation {
       };
       requireReleased(registry);
       if (request.action === 'verify') {
-        const operations = this.host.operations(registry, async () => requireReleased(await this.current()));
+        const operations = this.host.operations(registry, async () => {
+          registry = await this.current();
+          requireReleased(registry);
+        });
         await operations.run(registry, { ...request, action: 'verify' });
-        registry = await this.current();
-        requireReleased(registry);
       }
       return this.describe(request, registry, journal);
     }
@@ -285,7 +291,11 @@ export class EthereumMixedAllocationOperation {
       registry = await this.transition('claimed', journal);
       phase = this.registryPhase(registry, journal);
     }
-    if (result.complete && phase === 'mirrored') registry = await this.transition('mirrored', journal);
+    if (result.complete && phase === 'mirrored' && result.verificationCursor === null && !result.retrying && !result.pendingEnrichment) {
+      registry = await this.transition('mirrored', journal);
+      if (this.registryPhase(registry, journal) !== 'released') throw new Error('Mixed registry release is unconfirmed.');
+      operations.confirmMixedRelease(registry);
+    }
     return this.describe(request, registry, journal);
   }
 }

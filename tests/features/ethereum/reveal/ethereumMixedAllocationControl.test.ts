@@ -335,16 +335,17 @@ test('the completed journal can audit a previous release while the registry belo
   assert.deepEqual(actions, ['status','status','verify']);
 });
 
-test('apply finishes a fresh audit after a holder hatches between status and completion', async t => {
+test('apply repairs claims during cleanup and registry release without counting another pass', async t => {
   const path = await journalPath(t);
   const healthy = status({ phase: 'observing', verificationPasses: 2, registryRevision: 11, catalogRevision: 2,
     catalogUpdateId: MIXED_MAINNET_BATCH_ID });
   const pending = { ...healthy, published: 423, retrying: 1, verificationInProgress: true };
-  const audited = { ...healthy, verificationPasses: 3 };
+  const audited = { ...healthy, hatched: healthy.hatched + 1 };
   const completed = { ...audited, phase: 'complete' as const, complete: true, catalogUpdateId: null, registryRevision: 12 };
   const steps = [
     ['status', healthy], ['complete', pending], ['verify', pending], ['verify', audited],
-    ['complete', { ...completed, verificationInProgress: true }], ['verify', { ...completed, verificationPasses: 4 }],
+    ['complete', { ...completed, verificationInProgress: true, hatched: audited.hatched + 1, published: 423, retrying: 1 }],
+    ['verify', { ...completed, hatched: audited.hatched + 1 }],
   ] as const;
   let i = 0;
   const result = await mixedAllocationControlMain(['apply','--expected-revision','9','--write','--journal',path], {
@@ -356,10 +357,11 @@ test('apply finishes a fresh audit after a holder hatches between status and com
     },
   });
   assert.equal(result.complete, true);
+  assert.equal(result.verificationPasses, 2);
   assert.equal(i, steps.length);
 });
 
-test('historical verification waits for republished metadata and a subsequent healthy pass', async t => {
+test('historical verification keeps checking during republication and requires a subsequent healthy pass', async t => {
   const path = await journalPath(t);
   const done = status({ phase: 'complete', complete: true, verificationPasses: 2, registryRevision: 12, catalogRevision: 2 });
   const pending = { ...done, verificationPasses: 3, published: 423, retrying: 1 };
@@ -371,7 +373,7 @@ test('historical verification waits for republished metadata and a subsequent he
     transport: async request => { actions.push(request.action); return replies.shift()!; },
   });
   assert.equal(result.verificationPasses, 4);
-  assert.deepEqual(actions, ['status','verify','status','verify']);
+  assert.deepEqual(actions, ['status','verify','verify','verify']);
 });
 
 test('mainnet requires explicit selection and a different Sepolia storefront cannot use a reviewed release', async t => {

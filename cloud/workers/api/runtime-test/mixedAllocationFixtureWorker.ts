@@ -40,7 +40,8 @@ const fixtureRpcEnv = { ETHEREUM_111K_CHAIN_ID: String(deployment.chainId), ALCH
 const nativeNow = Date.now;
 let clockOffset = 0;
 Date.now = () => nativeNow() + clockOffset;
-type FixtureRequest = { packageSha256?: string; expectedRevision?: number; definitionSha256?: string; offset?: number; signature?: string; kind?: 'animated' | 'painting' };
+type FixtureRequest = { packageSha256?: string; expectedRevision?: number; definitionSha256?: string; offset?: number;
+  signature?: string; kind?: 'animated' | 'painting'; expectedReads?: number };
 type FixtureChain = { reorg: number; head: number; clock_offset: number; redeemed_token: string | null };
 const blockHash = (reorg: number, block: number) => `0x${(reorg * 10000 + block).toString(16).padStart(64, '0')}`;
 
@@ -52,6 +53,8 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
   private readonly choices: number[] = [];
   private readonly operations!: EthereumOwnerHatchingOperations;
   private readonly registry: EthereumMixedAllocationOperation | undefined;
+  private claimDuringRelease?: string;
+  private metadataReads = 0;
 
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, env);
@@ -75,16 +78,34 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     if (this.definition.version === 2 && !staged) return;
     const release = staged ? { ...staged, batchId } : { batchId, definition: this.definition,
       targetCatalog: getRevealCatalog(this.definition.target.catalogVersion, this.definition.target.manifestSha256)! };
+    const metadata = this.definition.version === 1 ? {
+      get: (key: string) => { this.metadataReads++; return env.ETHEREUM_REVEAL_METADATA.get(key); },
+    } : env.ETHEREUM_REVEAL_METADATA;
     const operations = (requireCurrent: (expected?: number) => Promise<void>) => new EthereumOwnerHatchingOperations({
-      env: { ...env, ...fixtureRpcEnv } as unknown as Env, sql: ctx.storage.sql, store: this.store, transaction,
+      env: { ...env, ...fixtureRpcEnv, ETHEREUM_REVEAL_METADATA: metadata } as unknown as Env, sql: ctx.storage.sql, store: this.store, transaction,
       recover: async ids => this.store.frozen(ids).length === ids.length, requireCurrent, wake: async () => {},
     }, release);
     this.operations = operations(async revision => { if (revision !== undefined) assert.equal(revision, deployment.revision); });
     if (ctx.id.equals(env.POOL.idFromName(`${deployment.chainId}:${deployment.contractAddress}`))) {
-      this.registry = new EthereumMixedAllocationOperation({ db: env.OPS_DB, storage: ctx.storage, sql: ctx.storage.sql,
+      const db = this.definition.version === 1 ? this.registryWithClaim(env.OPS_DB) : env.OPS_DB;
+      this.registry = new EthereumMixedAllocationOperation({ db, storage: ctx.storage, sql: ctx.storage.sql,
         operations: (_current, requireCurrent) => operations(requireCurrent),
       }, release);
     }
+  }
+
+  private registryWithClaim(db: D1Database) {
+    return { prepare: (query: string) => {
+      const statement = db.prepare(query);
+      const signature = this.claimDuringRelease;
+      if (!signature || !query.includes('SET catalog_update_id=NULL')) return statement;
+      return { bind: (...args: unknown[]) => ({ first: async () => {
+        const row = await statement.bind(...args).first();
+        assert.ok(row);
+        await this.claim('painting', signature, 1);
+        return row;
+      } }) };
+    } } as D1Database;
   }
 
   private run(action: OwnerHatchingMaintenanceRequest['action'], expectedRevision = deployment.revision, definitionSha256?: string, packageSha256?: string) {
@@ -332,9 +353,9 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     };
   }
 
-  private async claim(kind: 'animated' | 'painting', signature: string) {
+  private async claim(kind: 'animated' | 'painting', signature: string, offset = 0) {
     const { token_id: tokenId, grail_asset_id: assetId } = this.sql.exec<{ token_id: string; grail_asset_id: number }>(
-      'SELECT token_id,grail_asset_id FROM owner_hatching_tokens WHERE batch_id=? AND grail_category=? ORDER BY CAST(token_id AS INTEGER) LIMIT 1', batchId, kind).one();
+      'SELECT token_id,grail_asset_id FROM owner_hatching_tokens WHERE batch_id=? AND grail_category=? ORDER BY CAST(token_id AS INTEGER) LIMIT 1 OFFSET ?', batchId, kind, offset).one();
     await authorizeOwnerHatch({ ...this.env, ...fixtureRpcEnv } as unknown as Env, deployment, tokenId, signature);
     const result = this.update.ownerHatching.hatch(tokenId);
     assert.equal(result.kind, 'hatched');
@@ -389,7 +410,14 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         clockOffset = state.clock_offset;
         globalThis.fetch = this.fixtureFetch(state);
       }
-      if (path.startsWith('operation/')) return Response.json(await this.run(path.slice('operation/'.length) as OwnerHatchingMaintenanceRequest['action'], input.expectedRevision, input.definitionSha256, input.packageSha256));
+      if (path.startsWith('operation/')) {
+        this.claimDuringRelease = path === 'operation/complete' ? input.signature : undefined;
+        this.metadataReads = 0;
+        const operation = await this.run(path.slice('operation/'.length) as OwnerHatchingMaintenanceRequest['action'],
+          input.expectedRevision, input.definitionSha256, input.packageSha256);
+        if (input.expectedReads !== undefined) assert.equal(this.metadataReads, input.expectedReads);
+        return Response.json(operation);
+      }
       switch (path) {
         case 'claim-package': {
           const { token_id, grail_category, grail_asset_id } = this.sql.exec<{ token_id: string; grail_category: string; grail_asset_id: number }>(
@@ -508,7 +536,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         }
         case 'activation-draw': result = hash(JSON.stringify(this.sql.exec('SELECT token_id FROM owner_hatching_activation_candidates WHERE batch_id=? ORDER BY position', batchId).toArray())); break;
         case 'complete-audit': {
-          for (const table of ['owner_hatching_candidates', 'owner_hatching_trait_staging', 'owner_hatching_activation_candidates']) {
+          for (const table of ['owner_hatching_candidates', 'owner_hatching_trait_staging', 'owner_hatching_activation_candidates', 'owner_hatching_verification']) {
             assert.equal(this.sql.exec(`SELECT 1 FROM ${table} WHERE batch_id=? LIMIT 1`, batchId).toArray().length, 0);
           }
           assert.equal(this.sql.exec("SELECT 1 FROM reveal_catalog_free WHERE generation='local-base' LIMIT 1").toArray().length, 0);

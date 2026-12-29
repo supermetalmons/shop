@@ -156,6 +156,7 @@ for (const [version, predecessor, artist, expected] of [
   }],
   ['111k-v21', '111k-v20', 'Jim Spindle', { Cows: 1111 }],
   ['111k-v22', '111k-v21', 'parker ito', { 'Cigarettes Look Like 1s': 2222, PreFellas: 3333 }],
+  ['111k-v23', '111k-v22', 'parker ito', { 'Chair NFT 2: At Eternity’s Gate': 2003 }],
 ] as const) {
   test(`${version} blocks credit ${artist} through mainnet crate reveals and holder hatches`, () => {
     const catalog = getRevealCatalog(version)!;

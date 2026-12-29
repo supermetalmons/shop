@@ -454,5 +454,37 @@
         "pool": "quota-1"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-chair-nft-2-v23-20261229",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "38bf25b85ca2a411f28370498ec029ecbfe73c481fb85ba6799e935a5f6a930f",
+    "predecessor": {
+      "catalogVersion": "111k-v22",
+      "manifestSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9"
+    },
+    "target": {
+      "catalogVersion": "111k-v23",
+      "manifestSha256": "70572fa522e6c85aa2ee511fc9eecb9f48b0bcffb18f1b2ae16dc29afa48ae57"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "f55b3b98c38c13f2f08681407c84edc6edbb2c9816acc3983c5f3e7297ad7edc",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Chair NFT 2: At Eternity’s Gate",
+        "firstId": 88165,
+        "lastId": 90167,
+        "ownerCount": 1001,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

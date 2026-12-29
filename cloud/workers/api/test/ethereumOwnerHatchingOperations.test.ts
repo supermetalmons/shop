@@ -40,7 +40,9 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys=ON');
   database.exec(`CREATE TABLE assignments(id INTEGER PRIMARY KEY);
-    CREATE TABLE owner_hatching_tokens(batch_id TEXT,token_id TEXT PRIMARY KEY,grail_asset_id INTEGER,status TEXT);
+    CREATE TABLE owner_hatching_tokens(batch_id TEXT,token_id TEXT PRIMARY KEY,grail_asset_id INTEGER,status TEXT,metadata_revision INTEGER DEFAULT 1);
+    CREATE TABLE owner_hatching_publication(token_id TEXT PRIMARY KEY,metadata_revision INTEGER DEFAULT 1,status TEXT DEFAULT 'published');
+    CREATE TABLE owner_hatching_enrichment(token_id TEXT PRIMARY KEY,status TEXT);
     CREATE TABLE owner_hatching_grails(batch_id TEXT,asset_id INTEGER PRIMARY KEY);
     CREATE TABLE owner_hatching_fresh_eggs(batch_id TEXT,egg_id INTEGER PRIMARY KEY,token_id TEXT);
     CREATE TABLE owner_hatching_retired_eggs(token_id TEXT PRIMARY KEY);
@@ -72,16 +74,24 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
     tokenCalls: [] as Array<{ ids: string[]; block: unknown }>, recovered: [] as string[][], traitIds: [] as number[], objectReads: [] as string[],
     prepared: null as OwnerHatchingBatchInput | null,
   };
-  const revisions = new Map<string, number>();
-  const metadata = (tokenId: string) => JSON.stringify({ name: tokenId, readyToHatch: true, metadataRevision: revisions.get(tokenId) ?? 1 });
+  const stored = (tokenId: string) => database.prepare('SELECT metadata_revision,status FROM owner_hatching_tokens WHERE token_id=?').get(tokenId)!;
+  const revise = (tokenId: string) => {
+    database.prepare('UPDATE owner_hatching_tokens SET metadata_revision=metadata_revision+1 WHERE token_id=?').run(tokenId);
+    database.prepare('UPDATE owner_hatching_publication SET metadata_revision=metadata_revision+1 WHERE token_id=?').run(tokenId);
+  };
+  const metadata = (tokenId: string) => {
+    const row = stored(tokenId);
+    return JSON.stringify({ name: tokenId, readyToHatch: row.status === 'ready' || undefined, metadataRevision: row.metadata_revision });
+  };
   const owner = {
     reader: {
       reservedGrail: () => false,
       hasProtectedEgg: (id: number) => state.protected.has(id),
-      batchStatus: (batchId: string) => state.prepared?.batchId === batchId ? { readyCount: state.prepared.readyCount, published: state.published, hatched: 0,
+      batchStatus: (batchId: string) => state.prepared?.batchId === batchId ? { readyCount: state.prepared.readyCount, published: state.published,
+        hatched: Number(database.prepare("SELECT COUNT(*) AS n FROM owner_hatching_tokens WHERE batch_id=? AND status='hatched'").get(batchId)!.n),
         pendingPublication: state.prepared.readyCount - state.published, conflicts: state.conflicts,
         pendingEnrichment: state.pendingEnrichment, failedEnrichment: state.failedEnrichment } : null,
-      canonical: (tokenId: string) => ({ targetSha256: digest(metadata(tokenId)), metadataRevision: revisions.get(tokenId) ?? 1 }),
+      canonical: (tokenId: string) => ({ targetSha256: digest(metadata(tokenId)), metadataRevision: stored(tokenId).metadata_revision }),
     },
     eligibleCandidate: (tokenId: string) => !state.nonEgg.has(tokenId) && !state.protected.has(Number(tokenId)) &&
       !state.claimed.has(tokenId) && !database.prepare('SELECT 1 FROM owner_hatching_tokens WHERE token_id=?').get(tokenId),
@@ -93,6 +103,7 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
       for (const [index, id] of input.candidateTokenIds.slice(0, input.readyCount).entries()) {
         database.prepare("INSERT INTO owner_hatching_tokens(batch_id,token_id,grail_asset_id,status) VALUES(?,?,?,'ready')")
           .run(input.batchId, id, input.grails[index]?.assetId ?? null);
+        database.prepare('INSERT INTO owner_hatching_publication(token_id) VALUES(?)').run(id);
       }
       for (const grail of input.grails) database.prepare('INSERT INTO owner_hatching_grails(batch_id,asset_id) VALUES(?,?)').run(input.batchId, grail.assetId);
       for (const eggId of input.freshEggIds) database.prepare('INSERT INTO owner_hatching_fresh_eggs(batch_id,egg_id) VALUES(?,?)').run(input.batchId, eggId);
@@ -116,7 +127,7 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
       state.objectReads.push(tokenId);
       if (state.missingObject) return null;
       if (state.r2Gate) await state.r2Gate;
-      if (state.revisionChanged) { revisions.set(tokenId, (revisions.get(tokenId) ?? 1) + 1); state.revisionChanged = false; }
+      if (state.revisionChanged) { revise(tokenId); state.revisionChanged = false; }
       const body = state.badObject ? '{}' : metadata(tokenId);
       return { size: state.oversized ? MAX_REVEAL_METADATA_BYTES + 1 : Buffer.byteLength(body),
         httpMetadata: { contentType: 'application/json; charset=utf-8', cacheControl: state.badHeaders ? 'public' : 'no-store' },
@@ -143,7 +154,7 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
       state.publicReads++;
       const tokenId = /\/(\d+)\.json$/.exec(String(input))![1];
       if (state.publicFailure === 'offline') throw new Error('Cannot fetch ' + input);
-      if (state.publicFailure === 'superseded') revisions.set(tokenId, (revisions.get(tokenId) ?? 1) + 1);
+      if (state.publicFailure === 'superseded') revise(tokenId);
       return new Response(state.publicFailure === 'stale' || state.publicFailure === 'superseded' ? '{}' : metadata(tokenId),
         { headers: { 'Content-Type': 'application/json', 'Cache-Control': state.publicFailure === 'headers' ? 'public' : 'no-store' } });
     }
@@ -1215,6 +1226,161 @@ function mixedReleaseFixture() {
   return { batchId, definition, targetCatalog };
 }
 
+async function mixedVerificationFixture(t: TestContext) {
+  const readyCount = 60;
+  const grailIds = Array.from({ length: readyCount }, (_, i) => i + 422);
+  const f = fixture(t, { readyCount, grailIds, freshEggIds: [] });
+  f.state.minted = readyCount;
+  const release = mixedReleaseFixture();
+  const { batchId, definition } = release;
+  Object.assign(definition.groups[0], { lastId: grailIds.at(-1), ownerCount: readyCount });
+  Object.assign(definition.groups[1], { ownerCount: 0 });
+  Object.assign(f.store.catalogUpdate, {
+    mixed: {
+      begin: () => {}, pendingTraits: () => [], status: () => ({ metadataStaged: readyCount + 2 }),
+      stageInventory: () => ({ generationSeeded: 111111 }), seal: () => {}, verify: () => {}, finalize: () => {},
+      activate: (_batch: string, candidateTokenIds: string[]) => {
+        f.store.catalogUpdate.ownerHatching.prepare({ batchId, candidateTokenIds, sourceSha256: definition.sourceSha256,
+          readyCount, grails: grailIds.map(assetId => ({ category: 'animated', assetId })), freshEggIds: [] });
+        f.state.catalogRevision++;
+      },
+    },
+    prune: () => ({ remaining: 0 }),
+  });
+  let operations = f.open(release);
+  const run = (action: OwnerHatchingMaintenanceRequest['action'], catalogUpdateId: string | null = null) =>
+    operations.run({ ...deployment, catalogUpdateId }, {
+      action, deploymentId: deployment.deploymentId, batchId, expectedRevision: deployment.revision,
+    });
+  for (const action of ['begin', 'scan', 'stage', 'activate', 'activate'] as const) await run(action);
+  assert.equal((await run('status')).phase, 'publishing');
+  f.state.published = readyCount;
+  const claim = (id: string, pending = false) => {
+    f.database.prepare("UPDATE owner_hatching_tokens SET status='hatched',metadata_revision=metadata_revision+2 WHERE token_id=?").run(id);
+    f.database.prepare('INSERT INTO owner_hatching_retired_eggs VALUES(?)').run(id);
+    f.database.prepare('INSERT INTO owner_hatching_artwork_claims VALUES(?)').run(id);
+    f.database.prepare('UPDATE owner_hatching_publication SET status=?,metadata_revision=metadata_revision+2 WHERE token_id=?')
+      .run(pending ? 'pending' : 'published', id);
+    if (pending) f.state.published--;
+  };
+  const publish = (id: string) => {
+    f.database.prepare("UPDATE owner_hatching_publication SET status='published' WHERE token_id=?").run(id);
+    f.state.published++;
+  };
+  return { ...f, run, claim, publish, batchId, confirm: () => operations.confirmMixedRelease(deployment),
+    reopen: () => { operations = f.open(release); } };
+}
+
+test('mixed verification keeps unaffected pages through claims, publication delays and coordinator restart', async t => {
+  const f = await mixedVerificationFixture(t);
+  const reads = f.state.objectReads;
+  await f.run('verify');
+  assert.equal(reads.length, 16);
+  const changed = reads.slice(0, 3);
+  f.claim(changed[0], true);
+  f.reopen();
+  assert.equal((await f.run('verify')).retrying, 1);
+  f.publish(changed[0]);
+  for (const id of changed.slice(1)) {
+    f.claim(id);
+    await f.run('verify');
+  }
+  for (let i = 0; i < 3 && f.row().verification_passes === 0; i++) await f.run('verify');
+  assert.equal(f.row().verification_passes, 1);
+  assert.equal(new Set(reads).size, 60);
+  assert.equal(reads.length, 63);
+  for (const id of changed) assert.equal(reads.filter(token => token === id).length, 2);
+  const deadline = f.row().observation_until_ms;
+  reads.length = 0;
+  f.state.now += 300_000;
+  for (let i = 0; i < 5 && f.row().verification_passes === 1; i++) await f.run('verify');
+  assert.equal(f.row().verification_passes, 2);
+  assert.equal(new Set(reads).size, 60);
+  reads.length = 0;
+  const late = '49';
+  f.claim(late);
+  assert.equal((await f.run('complete')).complete, false);
+  f.state.badObject = true;
+  await assert.rejects(f.run('verify'), /verification did not match/);
+  assert.deepEqual(reads, [late]);
+  f.state.badObject = false;
+  await f.run('verify');
+  assert.deepEqual(reads, [late, late]);
+  assert.equal(f.row().observation_until_ms, deadline);
+  assert.equal(f.row().verification_passes, 2);
+  assert.equal((await f.run('complete')).complete, true);
+  assert.equal(f.count('owner_hatching_verification'), 60);
+  f.confirm();
+  assert.equal(f.count('owner_hatching_verification'), 0);
+});
+
+test('mixed completion retains verified rows across registry retries and rechecks only late claims', async t => {
+  const f = await mixedVerificationFixture(t);
+  for (const pass of [1, 2]) {
+    for (let i = 0; i < 4; i++) await f.run('verify', f.batchId);
+    assert.equal(f.row().verification_passes, pass);
+    f.state.now += 300_000;
+  }
+  assert.equal((await f.run('complete', f.batchId)).complete, true);
+  f.state.objectReads.length = 0;
+  f.claim('1');
+  f.reopen();
+  await f.run('verify', f.batchId);
+  assert.deepEqual(f.state.objectReads, ['1']);
+  assert.equal(f.count('owner_hatching_verification'), 60);
+  f.claim('2', true);
+  f.confirm();
+  f.reopen();
+  assert.equal((await f.run('verify')).retrying, 1);
+  assert.deepEqual(f.state.objectReads, ['1']);
+  f.publish('2');
+  f.state.badObject = true;
+  await assert.rejects(f.run('verify'), /verification did not match/);
+  f.state.badObject = false;
+  await f.run('verify');
+  assert.deepEqual(f.state.objectReads, ['1', '2', '2']);
+  assert.equal(f.row().verification_passes, 2);
+  assert.equal(f.count('owner_hatching_verification'), 0);
+  f.state.objectReads.length = 0;
+  for (let i = 0; i < 4; i++) await f.run('verify');
+  assert.equal(new Set(f.state.objectReads).size, 60);
+  assert.equal(f.row().verification_passes, 3);
+  assert.equal(f.count('owner_hatching_verification'), 0);
+});
+
+test('a claim during a mixed verification read invalidates only the superseded record', async t => {
+  const f = await mixedVerificationFixture(t);
+  const blocked = Promise.withResolvers<void>();
+  f.state.r2Gate = blocked.promise;
+  const pending = f.run('verify');
+  await new Promise(resolve => setImmediate(resolve));
+  const reads = f.state.objectReads;
+  assert.equal(reads.length, 16);
+  const changed = reads[5];
+  f.claim(changed);
+  blocked.resolve();
+  await pending;
+  f.state.r2Gate = null;
+  f.reopen();
+  for (let i = 0; i < 5 && f.row().verification_passes === 0; i++) await f.run('verify');
+  assert.equal(f.row().verification_passes, 1);
+  assert.equal(new Set(reads).size, 60);
+  assert.equal(reads.length, 61);
+  assert.equal(reads.filter(token => token === changed).length, 2);
+});
+
+test('mixed verification rejects a published revision that no longer matches a verified egg', async t => {
+  const f = await mixedVerificationFixture(t);
+  await f.run('verify');
+  const changed = f.state.objectReads[0];
+  f.claim(changed);
+  f.database.prepare('UPDATE owner_hatching_publication SET metadata_revision=1 WHERE token_id=?').run(changed);
+  await assert.rejects(async () => {
+    for (let page = 0; page < 4; page++) await f.run('verify');
+  }, /publication revision/);
+  assert.equal(f.row().verification_passes, 0);
+});
+
 test('mixed coordinator preserves its release identity across reorgs, legacy requests and bounded cleanup', async t => {
   const f = fixture(t, { readyCount: 2, grailIds: [422, 423], freshEggIds: [] });
   const release = mixedReleaseFixture();
@@ -1303,9 +1469,9 @@ test('mixed coordinator preserves its release identity across reorgs, legacy req
   }
   assert.equal(f.state.publicReads, 3);
   f.state.publicFailure = 'superseded';
-  await run('verify');
+  assert.equal((await run('verify')).verificationCursor, 'pending');
   assert.equal(verified, 0);
-  assert.equal(f.row().verification_cursor, null);
+  assert.equal(f.count('owner_hatching_verification'), 1);
   f.state.publicFailure = null;
   await run('verify');
   await assert.rejects(run('complete'), /two verification passes/);
@@ -1314,6 +1480,7 @@ test('mixed coordinator preserves its release identity across reorgs, legacy req
   assert.equal(verified, 2);
   assert.equal((await run('complete')).complete, false);
   assert.equal((await run('complete')).complete, true);
+  operations.confirmMixedRelease(deployment);
   assert.equal(f.count('owner_hatching_activation_candidates'), 0);
   f.database.prepare(`UPDATE owner_hatching_preparations SET verification_cursor=(
     SELECT token_id FROM owner_hatching_tokens ORDER BY CAST(token_id AS INTEGER) LIMIT 1) WHERE batch_id=?`).run(batchId);
@@ -1322,17 +1489,23 @@ test('mixed coordinator preserves its release identity across reorgs, legacy req
   f.state.objectReads.length = 0;
   const historical = run('verify');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.state.objectReads.length, 1);
+  assert.equal(f.state.objectReads.length, 2);
+  f.state.revisionChanged = true;
+  f.database.prepare("UPDATE owner_hatching_publication SET status='pending' WHERE token_id=?").run(f.state.objectReads[0]);
   f.state.published = 1;
   blockedRead.resolve();
   assert.equal((await historical).retrying, 1);
   assert.equal(f.row().verification_cursor, '0');
   assert.equal(f.row().verification_passes, 2);
+  assert.equal(f.count('owner_hatching_verification'), 1);
+  f.database.exec("UPDATE owner_hatching_publication SET status='published'");
   f.state.published = 2;
   f.state.r2Gate = null;
   await run('verify');
   assert.equal(f.state.objectReads.length, 3);
+  assert.equal(f.state.objectReads[2], f.state.objectReads[0]);
   assert.equal(f.row().verification_passes, 3);
+  assert.equal(f.count('owner_hatching_verification'), 0);
   f.state.badObject = true;
   await assert.rejects(run('verify'), /verification did not match/);
   assert.equal(f.row().verification_passes, 3);

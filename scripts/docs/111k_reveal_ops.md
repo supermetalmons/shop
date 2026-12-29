@@ -4,7 +4,7 @@ This runbook covers Mons deployment and maintenance. Share the standalone [VVV i
 
 ## Operator setup
 
-The `111k-v22` catalog for new deployments contains 18,271 eggs, 88,164 paintings,
+The `111k-v23` catalog for new deployments contains 16,268 eggs, 90,167 paintings,
 58 videos, 3,000 3D models, and 1,618 animated artworks. The importer fills the
 111,111-artwork supply from 76,700 available eggs after counting all non-egg
 artworks. The runtime supports bundled catalogs and packages activated in the
@@ -234,6 +234,17 @@ observation interval, a cleared registry pointer and removal of temporary
 allocation data. It requires a scheduled watchdog success after that interval
 for the exact deployment, revisions, catalog and package, with a positive
 completed count. An explicit Commerce pause permits only independent jobs.
+
+During each pass the ledger records which metadata revisions it has verified.
+Holder claims and enrichment invalidate only the changed records. The verifier
+continues with other published eggs while updates are pending, then checks the
+new revisions. A pass finishes only when every current record is published and
+verified. The ledger keeps the second pass's private checkpoints until the
+registry confirms the update. If a holder claims during cleanup or the
+registry update, the verifier rechecks the changed record before clearing
+the checkpoints. This recheck does not count as another pass.
+The post-scheduler pass still checks the entire batch. An older partial pass without
+per-egg checkpoints needs one complete scan when it first resumes.
 
 The runner checks public configuration and statistics and sends a checksum
 of the numerically sorted public ready list to the ledger. The ledger
