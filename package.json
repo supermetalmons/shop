@@ -45,6 +45,7 @@
     "dmx-sale:v3-source": "node --import tsx scripts/dmx-sale/v3-source.mjs",
     "dmx-sale:v3-verify": "node --import tsx scripts/dmx-sale/v3-verify.mjs",
     "dmx-sale:v3-tiers": "node --import tsx scripts/dmx-sale/v3-tiers.mjs",
+    "dmx-sale:withdraw": "node --import tsx scripts/dmx-sale/mainnet-withdraw.mjs",
     "dmx-sale:mainnet-v2-fork": "node --import tsx scripts/dmx-sale/mainnet-v2-fork.mjs",
     "dmx-sale:mainnet-acceptance": "node --import tsx scripts/dmx-sale/mainnet-acceptance.mjs",
     "dmx-sale:mainnet-source": "node --import tsx scripts/dmx-sale/mainnet-source.mjs",

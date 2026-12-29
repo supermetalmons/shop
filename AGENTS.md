@@ -17,6 +17,13 @@ changes, or when investigating suspected data corruption. Unrelated UI,
 documentation, and reveal-allocation tuning do not require it. Avoid repeating
 a successful full audit within the same unchanged maintenance flow.
 
+## DMX mainnet withdrawals
+
+For a requested DMX mint withdrawal, use the saved recipient in
+`scripts/dmx-sale/mainnet-withdraw.mjs` unless the user specifies another
+address. Follow `scripts/dmx-sale/V3.md#withdraw-mint-proceeds`. A balance
+check alone never authorizes a withdrawal.
+
 ## 111k egg hatching
 
 When the user asks to hatch eggs or release 111k collection blocks, follow
