@@ -18,13 +18,6 @@ export type EthereumDropOperation = Omit<EthereumSubmission, 'action'> & {
   hash?: string;
 };
 
-export function definiteEthereumSubmissionRejection(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || !('code' in error)) return false;
-  if ([4001, 4100, 4200, -32600, -32601, -32602].includes(Number(error.code))) return true;
-  return [-32000, -32003].includes(Number(error.code)) && 'message' in error && typeof error.message === 'string' &&
-    /insufficient funds|intrinsic gas too low|exceeds block gas limit|invalid sender|invalid transaction/i.test(error.message);
-}
-
 const scopePrefix = (scope: string) => `drop-operation:v1:${scope}:`;
 const eventName = 'ethereum111k-drop-operations';
 const requests = new WeakMap<Window, Map<string, string>>();

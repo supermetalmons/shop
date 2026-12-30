@@ -99,16 +99,17 @@ test('provider availability distinguishes completed absence from a disconnected 
   assert.equal(provider.requests.length, 0);
 });
 
-test('an installed provider remains available after rejecting connection', async () => {
+for (const code of [4001, '4001']) test(`an installed provider remains available after rejecting connection (${JSON.stringify(code)})`, async () => {
   const provider = makeWallet();
   provider.install();
   const view = renderWallet();
   await waitFor(() => assert.equal(view.result.current.providerAvailability, 'available'));
   act(() => view.result.current.connect());
   await waitForRequests(provider, 1);
-  await act(async () => provider.requests[0].reject({ code: 4001 }));
+  await act(async () => provider.requests[0].reject({ code }));
   assert.equal(view.result.current.status, 'disconnected');
   assert.equal(view.result.current.providerAvailability, 'available');
+  assert.match(view.result.current.error ?? '', /cancelled/);
 });
 
 test('late legacy initialization updates availability without connecting', async () => {
@@ -780,8 +781,8 @@ test('account change asks for permissions once and derives the account from a fr
   assert.equal(result.current.error, null);
 });
 
-for (const code of [4001, 4200, -32601, -32002]) {
-  test(`account permission error ${code} keeps the existing connection and provides a useful fallback`, async () => {
+for (const code of [4001, '4001', 4200, -32601, -32002]) {
+  test(`account permission error ${JSON.stringify(code)} keeps the existing connection and provides a useful fallback`, async () => {
     const wallet = makeWallet();
     wallet.install();
     const { result } = renderHook(() => useEthereumWallet(true));
@@ -794,7 +795,7 @@ for (const code of [4001, 4200, -32601, -32002]) {
     assert.equal(result.current.provider, wallet.wallet.provider);
     assert.equal(result.current.status, 'connected');
     assert.equal(wallet.listenerCount(), 3);
-    assert.match(result.current.error ?? '', code === 4001 ? /cancelled/ : /Check account/);
+    assert.match(result.current.error ?? '', Number(code) === 4001 ? /cancelled/ : /Check account/);
     assert.equal(wallet.requests.length, 2);
     act(() => result.current.checkAccount());
     assert.equal(wallet.requests[2].method, 'eth_accounts');

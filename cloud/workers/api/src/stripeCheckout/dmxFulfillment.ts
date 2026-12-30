@@ -12,7 +12,8 @@ import { StaleStripeCheckoutProcessingAttemptError, StripeCheckoutFulfillmentErr
   StripeCheckoutProcessingAttemptOwnershipCheckError } from './errors.js';
 import { createOrGetStripeOffchainDeliveryOrder, fetchStripeCheckoutLineItems, fetchStripeCheckoutSession,
   processStripeCheckoutFulfillmentOperation } from './service.js';
-import { markDmxStripeAllocationAttention, type StripeCheckoutFulfillmentCompletionFields } from './store.js';
+import { markDmxStripeAllocationAttention } from './store.js';
+import type { StripeCheckoutFulfillmentCompletionFields } from './transitions.js';
 
 async function readDmxStripePayment<T>(operation: () => Promise<T>): Promise<T> {
   try {

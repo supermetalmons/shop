@@ -3132,6 +3132,25 @@ test('a late hash after unmount cannot revive an intent expired by the replaceme
   assert.equal(second.result.current.pending, false);
 });
 
+test('a wallet disconnect while saving a Tarot intent permits a fresh claim when nothing was sent', async t => {
+  const f = pendingClaimFixture(t);
+  const view = f.mount();
+  await act(async () => undefined);
+  const set = dom.window.Storage.prototype.setItem;
+  const write = mock.method(dom.window.Storage.prototype, 'setItem', function (this: Storage, key: string, value: string) {
+    set.call(this, key, value);
+    if (key === f.key) f.emit('disconnect');
+  });
+  await act(async () => view.result.current.claim());
+  write.mock.restore();
+  assert.equal(f.waits.length, 0);
+  assert.equal(view.result.current.pending, false);
+  await act(async () => view.result.current.claim());
+  assert.equal(f.waits.length, 1);
+  await act(async () => f.waits[0].resolve(transactionHash));
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).transactionHash, transactionHash);
+});
+
 test('uncertain wallet errors retain the intent while definite rejection retires the attempt', async t => {
   const f = pendingClaimFixture(t);
   const view = await f.begin();

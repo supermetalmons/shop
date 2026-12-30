@@ -1,55 +1,33 @@
 import { randomInt } from 'crypto';
 import { CommerceWriteConflict, commerceFieldValue, commerceKeys, type CommerceDocumentKey } from '../commerceRepository.js';
-import { commerceTimestamp, runCommerceTransaction } from '../commerceTransactions.js';
+import { runCommerceTransaction } from '../commerceTransactions.js';
 import { createDeliveryOrder } from '../deliveryOrderStore.js';
 import {
-  getStripeCheckout,
-  mergeStripeCheckout,
+  applyStripeCheckoutTransition,
+  runStripeCheckoutTransition,
   stripeCheckoutRecord,
   stripeCheckoutJsonObject,
   stripeCheckoutWriteData,
-  updateStripeCheckout,
-  validateStripeCheckoutForFulfillment,
   type StripeCheckoutCommerceContext,
-  type StripeCheckoutRecord,
-  type StripeCheckoutUpdate,
-  type ValidatedStripeCheckoutRecord,
 } from './commerce.js';
 import {
   buildStripeOffchainDeliveryOrderDocument,
   buildStripeOffchainOrderMarkerDocument,
-  STRIPE_CHECKOUT_PROCESSING_LEASE_MS,
   type StripeOffchainDeliveryOrderDocumentInput,
 } from './contract.js';
 import {
   requireStripeReceiptClaimCode,
   STRIPE_RECEIPT_CLAIM_CODE_NAMESPACE,
 } from '../../../../../shared/stripeReceiptClaims.js';
-import { STRIPE_CHECKOUT_STATUS } from '../../../../../shared/stripeCheckoutSession.js';
+import {
+  normalizedMetadataIds,
+  stripeFulfillmentTransitions,
+  type StripeCheckoutFulfillmentCompletionFields,
+  type StripeCheckoutFulfillmentStart,
+  type StripeFulfillmentDelivery,
+} from './transitions.js';
 import { StripeCheckoutProcessingAttemptOwnershipCheckError } from './errors.js';
-import { enqueueStripeTerminalNotifications } from './notificationOutboxState.js';
 import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../../../../shared/ethereum/dmxStripe.js';
-
-const STRIPE_MANUAL_REFUND_REASON = 'fulfillment_failed_after_payment';
-
-export type StripeCheckoutFulfillmentStart =
-  | {
-      started: true;
-      checkoutKey: CommerceDocumentKey<'stripe_checkout'>;
-      checkout: ValidatedStripeCheckoutRecord;
-      variantKey?: string;
-      processingAttemptId: string;
-    }
-  | {
-      started: false;
-      reason: StripeCheckoutFulfillmentStartSkippedReason;
-    };
-
-export type StripeCheckoutFulfillmentStartSkippedReason =
-  | 'already_fulfilled'
-  | 'processing'
-  | 'not_pending'
-  | 'failed';
 
 type StripeOffchainDeliveryOrderMarker = {
   deliveryId: number;
@@ -86,15 +64,6 @@ function createStripeCheckoutProcessingAttemptId(nowMs: number): string {
   return `${nowMs.toString(36)}:${randomInt(0, 2 ** 32).toString(36)}`;
 }
 
-function isStripeCheckoutProcessingLeaseExpired(checkoutData: StripeCheckoutRecord, nowMs: number): boolean {
-  const leaseExpiresAt = checkoutData.processingLeaseExpiresAtMs;
-  if (leaseExpiresAt !== undefined) return leaseExpiresAt <= nowMs;
-
-  const processingStartedAt = checkoutData.processingStartedAtMs;
-  if (processingStartedAt === undefined) return false;
-  return nowMs - processingStartedAt >= STRIPE_CHECKOUT_PROCESSING_LEASE_MS;
-}
-
 export async function recordStripeCheckoutRetryableFulfillmentError(params: {
   commerce: StripeCheckoutCommerceContext;
   checkoutKey: CommerceDocumentKey<'stripe_checkout'>;
@@ -104,162 +73,33 @@ export async function recordStripeCheckoutRetryableFulfillmentError(params: {
   retryDelayMs: number;
   processingAttemptId?: string;
 }): Promise<'recorded' | 'stale'> {
-  const update: StripeCheckoutUpdate = {
-    lastRetryableFulfillmentError: params.summarizeError(params.err),
-    lastRetryableFulfillmentErrorAt: commerceFieldValue.serverTimestamp(),
-    lastRetryableFulfillmentAttempt: params.attempt,
-    nextFulfillmentRetryAt: commerceTimestamp(Date.now() + params.retryDelayMs),
-    updatedAt: commerceFieldValue.serverTimestamp(),
-  };
-
-  if (!params.processingAttemptId) {
-    await runCommerceTransaction(params.commerce, async (tx) => {
-      await updateStripeCheckout(tx, params.checkoutKey, update);
-    }, { shouldRetry: (error) => error.code === 'aborted' }).catch(() => undefined);
-    return 'recorded';
-  }
-
-  return runCommerceTransaction(params.commerce, async (tx) => {
-    const checkout = await getStripeCheckout(tx, params.checkoutKey);
-    const currentAttemptId = checkout?.processingAttemptId ?? '';
-    if (currentAttemptId !== params.processingAttemptId) return 'stale' as const;
-    await updateStripeCheckout(tx, params.checkoutKey, update);
-    return 'recorded' as const;
-  }, { shouldRetry: (error) => error.code === 'aborted' }).catch((err) => {
-    throw new StripeCheckoutProcessingAttemptOwnershipCheckError(err);
+  const { commerce, checkoutKey, processingAttemptId, attempt } = params;
+  const error = params.summarizeError(params.err);
+  const nextRetryAtMs = Date.now() + params.retryDelayMs;
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.recordRetry(checkout, { processingAttemptId, attempt, error, nextRetryAtMs }),
+  ).catch(cause => {
+    if (!processingAttemptId) return 'recorded' as const;
+    throw new StripeCheckoutProcessingAttemptOwnershipCheckError(cause);
   });
-}
-
-function stripeCheckoutFailureStateClearUpdate(): StripeCheckoutUpdate {
-  return {
-    lastFulfillmentError: commerceFieldValue.delete(),
-    lastRetryableFulfillmentAttempt: commerceFieldValue.delete(),
-    lastRetryableFulfillmentError: commerceFieldValue.delete(),
-    lastRetryableFulfillmentErrorAt: commerceFieldValue.delete(),
-    manualRefundReviewRequired: commerceFieldValue.delete(),
-    manualRefundReviewReason: commerceFieldValue.delete(),
-    nextFulfillmentRetryAt: commerceFieldValue.delete(),
-    failedAt: commerceFieldValue.delete(),
-  };
-}
-
-function stripeCheckoutProcessingStateClearUpdate(): StripeCheckoutUpdate {
-  return {
-    processingAttemptId: commerceFieldValue.delete(),
-    processingLeaseExpiresAt: commerceFieldValue.delete(),
-  };
-}
-
-function stripeCheckoutFulfillmentClearUpdate(): StripeCheckoutUpdate {
-  return {
-    ...stripeCheckoutFailureStateClearUpdate(),
-    ...stripeCheckoutProcessingStateClearUpdate(),
-    dmxAllocationAttention: commerceFieldValue.delete(),
-  };
-}
-
-export type StripeCheckoutFulfillmentCompletionFields = {
-  fulfillmentCompletedBy: string;
-  fulfillmentCompletedAt?: number;
-};
-
-function stripeCheckoutFulfilledUpdate(params: {
-  deliveryId: number;
-  metadataId?: number;
-  metadataIds?: number[];
-  receiptTx?: string | null;
-  fulfillmentCompletionFields?: StripeCheckoutFulfillmentCompletionFields;
-}): StripeCheckoutUpdate {
-  const metadataIds = normalizedMetadataIds(params.metadataIds, params.metadataId);
-  const metadataId = metadataIds.length === 1 ? metadataIds[0] : undefined;
-  return {
-    status: STRIPE_CHECKOUT_STATUS.FULFILLED,
-    deliveryId: params.deliveryId,
-    ...(metadataId ? { metadataId } : metadataIds.length > 1 ? { metadataId: commerceFieldValue.delete() } : {}),
-    ...(metadataIds.length ? { metadataIds, quantity: metadataIds.length } : {}),
-    ...(typeof params.receiptTx === 'string' || params.receiptTx === null ? { receiptTx: params.receiptTx } : {}),
-    ...(params.fulfillmentCompletionFields ? {
-      fulfillmentCompletedBy: params.fulfillmentCompletionFields.fulfillmentCompletedBy,
-      fulfillmentCompletedAt: params.fulfillmentCompletionFields.fulfillmentCompletedAt ?? commerceFieldValue.serverTimestamp(),
-    } : {}),
-    fulfilledAt: commerceFieldValue.serverTimestamp(),
-    ...stripeCheckoutFulfillmentClearUpdate(),
-    updatedAt: commerceFieldValue.serverTimestamp(),
-  };
-}
-
-type StripeCheckoutFulfillmentSuccessMarkResult =
-  | { status: 'fulfilled' }
-  | { status: 'already_fulfilled' }
-  | { status: 'stale_processing_attempt' };
-
-type StripeCheckoutProcessingAttemptWriteStatus = 'current' | 'already_fulfilled' | 'stale_processing_attempt';
-
-function stripeCheckoutProcessingAttemptWriteStatus(
-  checkout: StripeCheckoutRecord | null,
-  processingAttemptId: string | undefined,
-): StripeCheckoutProcessingAttemptWriteStatus {
-  const checkoutStatus = checkout?.status ?? '';
-  if (checkoutStatus === STRIPE_CHECKOUT_STATUS.FULFILLED) return 'already_fulfilled';
-  if (!processingAttemptId) return 'current';
-  const currentAttemptId = checkout?.processingAttemptId ?? '';
-  return currentAttemptId === processingAttemptId ? 'current' : 'stale_processing_attempt';
-}
-
-function stripeCheckoutFulfilledWriteStatus(
-  checkout: StripeCheckoutRecord | null,
-  processingAttemptId: string | undefined,
-): StripeCheckoutFulfillmentSuccessMarkResult['status'] {
-  const writeStatus = stripeCheckoutProcessingAttemptWriteStatus(checkout, processingAttemptId);
-  return writeStatus === 'current' ? 'fulfilled' : writeStatus;
 }
 
 export async function markStripeCheckoutFulfillmentFulfilled(
   commerce: StripeCheckoutCommerceContext,
   checkoutKey: CommerceDocumentKey<'stripe_checkout'>,
-  params: {
-    deliveryId: number;
-    metadataId?: number;
-    metadataIds?: number[];
-    receiptTx?: string | null;
-    processingAttemptId?: string;
-    fulfillmentCompletionFields?: StripeCheckoutFulfillmentCompletionFields;
-  },
-): Promise<StripeCheckoutFulfillmentSuccessMarkResult> {
-  return runCommerceTransaction(commerce, async (tx) => {
-    const checkout = await getStripeCheckout(tx, checkoutKey);
-    if (params.processingAttemptId) {
-      const status = stripeCheckoutFulfilledWriteStatus(checkout, params.processingAttemptId);
-      if (status === 'already_fulfilled') return { status: 'already_fulfilled' as const };
-      if (status === 'stale_processing_attempt') return { status: 'stale_processing_attempt' as const };
-    }
-    await enqueueStripeTerminalNotifications({ transaction: tx, key: checkoutKey, before: checkout,
-      outcome: 'fulfilled', deliveryId: params.deliveryId, nowMs: commerce.nowMs() });
-    await updateStripeCheckout(tx, checkoutKey, stripeCheckoutFulfilledUpdate(params));
-    return { status: 'fulfilled' as const };
-  }, { shouldRetry: (error) => error.code === 'aborted' }).catch((err) => {
-    if (!params.processingAttemptId) throw err;
-    throw new StripeCheckoutProcessingAttemptOwnershipCheckError(err);
+  params: StripeFulfillmentDelivery,
+) {
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.fulfill(checkout, params),
+  ).catch(error => {
+    if (!params.processingAttemptId) throw error;
+    throw new StripeCheckoutProcessingAttemptOwnershipCheckError(error);
   });
 }
 
 function positiveInteger(value: unknown): number | undefined {
   const numeric = Math.floor(Number(value));
   return Number.isFinite(numeric) && numeric > 0 ? numeric : undefined;
-}
-
-function normalizedPositiveIntegers(value: unknown): number[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((candidate) => Math.floor(Number(candidate)))
-    .filter((candidate) => Number.isFinite(candidate) && candidate > 0 && candidate <= 0xffff_ffff);
-}
-
-export function normalizedMetadataIds(metadataIds: unknown, metadataId: unknown): number[] {
-  const explicitMetadataIds = normalizedPositiveIntegers(metadataIds);
-  if (explicitMetadataIds.length) return explicitMetadataIds;
-  const legacyMetadataId = positiveInteger(metadataId);
-  return legacyMetadataId ? [legacyMetadataId] : [];
 }
 
 function receiptTxMaybe(value: unknown): string | null | undefined {
@@ -301,73 +141,20 @@ export async function startStripeCheckoutFulfillmentDocument(params: {
   expectedLivemode?: boolean;
   nowMs?: number;
 }): Promise<StripeCheckoutFulfillmentStart> {
-  const { commerce, dropId, sessionId, checkoutKey } = params;
+  const { commerce, dropId, sessionId, checkoutKey, expectedLivemode } = params;
   const nowMs = Math.floor(Number(params.nowMs ?? Date.now()));
   const processingAttemptId = createStripeCheckoutProcessingAttemptId(nowMs);
-  return runCommerceTransaction(commerce, async (tx) => {
-    const checkoutData = await getStripeCheckout(tx, checkoutKey);
-    if (!checkoutData) return { started: false, reason: 'not_pending' };
-    const { status } = checkoutData;
-    if (status === STRIPE_CHECKOUT_STATUS.FULFILLED) return { started: false, reason: 'already_fulfilled' };
-    if (status === STRIPE_CHECKOUT_STATUS.PROCESSING && !isStripeCheckoutProcessingLeaseExpired(checkoutData, nowMs)) {
-      return { started: false, reason: 'processing' };
-    }
-    if (status === STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED) return { started: false, reason: 'failed' };
-    if (status !== STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING && status !== STRIPE_CHECKOUT_STATUS.PROCESSING) {
-      return { started: false, reason: 'not_pending' };
-    }
-
-    const variantKey = checkoutData.variantKey;
-    const checkout = validateStripeCheckoutForFulfillment(checkoutData, {
-      dropId,
-      ...(variantKey ? { variantKey } : {}),
-      sessionId,
-      expectedLivemode: params.expectedLivemode,
-    });
-
-    await updateStripeCheckout(tx, checkoutKey, {
-      status: STRIPE_CHECKOUT_STATUS.PROCESSING,
-      processingStartedAt: commerceFieldValue.serverTimestamp(),
-      processingAttemptCount: commerceFieldValue.increment(1),
-      ...stripeCheckoutFailureStateClearUpdate(),
-      ...(checkoutData.fields.dmxAllocationAttention === true ? {
-        manualRefundReviewRequired: true,
-        manualRefundReviewReason: 'dmx_allocation_activation_attention',
-        lastFulfillmentError: checkoutData.fields.lastFulfillmentError,
-      } : {}),
-      processingAttemptId,
-      processingLeaseExpiresAt: commerceTimestamp(nowMs + STRIPE_CHECKOUT_PROCESSING_LEASE_MS),
-      updatedAt: commerceFieldValue.serverTimestamp(),
-    });
-    return { started: true, checkoutKey, checkout, ...(variantKey ? { variantKey } : {}), processingAttemptId };
-  }, { shouldRetry: (error) => error.code === 'aborted' });
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.start(checkout, { dropId, sessionId, expectedLivemode, nowMs, processingAttemptId }),
+  );
 }
-
-type StripeCheckoutFulfillmentFailureMarkResult =
-  | { status: 'failed' }
-  | { status: 'already_fulfilled' }
-  | { status: 'stale_processing_attempt' };
 
 export async function markDmxStripeAllocationAttention(commerce: StripeCheckoutCommerceContext,
   checkoutKey: CommerceDocumentKey<'stripe_checkout'>, processingAttemptId: string, reason: string): Promise<boolean> {
-  return runCommerceTransaction(commerce, async tx => {
-    const checkout = await getStripeCheckout(tx, checkoutKey);
-    if (stripeCheckoutProcessingAttemptWriteStatus(checkout, processingAttemptId) !== 'current') return false;
-    if (checkout?.fields.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) throw new Error('Invalid DMX attention marker.');
-    await updateStripeCheckout(tx, checkoutKey, {
-      dmxAllocationAttention: true,
-      manualRefundReviewRequired: true, manualRefundReviewReason: 'dmx_allocation_activation_attention',
-      lastFulfillmentError: { code: 'failed-precondition', message: reason },
-      updatedAt: commerceFieldValue.serverTimestamp(),
-    });
-    return true;
-  }, { shouldRetry: error => error.code === 'aborted' });
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.attention(checkout, processingAttemptId, reason),
+  );
 }
-
-type StripeCheckoutFulfillmentRetryReleaseResult =
-  | { status: 'released' }
-  | { status: 'already_fulfilled' }
-  | { status: 'stale_processing_attempt' };
 
 export async function releaseStripeCheckoutFulfillmentForRetry(
   commerce: StripeCheckoutCommerceContext,
@@ -378,23 +165,11 @@ export async function releaseStripeCheckoutFulfillmentForRetry(
     processingAttemptId: string;
     attempt: number;
   },
-): Promise<StripeCheckoutFulfillmentRetryReleaseResult> {
-  return runCommerceTransaction(commerce, async (tx) => {
-    const checkout = await getStripeCheckout(tx, checkoutKey);
-    const writeStatus = stripeCheckoutProcessingAttemptWriteStatus(checkout, params.processingAttemptId);
-    if (writeStatus !== 'current') return { status: writeStatus };
-    await updateStripeCheckout(tx, checkoutKey, {
-      status: STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING,
-      lastRetryableFulfillmentAttempt: params.attempt,
-      lastRetryableFulfillmentError: params.summarizeError(err),
-      lastRetryableFulfillmentErrorAt: commerceFieldValue.serverTimestamp(),
-      nextFulfillmentRetryAt: commerceFieldValue.delete(),
-      processingStartedAt: commerceFieldValue.delete(),
-      ...stripeCheckoutProcessingStateClearUpdate(),
-      updatedAt: commerceFieldValue.serverTimestamp(),
-    });
-    return { status: 'released' as const };
-  }, { shouldRetry: (error) => error.code === 'aborted' }).catch((error) => {
+) {
+  const { processingAttemptId, attempt } = params;
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.release(checkout, { processingAttemptId, attempt, summarizeError: () => params.summarizeError(err) }),
+  ).catch(error => {
     throw new StripeCheckoutProcessingAttemptOwnershipCheckError(error);
   });
 }
@@ -408,40 +183,12 @@ export async function markStripeCheckoutFulfillmentFailed(
     sessionIdentity?: { dropId: string; sessionId: string };
     processingAttemptId?: string;
   },
-): Promise<StripeCheckoutFulfillmentFailureMarkResult> {
+) {
+  const { processingAttemptId, sessionIdentity } = params;
   const error = params.summarizeError(err);
-  const identityUpdate = params.sessionIdentity
-    ? { dropId: params.sessionIdentity.dropId, sessionId: params.sessionIdentity.sessionId }
-    : {};
-  return runCommerceTransaction(commerce, async (tx) => {
-    const checkout = await getStripeCheckout(tx, checkoutKey);
-    const writeStatus = stripeCheckoutProcessingAttemptWriteStatus(checkout, params.processingAttemptId);
-    if (writeStatus === 'already_fulfilled') {
-      return { status: 'already_fulfilled' as const };
-    }
-    if (writeStatus === 'stale_processing_attempt') {
-      return { status: 'stale_processing_attempt' as const };
-    }
-
-    await mergeStripeCheckout(
-      tx, checkoutKey,
-      {
-        ...identityUpdate,
-        status: STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED,
-        failedAt: commerceFieldValue.serverTimestamp(),
-        lastFulfillmentError: error,
-        manualRefundReviewRequired: true,
-        manualRefundReviewReason: STRIPE_MANUAL_REFUND_REASON,
-        dmxAllocationAttention: commerceFieldValue.delete(),
-        nextFulfillmentRetryAt: commerceFieldValue.delete(),
-        ...stripeCheckoutProcessingStateClearUpdate(),
-        updatedAt: commerceFieldValue.serverTimestamp(),
-      },
-    );
-    await enqueueStripeTerminalNotifications({ transaction: tx, key: checkoutKey, before: checkout,
-      outcome: 'manual_review', nowMs: commerce.nowMs() });
-    return { status: 'failed' as const };
-  }, { shouldRetry: (error) => error.code === 'aborted' });
+  return runStripeCheckoutTransition(commerce, checkoutKey, checkout =>
+    stripeFulfillmentTransitions.fail(checkout, { processingAttemptId, sessionIdentity, error }),
+  );
 }
 
 export function publishStripeOffchainDeliveryOrder(params: {
@@ -462,43 +209,24 @@ export function publishStripeOffchainDeliveryOrder(params: {
   return runCommerceTransaction(commerce, async (tx) => {
     const [marker, checkoutSnap] = await tx.getMany([markerKey, checkoutKey]);
     const checkout = stripeCheckoutRecord(checkoutKey, checkoutSnap);
-    const checkoutStatus = stripeCheckoutFulfilledWriteStatus(
-      params.processingAttemptId ? checkout : null,
-      params.processingAttemptId,
-    );
-    if (marker) {
-      if (order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
-        const stored = parseDmxStripeAllocation(marker.data.dmx);
-        if (marker.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !stored ||
-          JSON.stringify(stored) !== JSON.stringify(parseDmxStripeAllocation(order.dmx))) {
-          throw new Error('Stripe DMX order allocation conflicts with its existing delivery');
-        }
-      }
-      const existingOrder = readStripeOffchainDeliveryOrderMarker(marker.data);
-      if (existingOrder) {
-        if (checkoutStatus === 'stale_processing_attempt') {
-          return { checkoutStatus };
-        }
-        if (checkoutStatus === 'fulfilled') {
-          await enqueueStripeTerminalNotifications({ transaction: tx, key: checkoutKey, before: checkout,
-            outcome: 'fulfilled', deliveryId: existingOrder.deliveryId, nowMs: commerce.nowMs() });
-          await updateStripeCheckout(
-            tx, checkoutKey,
-            stripeCheckoutFulfilledUpdate({
-              deliveryId: existingOrder.deliveryId,
-              metadataId: existingOrder.metadataId,
-              metadataIds: existingOrder.metadataIds,
-              receiptTx: existingOrder.receiptTx,
-              fulfillmentCompletionFields: params.fulfillmentCompletionFields,
-            }),
-          );
-        }
-        return { deliveryId: existingOrder.deliveryId, checkoutStatus };
+    if (marker && order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
+      const stored = parseDmxStripeAllocation(marker.data.dmx);
+      if (marker.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !stored ||
+        JSON.stringify(stored) !== JSON.stringify(parseDmxStripeAllocation(order.dmx))) {
+        throw new Error('Stripe DMX order allocation conflicts with its existing delivery');
       }
     }
-
-    if (checkoutStatus === 'stale_processing_attempt') {
-      return { checkoutStatus };
+    const existingOrder = marker && readStripeOffchainDeliveryOrderMarker(marker.data);
+    const transition = stripeFulfillmentTransitions.fulfill(checkout, {
+      ...(existingOrder ?? { deliveryId, metadataIds, receiptTx: order.receiptTx }),
+      processingAttemptId: params.processingAttemptId,
+      fulfillmentCompletionFields: params.fulfillmentCompletionFields,
+    });
+    const checkoutStatus = transition.value.status;
+    if (checkoutStatus === 'stale_processing_attempt') return { checkoutStatus };
+    if (existingOrder) {
+      await applyStripeCheckoutTransition(tx, checkoutKey, checkout, transition, commerce);
+      return { deliveryId: existingOrder.deliveryId, checkoutStatus };
     }
     if (checkoutStatus === 'already_fulfilled') {
       const deliveryId = checkout?.fulfillmentDeliveryId;
@@ -554,20 +282,7 @@ export function publishStripeOffchainDeliveryOrder(params: {
         createdAt: commerceFieldValue.serverTimestamp(),
       } satisfies StripeReceiptClaimCreate));
     }
-    if (checkoutStatus === 'fulfilled') {
-      await enqueueStripeTerminalNotifications({ transaction: tx, key: checkoutKey, before: checkout,
-        outcome: 'fulfilled', deliveryId, nowMs: commerce.nowMs() });
-      await updateStripeCheckout(
-        tx, checkoutKey,
-        stripeCheckoutFulfilledUpdate({
-          deliveryId,
-          ...(metadataIds.length === 1 ? { metadataId: metadataIds[0] } : {}),
-          metadataIds,
-          receiptTx: order.receiptTx,
-          fulfillmentCompletionFields: params.fulfillmentCompletionFields,
-        }),
-      );
-    }
+    await applyStripeCheckoutTransition(tx, checkoutKey, checkout, transition, commerce);
     return { deliveryId, checkoutStatus, created: true };
   }, { shouldRetry: (error) => error.code === 'aborted' });
 }

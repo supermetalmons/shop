@@ -25,7 +25,7 @@ for (const network of [
     assert.partialDeepStrictEqual(resolvePre111kDeployment(chainId === 1 ? 'mainnet' : 'devnet', {}), network);
   });
 
-  test(`DMX adds and switches to ${chainName} when the wallet lacks the chain`, async t => {
+  for (const code of [4902, '4902']) test(`DMX adds and switches to ${chainName} when the wallet lacks the chain (${JSON.stringify(code)})`, async t => {
     installBrowserLocks(t);
     const address = '0x' + '11'.repeat(20);
     const config: DmxSaleConfig = { chainId, collectionAddress: '0x' + '22'.repeat(20), controllerAddress: '0x' + '33'.repeat(20),
@@ -38,7 +38,7 @@ for (const network of [
       if (method === 'eth_chainId') return current;
       if (method === 'wallet_switchEthereumChain') {
         assert.deepEqual(params, [{ chainId: chain }]);
-        if (!added) throw { code: 4902 };
+        if (!added) throw { code };
         current = chain;
         return null;
       }

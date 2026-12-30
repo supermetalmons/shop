@@ -14,6 +14,7 @@ import {
   recordStripeCheckoutReconciliationFailure,
 } from '../src/stripeCheckout/sessionStore.ts';
 import {
+  markStripeCheckoutFulfillmentFailed,
   markStripeCheckoutFulfillmentFulfilled,
   publishStripeOffchainDeliveryOrder,
   startStripeCheckoutFulfillmentDocument,
@@ -208,6 +209,37 @@ test('atomic publication retries recheck the lease before creating order, marker
   assert.equal(await repository.get(CLAIM_KEY), null);
   assert.equal((await repository.get(CHECKOUT_KEY))?.data.status, 'processing');
 });
+
+for (const outcome of ['fulfilled', 'manual_review'] as const) {
+  test(`Stripe ${outcome} rolls back and allows retry when the notification outbox write fails`, async context => {
+    const { harness, repository, commerce } = fixture(context);
+    const processingAttemptId = 'current';
+    seedCommerceDocument(harness, { key: CHECKOUT_KEY, data: { status: 'processing', processingAttemptId } });
+    const before = await repository.get(CHECKOUT_KEY);
+    const finish = () => outcome === 'fulfilled'
+      ? publishStripeOffchainDeliveryOrder({
+        commerce, order: order(), checkoutKey: CHECKOUT_KEY, deliveryId: 123,
+        claimCodes: [CLAIM_KEY.documentId], processingAttemptId,
+      })
+      : markStripeCheckoutFulfillmentFailed(commerce, CHECKOUT_KEY, new Error('Review required'), {
+        processingAttemptId, summarizeError: String,
+      });
+    harness.database.exec(`CREATE TRIGGER reject_terminal_notification BEFORE INSERT ON commerce_notification_outbox
+      BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END`);
+    await assert.rejects(finish(), /outbox unavailable/);
+    assert.deepEqual(await repository.get(CHECKOUT_KEY), before);
+    assert.equal(await repository.notificationOutbox.get(CHECKOUT_KEY.path, 'stripe_terminal'), null);
+    for (const key of [ORDER_KEY, MARKER_KEY, CLAIM_KEY]) assert.equal(await repository.get(key), null);
+
+    harness.database.exec('DROP TRIGGER reject_terminal_notification');
+    await finish();
+    const checkout = await repository.get(CHECKOUT_KEY);
+    assert.equal(checkout?.data.status, outcome === 'fulfilled' ? 'fulfilled' : 'fulfillment_failed');
+    assert.equal(checkout?.data.processingAttemptId, undefined);
+    assert.equal((await repository.notificationOutbox.get(CHECKOUT_KEY.path, 'stripe_terminal'))?.outcome, outcome);
+    for (const key of [ORDER_KEY, MARKER_KEY, CLAIM_KEY]) assert.equal(Boolean(await repository.get(key)), outcome === 'fulfilled');
+  });
+}
 
 test('receipt claim collisions leave all atomic publication documents unchanged', async (context) => {
   const { harness, repository, commerce } = fixture(context);

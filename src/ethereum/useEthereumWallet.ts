@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import {
+  ethereumProviderErrorCode,
   getLegacyInjectedProvider,
   getInjectedEthereumProviderAvailability,
   listInjectedEthereumProviders,
@@ -68,7 +69,7 @@ function firstAccount(accounts: unknown): string | null {
 }
 
 function connectionError(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const code = ethereumProviderErrorCode(error);
   if (code === 4001) return 'Wallet connection was cancelled. Try again when you’re ready.';
   if (code === -32002) return 'A connection request is already open. Check your Ethereum wallet.';
   return 'Unable to connect your Ethereum wallet. Please try again.';
@@ -77,7 +78,7 @@ function connectionError(error: unknown): string {
 const accountSwitchInstruction = 'Select another account in your wallet, then choose Check account.';
 
 function accountChangeError(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const code = ethereumProviderErrorCode(error);
   if (code === 4001) return 'Account change was cancelled. Your current wallet is still connected.';
   if (code === -32002) return 'A request is already open. Check your Ethereum wallet, then choose Check account.';
   if (code === 4200 || code === -32601) return `This wallet cannot open an account selector here. ${accountSwitchInstruction}`;

@@ -21,6 +21,11 @@ import { stripeCheckoutJsonObject } from '../src/stripeCheckout/commerce.ts';
 import { StripeCheckoutFulfillmentError, StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import { stripeClientForKey } from '../src/stripeCheckout/provider.ts';
 import { applyStripeCheckoutWebhook } from '../src/stripeCheckout/sessionStore.ts';
+import {
+  markDmxStripeAllocationAttention,
+  recordStripeCheckoutRetryableFulfillmentError,
+  startStripeCheckoutFulfillmentDocument,
+} from '../src/stripeCheckout/store.ts';
 import { fetchStripeCheckoutSession } from '../src/stripeCheckout/service.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
 import { stripeCheckoutManualReviewSessionId, stripeCheckoutManualReviewSummary } from '../src/stripeCheckout/readModel.ts';
@@ -350,6 +355,45 @@ test('a transient DMX failure still retries inline and counts both attempts if t
   const checkout = await state.repository.get(KEY);
   assert.equal(checkout?.data.status, 'fulfillment_pending');
   assert.equal(checkout?.data.lastRetryableFulfillmentAttempt, 2);
+});
+
+test('DMX attention survives a lease handoff and duplicate webhook without accepting late writes', async context => {
+  const { commerce, repository } = fixture(context, 'created');
+  const action = resolveStripeWebhookAction({ id: 'evt_dmx_paid', type: 'checkout.session.completed',
+    data: { object: session() } }, () => PRODUCT);
+  assert.equal(action.kind, 'enqueue');
+  assert.equal((await applyStripeCheckoutWebhook(action, commerce)).outcome, 'queued');
+  const start = async () => {
+    const result = await startStripeCheckoutFulfillmentDocument({
+      commerce, checkoutKey: KEY, dropId: DMX_STRIPE_DROP_ID, sessionId: SESSION_ID, nowMs: commerce.nowMs(),
+    });
+    assert.ok(result.started);
+    return result.processingAttemptId;
+  };
+  const first = await start();
+  assert.equal(await markDmxStripeAllocationAttention(commerce, KEY, first, 'Repair required'), true);
+  const lease = (await repository.get(KEY))!.data.processingLeaseExpiresAt;
+  assert.ok(typeof lease === 'number');
+  commerce.nowMs = () => lease;
+  const second = await start();
+  assert.equal((await applyStripeCheckoutWebhook(action, commerce)).outcome, 'already_pending');
+  const current = await repository.get(KEY);
+  assert.ok(current);
+  assert.equal(current.data.status, 'processing');
+  assert.equal(current.data.processingAttemptId, second);
+  assert.equal(current.data.processingAttemptCount, 2);
+  assert.deepEqual(current.data.stripeWebhookEventIds, [action.eventId]);
+  assert.equal(current.data.dmxAllocationAttention, true);
+  assert.equal(current.data.manualRefundReviewRequired, true);
+  assert.equal(current.data.manualRefundReviewReason, 'dmx_allocation_activation_attention');
+  assert.deepEqual(current.data.lastFulfillmentError, { code: 'failed-precondition', message: 'Repair required' });
+  assert.equal(await markDmxStripeAllocationAttention(commerce, KEY, first, 'Late attention'), false);
+  assert.equal(await recordStripeCheckoutRetryableFulfillmentError({
+    commerce, checkoutKey: KEY, processingAttemptId: first, attempt: 1, retryDelayMs: 1000,
+    err: new Error('Late retry'), summarizeError: String,
+  }), 'stale');
+  assert.deepEqual(await repository.get(KEY), current);
+  assert.equal(await repository.notificationOutbox.get(KEY.path, 'stripe_terminal'), null);
 });
 
 test('activation attention is visible to staff while retaining retries and clears after repair', async context => {

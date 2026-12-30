@@ -108,12 +108,12 @@ export type StripeWebhookTransition = {
     stripeSessionSummary?: StripeWebhookSession;
     lastStripeWebhookEventType?: StripeCheckoutFulfillmentEventType;
   };
-  deleteFields: Array<typeof FAILURE_STATE_FIELDS[number] | typeof PROCESSING_STATE_FIELDS[number]>;
+  deleteFields: Array<typeof STRIPE_FAILURE_FIELDS[number] | typeof STRIPE_LEASE_FIELDS[number] | 'processingStartedAt'>;
   serverTimestampFields: Array<'fulfillmentRequestedAt' | 'updatedAt'>;
 };
 
 const STRIPE_CHECKOUT_SESSION_ID_RE = /^[A-Za-z0-9_:-]{4,256}$/;
-const FAILURE_STATE_FIELDS = [
+export const STRIPE_FAILURE_FIELDS = [
   'lastFulfillmentError',
   'lastRetryableFulfillmentAttempt',
   'lastRetryableFulfillmentError',
@@ -123,8 +123,7 @@ const FAILURE_STATE_FIELDS = [
   'nextFulfillmentRetryAt',
   'failedAt',
 ] as const;
-const PROCESSING_STATE_FIELDS = [
-  'processingStartedAt',
+export const STRIPE_LEASE_FIELDS = [
   'processingAttemptId',
   'processingLeaseExpiresAt',
 ] as const;
@@ -402,7 +401,7 @@ export function stripeWebhookTransition(
       stripeSessionSummary: sessionSnapshot(action.session),
       lastStripeWebhookEventType: action.eventType,
     },
-    deleteFields: [...FAILURE_STATE_FIELDS, ...PROCESSING_STATE_FIELDS],
+    deleteFields: [...STRIPE_FAILURE_FIELDS, 'processingStartedAt', ...STRIPE_LEASE_FIELDS],
     serverTimestampFields: ['fulfillmentRequestedAt', 'updatedAt'],
   };
 }

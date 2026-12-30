@@ -1,4 +1,7 @@
 import type { D1CommerceRepository, CommerceUnitOfWork } from '../commerceRepository.js';
+import { runCommerceTransaction } from '../commerceTransactions.js';
+import { enqueueStripeTerminalNotifications } from './notificationOutboxState.js';
+import type { StripeFulfillmentTransition } from './transitions.js';
 import {
   commerceFieldValue,
   CommerceRepositoryError,
@@ -20,10 +23,10 @@ import { STRIPE_CHECKOUT_STATUS } from '../../../../../shared/stripeCheckoutSess
 import {
   validateStripeCheckoutDocumentData,
   type StripeCheckoutDocumentData,
+  type StripeWebhookTransition,
 } from '../../../../../shared/stripeWebhook.js';
 import { StripeCheckoutFulfillmentError } from './errors.js';
 import { stripeCheckoutNotificationView, type StripeCheckoutNotificationView } from './readModel.js';
-import type { StripeWebhookTransition } from '../../../../../shared/stripeWebhook.js';
 
 export type StripeCheckoutCommerceContext = {
   repository: Pick<D1CommerceRepository, 'get' | 'run' | 'notificationOutbox'>;
@@ -176,12 +179,40 @@ export function updateStripeCheckoutWebhook(
   return transaction.update(key, stripeCheckoutWriteData(updates));
 }
 
-export function mergeStripeCheckout(
-  transaction: Pick<CommerceUnitOfWork, 'set'>,
+export async function applyStripeCheckoutTransition<T>(
+  transaction: CommerceUnitOfWork,
   key: CommerceDocumentKey<'stripe_checkout'>,
-  updates: StripeCheckoutUpdate,
-): Promise<void> {
-  return transaction.set(key, stripeCheckoutWriteData(updates), { merge: true });
+  before: StripeCheckoutRecord | null,
+  transition: StripeFulfillmentTransition<T>,
+  commerce: StripeCheckoutCommerceContext,
+): Promise<T> {
+  const { update, notification, value } = transition;
+  if (!update) return value;
+
+  if (update.status === STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED) {
+    await transaction.set(key, stripeCheckoutWriteData(update), { merge: true });
+  } else {
+    await updateStripeCheckout(transaction, key, update);
+  }
+  if (notification) {
+    await enqueueStripeTerminalNotifications({
+      transaction, key, before, outcome: notification,
+      deliveryId: notification === 'fulfilled' ? update.deliveryId : undefined,
+      nowMs: commerce.nowMs(),
+    });
+  }
+  return value;
+}
+
+export function runStripeCheckoutTransition<T>(
+  commerce: StripeCheckoutCommerceContext,
+  key: CommerceDocumentKey<'stripe_checkout'>,
+  decide: (checkout: StripeCheckoutRecord | null) => StripeFulfillmentTransition<T>,
+): Promise<T> {
+  return runCommerceTransaction(commerce, async tx => {
+    const checkout = await getStripeCheckout(tx, key);
+    return applyStripeCheckoutTransition(tx, key, checkout, decide(checkout), commerce);
+  }, { shouldRetry: error => error.code === 'aborted' });
 }
 
 function jsonValue(value: unknown): CommerceJsonValue {

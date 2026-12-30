@@ -15,7 +15,6 @@ import { authenticateEthereumWallet } from './auth';
 import { dmxControllerScope, dmxPurchaseGas } from './dmxSale';
 import { checkedDmxRedemption, dmxAddressFingerprint, dmxRedemptionApi, dmxRedemptionScope, dmxRedemptionStorageKey,
   readDmxRedemptionState, validDmxRedemptionIds, writeDmxRedemptionState, type DmxRedemptionJournal } from './dmxRedemption';
-import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { ethereumPollInterval, rememberEthereumCooldown, runEthereumRead } from './readRetry';
 import { clearEthereumSession, readEthereumSession, runEthereumOperation, subscribeEthereumStorage,
   withDmxJournalLock } from './state';
@@ -241,32 +240,32 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
               writeDmxRedemptionState(capturedScope, { ...latest, active: change(latest.active) });
             };
             await withDmxJournalLock(capturedScope, () => { operation.assertCurrent(); commit(row => ({ ...row, prepared })); });
-            let dispatched = false;
             let reservedForSend = false;
-            let transactionHash: string;
-            try {
-              transactionHash = await operation.send(transaction, () => withDmxJournalLock(capturedScope, () => {
+            const result = await operation.send(transaction, {
+              gasLimit: dmxPurchaseGas,
+              beforeSend: () => withDmxJournalLock(capturedScope, () => {
                 operation.assertCurrent();
                 checkedDmxRedemption(prepared, config, owner, selected, savedRequest.requestId);
                 if (readDmxRedemptionState(capturedScope).active?.attempted) throw new Error('Your shipment is already confirming.');
                 commit(row => ({ ...row, attempted: true }));
                 reservedForSend = true;
-              }), dmxPurchaseGas, () => {
-                dispatched = true;
-              });
-            } catch (error) {
-              if (reservedForSend && (!dispatched || definiteEthereumSubmissionRejection(error))) {
+              }),
+            });
+            if (result.status === 'unknown') {
+              if (current.current.scope === capturedScope && current.current.mounted) {
+                setOpen(false);
+                showToast('Checking your wallet request. Your shipment will appear after confirmation.');
+              }
+              return true;
+            }
+            if (result.status !== 'submitted') {
+              if (reservedForSend) {
                 await withDmxJournalLock(capturedScope, () => commit(row => row.transactionHash || row.status?.state === 'confirmed'
                   ? row : { ...row, attempted: false }));
-              } else if (dispatched) {
-                if (current.current.scope === capturedScope && current.current.mounted) {
-                  setOpen(false);
-                  showToast('Checking your wallet request. Your shipment will appear after confirmation.');
-                }
-                return true;
               }
-              throw error;
+              throw result.error;
             }
+            const transactionHash = result.hash;
             await withDmxJournalLock(capturedScope, () => {
               const latest = readDmxRedemptionState(capturedScope);
               if (latest.active?.requestId !== savedRequest.requestId) return;

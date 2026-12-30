@@ -178,21 +178,24 @@ test('checkout records its submission before the wallet send and ignores duplica
   assert.deepEqual(submissions.map(value => value.action), ['start', 'report']);
 });
 
-for (const failure of ['initial', 'final network check'] as const) test(`a reservation failure at ${failure} prevents wallet submission and permits retry after storage recovers`, async t => {
+for (const failure of ['initial write', 'final network check', 'account switch'] as const) test(`a failed reservation prevents submission and permits a fresh retry (${failure})`, async t => {
   authenticate();
+  const currentWallet = wallet();
   const prefix = 'mons.shop.ethereum-checkout-reservation:';
   const prototype = Object.getPrototypeOf(window.localStorage);
   const set = prototype.setItem;
-  let failing = failure === 'initial';
+  let failing = failure === 'initial write';
   t.mock.method(prototype, 'setItem', function (this: Storage, key: string, value: string) {
-    if (failing && key.startsWith(prefix)) throw new Error('Storage full');
+    if (failing && key.startsWith(prefix)) {
+      if (failure === 'account switch') currentWallet.address = otherOwner;
+      else throw new Error('Storage full');
+    }
     set.call(this, key, value);
   });
-  const currentWallet = wallet();
   const request = currentWallet.provider!.request;
   let finalNetworkReads = 0;
   mockMethod(t, currentWallet.provider!, 'request', async args => {
-    if (failure === 'final network check' && args.method === 'eth_chainId' && server.status === 'submitting' && ++finalNetworkReads === 2) {
+    if (failure !== 'initial write' && args.method === 'eth_chainId' && server.status === 'submitting' && ++finalNetworkReads === 2) {
       for (const key of Object.keys(window.localStorage)) if (key.startsWith(prefix)) window.localStorage.removeItem(key);
       failing = true;
     }
@@ -206,10 +209,11 @@ for (const failure of ['initial', 'final network check'] as const) test(`a reser
   await act(async () => { await view.result.current.submit(address); });
   assert.equal(sends.length, 0);
   assert.deepEqual(submissions.map(value => value.action), ['start', 'reject']);
-  assert.match(view.result.current.error!, /Browser storage is unavailable/);
+  assert.match(view.result.current.error!, failure === 'account switch' ? /wallet changed/ : /Browser storage is unavailable/);
   assert.equal(view.result.current.uncertain, false);
   assert.equal(view.result.current.checkout?.status, 'prepared');
   failing = false;
+  currentWallet.address = owner;
   await act(async () => { await view.result.current.submit(); });
   assert.equal(sends.length, 1);
   assert.equal(view.result.current.checkout?.status, 'pending');
@@ -217,10 +221,14 @@ for (const failure of ['initial', 'final network check'] as const) test(`a reser
   assert.ok(Object.keys(window.localStorage).some(key => key.startsWith(prefix)));
 });
 
-test('an ambiguous send error stays pending and cannot send again', async () => {
+for (const failure of [
+  new Error('Provider disconnected'),
+  Object.assign(new Error('Invalid params'), { code: -32602 }),
+  Object.defineProperty(new Error('Unreadable wallet error'), 'code', { get() { throw new Error('Code unavailable'); } }),
+]) test(`shipping stays pending after a wallet error without explicit cancellation (${failure.message})`, async () => {
   authenticate();
   const query = client();
-  const currentWallet = wallet(owner, async () => { throw new Error('Provider disconnected'); });
+  const currentWallet = wallet(owner, async () => { throw failure; });
   const view = renderHook(() => useEthereumCheckout({ checkoutId, search: '' }, currentWallet), {
     wrapper: ({ children }) => createElement(QueryClientProvider, { client: query }, children),
   });
@@ -228,12 +236,41 @@ test('an ambiguous send error stays pending and cannot send again', async () => 
   await act(async () => { await view.result.current.submit(address); });
   assert.equal(view.result.current.checkout?.status, 'submitting');
   assert.match(view.result.current.error!, /may have been sent/);
+  assert.equal(checkoutReservesItems(server.items), true);
   await act(async () => { query.setQueryData(checkoutQueryKey(checkoutId), snapshot({ status: 'prepared',
     attempt: { attemptId: '22222222-2222-4222-8222-222222222222', status: 'rejected', transactionHash: null } })); });
   assert.equal(view.result.current.checkout?.status, 'submitting');
   await act(async () => { await view.result.current.submit(address); });
   assert.equal(sends.length, 1);
   assert.deepEqual(submissions.map(value => value.action), ['start']);
+});
+
+test('a reporting error with a wallet rejection code cannot release a submitted transaction', async t => {
+  authenticate();
+  const submission = checkoutApi.submission;
+  mockMethod(t, checkoutApi, 'submission', async (body, session) => {
+    if (body.action === 'report') {
+      submissions.push(body);
+      throw Object.assign(new Error('Report failed'), { code: 4001 });
+    }
+    return submission(body, session);
+  });
+  const query = client();
+  const currentWallet = wallet();
+  const view = renderHook(() => useEthereumCheckout({ checkoutId, search: '' }, currentWallet), {
+    wrapper: ({ children }) => createElement(QueryClientProvider, { client: query }, children),
+  });
+  await waitFor(() => assert.ok(view.result.current.checkout));
+  await act(async () => { await view.result.current.submit(address); });
+  assert.deepEqual(submissions.map(value => value.action), ['start', 'report']);
+  assert.equal(view.result.current.checkout?.transactionHash, transactionHash);
+  assert.equal(view.result.current.checkout?.status, 'pending');
+  assert.equal(checkoutReservesItems(server.items), true);
+  await act(async () => { await view.result.current.submit(); });
+  assert.equal(sends.length, 1);
+  await act(async () => { await view.result.current.recover(transactionHash); });
+  assert.equal(server.transactionHash, transactionHash);
+  assert.deepEqual(submissions.map(value => value.action), ['start', 'report', 'recover']);
 });
 
 test('a later rejection in another tab releases an older acknowledgement after a lost rejection response', async t => {
@@ -411,12 +448,12 @@ test('switching wallets during address saving discards stale work before prepari
   assert.equal(sends.length, 0);
 });
 
-test('explicit wallet rejection releases its marker and resumes the saved address without saving again', async t => {
+for (const code of [4001, '4001']) test(`wallet rejection ${JSON.stringify(code)} releases its marker and resumes the saved address without saving again`, async t => {
   authenticate();
   let attempts = 0;
   const saveAddress = mockMethod(t, ethereumApi, 'saveAddress', async body => ({ address: { ...body, id: 'aaaaaaaaaaaaaaaaaaaa' } }));
   const currentWallet = wallet(owner, async () => {
-    if (++attempts === 1) throw Object.assign(new Error('Rejected'), { code: 4001 });
+    if (++attempts === 1) throw Object.assign(new Error('Rejected'), { code });
     return transactionHash;
   });
   const query = client();
@@ -427,6 +464,7 @@ test('explicit wallet rejection releases its marker and resumes the saved addres
   await act(async () => { await view.result.current.submit(address); });
   assert.equal(view.result.current.checkout?.status, 'prepared');
   assert.match(view.result.current.error!, /cancelled/);
+  assert.equal(checkoutReservesItems(server.items), false);
   await act(async () => { await view.result.current.submit(); });
   assert.equal(saveAddress.mock.callCount(), 1);
   assert.deepEqual(submissions.map(value => value.action), ['start', 'reject', 'start', 'report']);

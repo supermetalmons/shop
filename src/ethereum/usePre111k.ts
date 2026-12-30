@@ -128,15 +128,18 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
       const prepared = await pre111kApi.prepare(network, savedWallet, accessCode, signal);
       assertCurrent();
       const transaction = checkedPre111kReservation(prepared, fresh.config, savedWallet, fresh.reservedRelics);
-      const transactionHash = await operation.send(transaction, () => {
-        assertCurrent();
-        if (queryClient.getQueryData<typeof fresh>(queryKey)?.config.priceWei !== config.priceWei) throw new Pre111kPriceChanged();
-        checkedPre111kReservation(prepared, fresh.config, savedWallet, fresh.reservedRelics!);
-        current.nonce = prepared.nonce;
-        setStage('Confirm in your wallet…');
+      const result = await operation.send(transaction, {
+        beforeSend() {
+          assertCurrent();
+          if (queryClient.getQueryData<typeof fresh>(queryKey)?.config.priceWei !== config.priceWei) throw new Pre111kPriceChanged();
+          checkedPre111kReservation(prepared, fresh.config, savedWallet, fresh.reservedRelics!);
+          current.nonce = prepared.nonce;
+          setStage('Confirm in your wallet…');
+        },
       });
+      if (result.status !== 'submitted') throw result.error;
       if (!isLatest()) return;
-      setPendingTransaction({ scope: current.scope, hash: transactionHash });
+      setPendingTransaction({ scope: current.scope, hash: result.hash });
       void queryClient.invalidateQueries({ queryKey: ['pre111k', network] });
     } catch (cause) {
       if (!isCurrent()) return;

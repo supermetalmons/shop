@@ -51,16 +51,18 @@ import {
 import type { CommerceDocumentKey } from '../commerceRepository.js';
 import type { StripeCheckoutCommerceContext, ValidatedStripeCheckoutRecord } from './commerce.js';
 import {
-  fetchStripeOffchainDeliveryOrderMarker,
-  markStripeCheckoutFulfillmentFailed,
-  markStripeCheckoutFulfillmentFulfilled,
   normalizedMetadataIds,
-  publishStripeOffchainDeliveryOrder,
-  releaseStripeCheckoutFulfillmentForRetry,
-  startStripeCheckoutFulfillmentDocument,
   type StripeCheckoutFulfillmentCompletionFields,
   type StripeCheckoutFulfillmentStart,
   type StripeCheckoutFulfillmentStartSkippedReason,
+} from './transitions.js';
+import {
+  fetchStripeOffchainDeliveryOrderMarker,
+  markStripeCheckoutFulfillmentFailed,
+  markStripeCheckoutFulfillmentFulfilled,
+  publishStripeOffchainDeliveryOrder,
+  releaseStripeCheckoutFulfillmentForRetry,
+  startStripeCheckoutFulfillmentDocument,
   type StripeOffchainDeliveryOrderDraft,
   type StripeOffchainDeliveryOrderResult,
 } from './store.js';
@@ -615,6 +617,8 @@ export async function processStripeCheckoutFulfillmentOperation(params: {
   repairAlreadyFulfilled?: () => Promise<void>;
 }): Promise<StripeCheckoutFulfillmentProcessResult> {
   const { commerce, dropId, sessionId, checkoutKey, expectedLivemode, deps } = params;
+  const shouldRetry = (error: unknown) => isRetryableStripeCheckoutFulfillmentError(error) &&
+    (!params.treatRetryableFailureAsTerminal || error instanceof StripeCheckoutFulfillmentPendingError);
 
   let started: StripeCheckoutFulfillmentStart;
   try {
@@ -622,9 +626,7 @@ export async function processStripeCheckoutFulfillmentOperation(params: {
     started = await startStripeCheckoutFulfillmentDocument({ commerce, dropId, sessionId, checkoutKey, expectedLivemode });
   } catch (error) {
     const err = normalizeFulfillmentCancellation(error, deps.signal);
-    if (isRetryableStripeCheckoutFulfillmentError(err) && (!params.treatRetryableFailureAsTerminal || err instanceof StripeCheckoutFulfillmentPendingError)) {
-      throw err;
-    }
+    if (shouldRetry(err)) throw err;
     const markResult = await markStripeCheckoutFulfillmentFailed(commerce, checkoutKey, err, {
       summarizeError: deps.summarizeError,
       sessionIdentity: { dropId, sessionId },
@@ -673,7 +675,7 @@ export async function processStripeCheckoutFulfillmentOperation(params: {
     if (err instanceof StaleStripeCheckoutProcessingAttemptError) {
       return { status: 'ignored', dropId, sessionId, reason: 'stale_processing_attempt' };
     }
-    if (isRetryableStripeCheckoutFulfillmentError(err) && (!params.treatRetryableFailureAsTerminal || err instanceof StripeCheckoutFulfillmentPendingError)) {
+    if (shouldRetry(err)) {
       const releaseResult = await releaseStripeCheckoutFulfillmentForRetry(commerce, started.checkoutKey, err, {
         summarizeError: deps.summarizeError,
         processingAttemptId: started.processingAttemptId,

@@ -2,11 +2,8 @@ import {
   StripeCheckoutSessionError,
   type StripeCheckoutCreatedDocument,
 } from '../../../../../shared/stripeCheckoutSession.js';
-import {
-  stripeWebhookTransition,
-  type StripeWebhookAction,
-  type StripeWebhookTransition,
-} from '../../../../../shared/stripeWebhook.js';
+import type { StripeWebhookAction, StripeWebhookTransition } from '../../../../../shared/stripeWebhook.js';
+import { stripeFulfillmentTransitions } from './transitions.js';
 import {
   CommerceRepositoryError,
   commerceFieldValue,
@@ -20,7 +17,6 @@ import {
   stripeCheckoutWriteData,
   updateStripeCheckout,
   updateStripeCheckoutWebhook,
-  type StripeCheckoutWebhookUpdate,
   type StripeReconciliationFailure,
 } from './commerce.js';
 
@@ -68,30 +64,17 @@ export function createStripeCheckoutDocument(
   }, { shouldRetry: (error) => error.code === 'aborted' });
 }
 
-function webhookWriteData(
-  action: Extract<StripeWebhookAction, { kind: 'enqueue' }>,
-  transition: StripeWebhookTransition,
-): StripeCheckoutWebhookUpdate {
-  const updates: StripeCheckoutWebhookUpdate = {
-    ...transition.fields,
-    stripeWebhookEventIds: commerceFieldValue.arrayUnion(action.eventId),
-  };
-  for (const field of transition.deleteFields) updates[field] = commerceFieldValue.delete();
-  for (const field of transition.serverTimestampFields) updates[field] = commerceFieldValue.serverTimestamp();
-  return updates;
-}
-
 export function applyStripeCheckoutWebhook(
   action: Extract<StripeWebhookAction, { kind: 'enqueue' }>,
   commerce: CommerceTransactionTarget,
 ): Promise<Pick<StripeWebhookTransition, 'outcome' | 'deliveryId'>> {
   const key = commerceKeys.stripeCheckout(action.dropId, action.sessionId);
-  return runCommerceTransaction(commerce, async (transaction) => {
+  return runCommerceTransaction(commerce, async transaction => {
     const document = await transaction.get(key);
     if (!document) throw new Error('Stripe checkout session was not created by this app');
-    const transition = stripeWebhookTransition(document.data, action);
-    await updateStripeCheckoutWebhook(transaction, key, webhookWriteData(action, transition));
-    return { outcome: transition.outcome, ...(transition.deliveryId ? { deliveryId: transition.deliveryId } : {}) };
+    const { value, update } = stripeFulfillmentTransitions.webhook(document.data, action);
+    await updateStripeCheckoutWebhook(transaction, key, update);
+    return value;
   });
 }
 

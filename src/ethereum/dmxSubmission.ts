@@ -1,4 +1,3 @@
-import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { dmxBuy, dmxPurchaseGas, type DmxDiscount } from './dmxSale';
 import { withDmxJournalLock, writeEthereumStorage } from './state';
 import { captureDmxSubmissionAnchor } from './dmxSubmissionAnchor';
@@ -22,29 +21,28 @@ export function submitDmxPurchase(request: DmxWalletRequest & {
     const anchor = await captureDmxSubmissionAnchor(operation.provider, operation.address);
     const intent: WalletIntent = {id: crypto.randomUUID(), quantity, unitPriceWei: discount?.unitPriceWei ?? config.priceWei,
       ...(discount && {discount}), submittedAt: Date.now(), ...anchor, transaction: tx};
-    const submission: { stage: 'preparing' | 'intent-recorded' | 'dispatched' } = { stage: 'preparing' };
-    let hash: string;
-    try {
-      hash = await operation.send(tx, async () => {
+    let recorded = false;
+    const result = await operation.send(tx, {
+      gasLimit: dmxPurchaseGas,
+      async beforeSend() {
         await request.recheck?.('dispatch');
         await commit(() => {
           if (readDmxIntent(scope)) throw new Error('Another purchase is waiting for wallet confirmation.');
           writeEthereumStorage(intentKey(scope), intent, true);
-          submission.stage = 'intent-recorded';
+          recorded = true;
         });
-      }, dmxPurchaseGas, () => {
+      },
+      beforeDispatch() {
         check();
         request.onDispatch?.();
-        submission.stage = 'dispatched';
-      });
-    } catch (error) {
-      if (submission.stage === 'preparing') throw error;
-      if (submission.stage === 'dispatched' && !definiteEthereumSubmissionRejection(error)) {
-        throw new Error(ambiguous, { cause: error });
-      }
-      await withDmxJournalLock(scope, () => clearIntent(scope, intent.id));
-      throw error;
+      },
+    });
+    if (result.status === 'unknown') throw new Error(ambiguous, { cause: result.error });
+    if (result.status !== 'submitted') {
+      if (recorded) await withDmxJournalLock(scope, () => clearIntent(scope, intent.id));
+      throw result.error;
     }
+    const { hash } = result;
     await withDmxJournalLock(scope, () => {
       const saved = readDmxIntent(scope);
       if (saved?.id !== intent.id) throw new Error('Your wallet returned ' + hash + ', but the saved purchase request changed. Check your wallet activity.');

@@ -21,6 +21,18 @@ Focus, visibility and online events that arrive during a profile refresh share o
 
 [`useEthereumWallet`](../ethereum/useEthereumWallet.ts) owns provider discovery, account selection and restoration. All products share the original `mons.shop.mi-note.ethereum-wallet` preference. Products select their supported chain IDs and use [shared network settings](../../shared/ethereum/network.ts) for wallet prompts and explorer links. The [wallet operation](../ethereum/wallet.ts) checks the account and network before sending.
 
+Ethereum sends return a result scoped to one wallet request. Save the product's reservation in `beforeSend`. The wallet checks the account again after this step. Only the wallet operation classifies errors from `eth_sendTransaction`.
+
+For provider codes `-32000` and `-32003`, only a complete, recognized rejection message releases a local reservation. A message about a returned receipt or a failed replacement leaves the original submission unresolved.
+
+| Result | Recovery |
+| --- | --- |
+| `not-sent` | Preparation stopped before dispatch. Release any reservation made by this request. |
+| `cancelled` | The wallet returned `4001` as a number or string. Allow a fresh approval after releasing the attempt. |
+| `rejected` | The provider refused the transaction. DMX, 111K minting and Tarot can retry. [Shipping checkout](../checkout/useEthereumCheckout.ts) keeps its server reservation pending until reconciliation. |
+| `unknown` | The wallet reply was lost, ambiguous or missing a valid hash. Keep existing recovery records. Never resend automatically. |
+| `submitted` | Record the hash against the original request, even if reporting it fails. Wait for confirmation. |
+
 [`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.
 
 [`dropPolicy`](../config/dropsExtraContent.ts) resolves a deployment ID, deployment or announcement to its family’s media, selection, inventory ordering, reveal and fulfillment settings. Keep this table data-only. [`mintPanelPreview`](../config/dropsExtraContent.ts) serves the pending panel directly, before reveal code loads. [`resolveDropContent`](../lib/dropContent.ts) supplies presentation defaults and attaches frame sequences. [`isMiNoteCardId`](../lib/miNoteCards.ts) defines the shared catalog boundary for direct images and reveal cards.

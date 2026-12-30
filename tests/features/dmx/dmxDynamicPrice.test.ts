@@ -351,15 +351,23 @@ for (const [format, error] of [['plain', insufficientFunds], ['wrapped', wrapped
   });
 }
 
-test('mainnet mint preserves wallet activity recovery after an ambiguous send error', async t => {
+for (const error of [
+  wrappedFundsError,
+  {code: -32000, message: 'Invalid transaction hash returned by provider'},
+  {code: -32000, message: 'Invalid sender in returned transaction receipt'},
+  {code: -32000, message: 'Original transaction already submitted, insufficient funds for replacement'},
+]) test(`mainnet mint opens recovery instead of sending again after ${error.message}`, async t => {
   const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
-  state.send = async () => { throw wrappedFundsError; };
+  state.send = async () => { throw error; };
   await view.findByText(mintAvailabilityText('499 left'));
   fireEvent.click(mint());
-  await waitFor(() => assert.match(notices.at(-1) ?? '', /check your wallet activity before minting again/i));
+  await waitFor(() => assert.ok(notices.length));
+  assert.equal(hasDmxIntent(mainnetScope), true);
+  assert.match(notices.at(-1) ?? '', /check your wallet activity before minting again/i);
+  fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+  await view.findByRole('combobox', {name: 'What happened?'});
   assert.equal(state.sent.length, 1);
   assert.equal(hasDmxIntent(mainnetScope), true);
-  assert.ok(await view.findByRole('button', {name: /Check previous mint/i}));
 });
 
 test('a pending first-paint Sepolia mint cannot follow a route change to mainnet at the same price', async t => {

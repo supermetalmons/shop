@@ -19,11 +19,10 @@ import { rememberCheckoutReservation, observeCheckoutReservation, persistCheckou
 
 export type CheckoutLocation = { checkoutId?: string; search: string };
 type EthereumDeliveryAddress = { formatted: string; country: string; countryCode: string; email: string };
+type CheckoutAttempt =
+  | { status: 'reserved'; session: EthereumSession; attemptId: string }
+  | { status: 'pending' };
 const checkoutQueryKey = (id: string) => ['ethereumCheckout', id] as const;
-
-function walletRequestRejected(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 4001);
-}
 
 function rememberHash(checkout: EthereumCheckoutStatusResponse, hash: string): EthereumCheckoutStatusResponse {
   if (checkout.transactionHash || checkout.status === 'success' || checkout.status === 'failed') return checkout;
@@ -178,10 +177,7 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
     setError(null);
     setBlockingCheckoutId(null);
     setBusy('Confirm wallet ownership…');
-    let session: EthereumSession | null = null;
-    let attemptId: string | null = null;
-    let markerStarted = false;
-    let walletInvoked = false;
+    const submission: { attempt?: CheckoutAttempt } = {};
     const active = () => mounted.current && checkoutRef.current?.checkoutId === current.checkoutId;
     try {
       await runEthereumOperation(scope, 'Complete shipping checkout…', async () => {
@@ -191,7 +187,7 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
           if (walletRef.current.provider !== capturedWallet.provider || ethereumAddress(walletRef.current.address) !== owner) {
             throw new Error('Your Ethereum wallet changed. Please try again.');
           }
-          session = await authenticateEthereumWallet(operation, current.config, scope);
+          const session = await authenticateEthereumWallet(operation, current.config, scope);
           operation.assertCurrent();
           let addressId: string | undefined;
           if (current.status === 'ready') {
@@ -209,11 +205,13 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
           operation.assertCurrent();
           const transaction = checkedEthereumDelivery(prepared, current.config, owner, selected);
           await operation.ensureNetwork();
-          attemptId = crypto.randomUUID();
+          const attemptId = crypto.randomUUID();
           if (active()) setUncertain(true);
           const observeStart = observeCheckoutReservation(current.checkoutId);
           const started = await checkoutApi.submission({ checkoutId: current.checkoutId, attemptId, action: 'start',
             quoteDeadline: prepared.quote.deadline }, session);
+          const reservation = { status: 'reserved', session, attemptId } as const;
+          if (started.canSend) submission.attempt = reservation;
           observeStart(started.checkout);
           await update(started.checkout);
           if (active() && ['submitting', 'pending'].includes(started.checkout.status)) setAcknowledgedAttempt(started.checkout);
@@ -221,15 +219,19 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
             if (active()) setError('This checkout already has a transaction in progress. Its status will update here.');
             return;
           }
-          markerStarted = true;
           if (!rememberCheckoutReservation(started.checkout)) throw new Error('Check your earlier pending checkouts before starting another redemption.');
           if (active()) { setUncertain(false); setBusy('Confirm delivery in your wallet…'); }
           operation.assertCurrent();
-          const hash = await operation.send(transaction, () => {
-            checkedEthereumDelivery(prepared, current.config, owner, selected);
-            if (!persistCheckoutReservation(started.checkout)) throw new Error('Browser storage is unavailable. Enable storage or free up space before submitting an Ethereum transaction.');
-            walletInvoked = true;
+          submission.attempt = { status: 'pending' };
+          const result = await operation.send(transaction, {
+            beforeSend() {
+              checkedEthereumDelivery(prepared, current.config, owner, selected);
+              if (!persistCheckoutReservation(started.checkout)) throw new Error('Browser storage is unavailable. Enable storage or free up space before submitting an Ethereum transaction.');
+            },
           });
+          if (result.status === 'not-sent' || result.status === 'cancelled') submission.attempt = reservation;
+          if (result.status !== 'submitted') throw result.error;
+          const { hash } = result;
           if (active()) setKnownHash({ checkoutId: current.checkoutId, hash });
           await update(rememberHash(started.checkout, hash));
           const observeReport = observeCheckoutReservation(current.checkoutId);
@@ -239,11 +241,13 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
         } finally { operation.dispose(); }
       });
     } catch (cause) {
-      if (active() && !markerStarted && !walletInvoked && cause instanceof EthereumApiError && cause.status >= 400 && cause.status < 500) {
+      const { attempt } = submission;
+      if (active() && !attempt && cause instanceof EthereumApiError && cause.status >= 400 && cause.status < 500) {
         setUncertain(false);
       }
       if (active() && cause instanceof CheckoutApiError) setBlockingCheckoutId(cause.blockingCheckoutId);
-      if (markerStarted && attemptId && session && (!walletInvoked || walletRequestRejected(cause))) {
+      if (attempt?.status === 'reserved') {
+        const { attemptId, session } = attempt;
         if (active()) setAcknowledgedAttempt(null);
         try {
           const observe = observeCheckoutReservation(current.checkoutId);
@@ -256,7 +260,7 @@ export function useEthereumCheckout({ checkoutId, search }: CheckoutLocation, wa
         }
       }
       if (cause instanceof EthereumApiError && cause.status === 401 && cause.rejectedSessionToken) clearEthereumSession(scope, cause.rejectedSessionToken);
-      if (active()) setError(walletInvoked && !walletRequestRejected(cause)
+      if (active()) setError(attempt?.status === 'pending'
         ? 'Your transaction may have been sent. We’re checking its status; do not submit it again.'
         : ethereumWalletError(cause));
       void queryClient.invalidateQueries({ queryKey: checkoutQueryKey(current.checkoutId) });

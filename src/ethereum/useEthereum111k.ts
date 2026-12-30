@@ -16,7 +16,7 @@ import { useEthereumReveals } from './useEthereumReveals';
 import { useEthereumInventory } from './useEthereumInventory';
 import type { EthereumPendingMint } from './inventory';
 import { createEthereumOperationReconciliation } from './operationReconciliation';
-import { definiteEthereumSubmissionRejection, readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, type EthereumDropOperation } from './dropOperations';
+import { readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, type EthereumDropOperation } from './dropOperations';
 import { ethereumCatalogKey, retainEthereumCatalogConfig, retainEthereumMetadata } from './catalogRevision';
 import { ethereumReadCanRefetch, ethereumReadRefetchInterval, ethereumReadRetryOptions, runEthereumRead } from './readRetry';
 import { ethereumRelicsQuery, ethereumStatsQuery } from './dropQueries';
@@ -211,20 +211,20 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     if (ethereumAddress(transaction.to) !== config.contractAddress || transaction.chainId !== config.chainId) throw new Error('The transaction targets a different collection.');
     const operation: EthereumDropOperation = { ...details, id: crypto.randomUUID(), scope: capturedScope, submittedAt: Date.now(), intent: { to: transaction.to, data: transaction.data, value: transaction.value } };
     let reserved = false;
-    let hash: string;
-    try {
-      hash = await walletOperation.send(transaction, () => {
+    const result = await walletOperation.send(transaction, {
+      beforeSend: () => {
         beforeSend?.();
         operation.submittedAt = Date.now();
         reconciliation.reserve(operation);
         reserved = true;
-      });
-    } catch (cause) {
-      if (reserved && definiteEthereumSubmissionRejection(cause)) reconciliation.reject(operation);
-      throw cause;
+      },
+    });
+    if (result.status !== 'submitted') {
+      if (reserved && result.status !== 'unknown') reconciliation.reject(operation);
+      throw result.error;
     }
-    reconciliation.submitted({ ...operation, hash });
-    return hash;
+    reconciliation.submitted({ ...operation, hash: result.hash });
+    return result.hash;
   };
   const transaction = (data: string, value = '0x0'): EthereumPreparedTransaction => ({ to: config.contractAddress!, data, value, chainId: config.chainId });
   const mint = async (kind: EthereumMintKind, quantity: number, quote?: EthereumMintQuote): Promise<boolean> => {

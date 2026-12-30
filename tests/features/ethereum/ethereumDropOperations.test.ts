@@ -4,7 +4,7 @@ import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } from '../../../src/ethereum/confirmedInventory.ts';
 import { encodeCall } from '../../../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../shared/ethereum/protocol.ts';
-import { ETHEREUM_DROP_OPERATION_TTL, definiteEthereumSubmissionRejection, migrateEthereumDropOperation, readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from '../../../src/ethereum/dropOperations.ts';
+import { ETHEREUM_DROP_OPERATION_TTL, migrateEthereumDropOperation, readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from '../../../src/ethereum/dropOperations.ts';
 import { ethereumSubmittedNonceConsumed } from '../../../src/ethereum/recovery.ts';
 import { forgetEthereumRevealJob, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob, runEthereumOperation, writeEthereumStorage } from '../../../src/ethereum/state.ts';
 
@@ -411,12 +411,4 @@ test('nonce retirement requires an observed sender, correct network, consumed no
   chain = '0x1';
   assert.equal(await ethereumSubmittedNonceConsumed(provider, observed, 11155111), false);
   await assert.rejects(ethereumSubmittedNonceConsumed({ request: async () => { throw new Error('RPC failed'); } }, observed, 11155111));
-});
-
-test('only definite wallet rejection permits immediate removal of an unsent hint', () => {
-  for (const code of [4001, 4100, 4200, -32600, -32601, -32602]) assert.equal(definiteEthereumSubmissionRejection({ code }), true);
-  assert.equal(definiteEthereumSubmissionRejection({ code: -32000, message: 'insufficient funds for gas * price + value' }), true);
-  assert.equal(definiteEthereumSubmissionRejection({ code: -32000, message: 'nonce too low' }), false);
-  assert.equal(definiteEthereumSubmissionRejection({ code: -32000, message: 'request timed out' }), false);
-  assert.equal(definiteEthereumSubmissionRejection(new Error('Network disconnected')), false);
 });

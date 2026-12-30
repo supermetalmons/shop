@@ -7,7 +7,6 @@ import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthe
 import { abortableEthereumOperation, ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
 import { TarotApiError, tarotApi } from './tarotApi';
 import { readSavedNfcCode, settleNfcScan } from './nfcScan';
-import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { useTarotBackendClaim } from './useTarotBackendClaim';
 
 type SubmittedClaim = { id: string; wallet: string; transactionHash: string | null; deadline: number; settled?: boolean };
@@ -442,21 +441,25 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       operation.assertCurrent();
       signal.throwIfAborted();
       let intent: SubmittedClaim | null = null;
-      const submission = operation.send(authorization.transaction, () => {
-        signal.throwIfAborted();
-        if (authorization.expiresAtMs <= Date.now()) throw new Error('This claim expired. Please try again.');
-        intent = { id: crypto.randomUUID(), wallet: operation.address, transactionHash: null, deadline: authorization.deadline };
-        wait.id = intent.id;
-        updatePending(config, intent);
-      }).then(transactionHash => {
-        if (intent) settlePending(config, intent, { ...intent, transactionHash });
-      }, error => {
-        if (intent && definiteEthereumSubmissionRejection(error)) {
+      const submission = operation.send(authorization.transaction, {
+        beforeSend() {
+          signal.throwIfAborted();
+          if (authorization.expiresAtMs <= Date.now()) throw new Error('This claim expired. Please try again.');
+          intent = { id: crypto.randomUUID(), wallet: operation.address, transactionHash: null, deadline: authorization.deadline };
+          wait.id = intent.id;
+          updatePending(config, intent);
+        },
+      }).then(result => {
+        if (result.status === 'submitted') {
+          if (intent) settlePending(config, intent, { ...intent, transactionHash: result.hash });
+          return;
+        }
+        if (intent && result.status !== 'unknown') {
           if (walletWait.current === wait) walletWait.current = null;
           const blocks = current() && deployment.current === wait.scope ? confirmationBlocks.current : config.confirmationBlocks;
           settlePending(config, intent, blocks === 1 ? { ...intent, settled: true } : null);
         }
-        throw error;
+        throw result.error;
       });
       await abortableEthereumOperation(submission, signal);
       if (current() && deployment.current === wait.scope) setClaimFeedback(null);

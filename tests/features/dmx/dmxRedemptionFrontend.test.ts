@@ -174,9 +174,9 @@ for (const chainId of [11155111, 1] as const) {
   });
 }
 
-test('wallet rejection retries the same prepared order and address without locking the cards', async t => {
+for (const code of [4001, -32602]) test(`DMX wallet rejection ${code} allows retrying the same order without locking the cards`, async t => {
   const f = fixture(t);
-  f.state.send = async () => { throw Object.assign(new Error('Rejected'), { code: 4001 }); };
+  f.state.send = async () => { throw Object.assign(new Error('Rejected'), { code }); };
   const view = f.mount();
   await act(async () => { await assert.rejects(view.result.current.submit(['7'], address), /Rejected/); });
   const first = readDmxRedemptionState(f.scope).active!;

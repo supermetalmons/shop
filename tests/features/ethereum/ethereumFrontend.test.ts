@@ -30,6 +30,11 @@ test('wallet diagnostics preserve provider messages and identify code-only rejec
   assert.match(ethereumWalletError({code: 4900}), /disconnected/);
   assert.match(ethereumWalletError({code: '-32602'}), /-32602/);
   assert.equal(ethereumWalletError(null), 'The Ethereum request failed. Please try again.');
+  const replacement = 'Original transaction already submitted, insufficient funds for replacement';
+  assert.equal(ethereumWalletError({ code: -32000, message: replacement }), replacement);
+  const unreadable = { get originalError() { throw new Error('Unavailable'); } };
+  assert.equal(ethereumWalletError({ code: -32603, message: 'RPC failed', data: unreadable }), 'RPC failed');
+  assert.equal(ethereumWalletError({ get data() { throw new Error('Unavailable'); } }), ethereumWalletError(null));
 });
 
 const mintOperation: EthereumSubmission = { scope: ethereumInventoryScope(config, owner)!, action: 'mint', submittedAt: 1,
@@ -194,7 +199,7 @@ test('111k routes independently of Solana deployments and preserves its URL', ()
 test('Ethereum transactions switch network, recheck identity, and use the captured provider', async () => {
   const wallet = providerFixture();
   const operation = ethereumOperation(wallet.snapshot, config);
-  assert.equal(await operation.send({ to: contract, data: '0x12345678', value: '0x0', chainId: config.chainId }), hash);
+  assert.deepEqual(await operation.send({ to: contract, data: '0x12345678', value: '0x0', chainId: config.chainId }), { status: 'submitted', hash });
   assert.equal(wallet.calls.filter(method => method === 'eth_sendTransaction').length, 1);
   assert.ok(wallet.calls.indexOf('wallet_switchEthereumChain') < wallet.calls.indexOf('eth_sendTransaction'));
   assert.equal(wallet.calls.filter(method => method === 'eth_accounts').length, 2);
@@ -210,8 +215,95 @@ test('wallet cancellation never sends a transaction', async () => {
     return original(args);
   };
   const operation = ethereumOperation(wallet.snapshot, config);
-  await assert.rejects(operation.send({ to: contract, data: '0x', value: '0x0', chainId: config.chainId }), /Cancelled/);
+  const result = await operation.send({ to: contract, data: '0x', value: '0x0', chainId: config.chainId });
+  assert.equal(result.status, 'not-sent');
+  assert.match(String(result.error), /Cancelled/);
   assert.ok(!wallet.calls.includes('eth_sendTransaction'));
+  operation.dispose();
+});
+
+test('Ethereum sends distinguish user cancellation, definitive refusal and uncertain submission', async () => {
+  const wallet = providerFixture();
+  const original = wallet.provider.request;
+  let failure: unknown;
+  wallet.provider.request = async args => {
+    if (args.method === 'eth_sendTransaction') throw failure;
+    return original(args);
+  };
+  const operation = ethereumOperation(wallet.snapshot, config);
+  const tx = { to: contract, data: '0x', value: '0x0', chainId: config.chainId };
+  const funds = 'insufficient funds for gas * price + value';
+  const diagnostic = `${funds}: balance 0, tx cost 200000, overshot 200000`;
+  assert.equal(ethereumWalletError({ code: -32000, message: diagnostic }), ethereumWalletError({ code: -32000, message: funds }));
+  for (const [status, errors] of [
+    ['cancelled', [{ code: 4001 }, { code: '4001' }]],
+    ['rejected', [
+      ...[4100, 4200, -32600, -32601, -32602, '-32602'].map(code => ({ code })),
+      { code: -32000, message: 'Insufficient funds.' },
+      { code: -32003, message: 'insufficient funds for transfer' },
+      { code: -32000, message: funds },
+      { code: -32000, message: diagnostic },
+      { code: '-32003', message: `${funds}: balance 300000, queued cost 150000, tx cost 200000, overshot 50000` },
+      { code: -32003, message: 'Intrinsic gas too low' },
+      { code: '-32003', message: 'intrinsic gas too low: gas 21000, minimum needed 53000' },
+      { code: -32003, message: 'Intrinsic gas too low: have 21000, want 53000.' },
+      { code: '-32000', message: ' Exceeds block gas limit. ' },
+      { code: '-32003', message: 'invalid sender' },
+      { code: -32003, message: 'invalid sender: invalid chain id for signer: have 11155111 want 1' },
+      { code: '-32003', message: 'invalid sender: invalid transaction v, r, s values' },
+      { code: -32003, message: 'Invalid transaction' },
+      { code: '-32000', message: '  Invalid transaction.  ' },
+    ]],
+    ['unknown', [
+      { code: -32000, message: 'nonce too low' }, { code: -32000, message: 'request timed out' },
+      { code: -32000, message: 'Invalid transaction hash returned by provider' },
+      { code: '-32003', message: 'Invalid transaction receipt' },
+      { code: -32003, message: 'Failed to read response: invalid transaction' },
+      { code: -32000, message: 'Invalid sender in returned transaction receipt' },
+      { code: '-32003', message: 'Original transaction already submitted, insufficient funds for replacement' },
+      { code: -32000, message: 'Insufficient funds for gas * price + value on replacement' },
+      { code: -32000, message: `${funds}: balance 300000, queued cost 150000, tx bumped 200000, overshot 50000` },
+      { code: -32003, message: `${diagnostic} on replacement` },
+      { code: -32603, message: diagnostic },
+      { code: -32003, message: 'Previous attempt: intrinsic gas too low' },
+      { code: -32000, message: 'intrinsic gas too low: gas 21000, minimum needed 53000 on replacement' },
+      { code: -32003, message: 'intrinsic gas too low: have 21000, want unknown' },
+      { code: -32000, message: 'invalid sender: invalid chain id for signer: have 1 want 11155111 on retry' },
+      { code: -32003, message: 'Receipt error: invalid sender: invalid transaction v, r, s values' },
+      { code: -32603, message: 'intrinsic gas too low: have 21000, want 53000' },
+      { code: '-32000', message: 'Exceeds block gas limit on retry' },
+      { code: -32603, data: { originalError: { code: 4001 } } }, { code: [4001] }, { code: '4001.0' },
+      new Error('Network disconnected'),
+    ]],
+  ] as const) {
+    for (failure of errors) assert.deepEqual(await operation.send(tx), { status, error: failure });
+  }
+  operation.dispose();
+});
+
+test('the last dispatch check runs after reservation and verifies the account before sending', async () => {
+  const wallet = providerFixture();
+  const operation = ethereumOperation(wallet.snapshot, config);
+  const tx = { to: contract, data: '0x', value: '0x0', chainId: config.chainId };
+  let reserved = false;
+  const result = await operation.send(tx, {
+    async beforeSend() { await Promise.resolve(); reserved = true; },
+    beforeDispatch() { assert.ok(reserved); wallet.setAccount(other); },
+  });
+  assert.equal(result.status, 'not-sent');
+  assert.match(String(result.error), /wallet changed/);
+  assert.ok(!wallet.calls.includes('eth_sendTransaction'));
+  operation.dispose();
+});
+
+test('a malformed Ethereum wallet reply stays unresolved', async () => {
+  const wallet = providerFixture();
+  const operation = ethereumOperation(wallet.snapshot, config);
+  const original = wallet.provider.request;
+  wallet.provider.request = async args => args.method === 'eth_sendTransaction' ? '0x123' : original(args);
+  const result = await operation.send({ to: contract, data: '0x', value: '0x0', chainId: config.chainId });
+  assert.equal(result.status, 'unknown');
+  assert.match(String(result.error), /transaction hash/);
   operation.dispose();
 });
 
@@ -223,7 +315,7 @@ test('account replacement, disconnect and unexpected chain changes cancel captur
     if (event === 'accountsChanged') wallet.setAccount(other);
     else wallet.emit(event, event === 'chainChanged' ? '0x1' : undefined);
     assert.throws(operation.assertCurrent, /wallet changed/);
-    await assert.rejects(operation.send({ to: contract, data: '0x', value: '0x0', chainId: config.chainId }));
+    assert.equal((await operation.send({ to: contract, data: '0x', value: '0x0', chainId: config.chainId })).status, 'not-sent');
     assert.ok(!wallet.calls.includes('eth_sendTransaction'));
     operation.dispose();
   }
@@ -232,7 +324,9 @@ test('account replacement, disconnect and unexpected chain changes cancel captur
 test('transaction and config validation reject unrelated networks and unsafe local RPC settings', async t => {
   const wallet = providerFixture();
   const operation = ethereumOperation(wallet.snapshot, config);
-  await assert.rejects(operation.send({ to: contract, data: '0x', value: '0x0', chainId: 1 }), /network/);
+  const result = await operation.send({ to: contract, data: '0x', value: '0x0', chainId: 1 });
+  assert.equal(result.status, 'not-sent');
+  assert.match(String(result.error), /network/);
   operation.dispose();
   let response = { ...config, chainId: 1 };
   t.mock.method(globalThis, 'fetch', async () => Response.json(response));

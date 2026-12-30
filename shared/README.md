@@ -55,6 +55,14 @@ and applies the same deployment checks before issuing receipts.
 Fulfillment retries a collection mismatch only when all other deployment
 checks pass. A supply, metadata or payment routing mismatch takes priority.
 
+The [Stripe fulfillment transitions](../cloud/workers/api/src/stripeCheckout/transitions.ts)
+use the [webhook rules](stripeWebhook.ts) for paid events and check lease ownership
+before a worker completes or releases an attempt. Duplicate events preserve
+active leases. Inline retries keep the lease, while queue retries release it.
+DMX allocation warnings survive a lease handoff until repair or terminal review.
+The [Commerce transaction](../cloud/workers/api/src/stripeCheckout/commerce.ts)
+commits terminal checkout changes and notification outbox entries together.
+
 DMX [checkout lookups](api/dmxOrders.ts) and [shipment history](api/profile.ts)
 share the [Worker's order projection](../cloud/workers/api/src/dmxStripeOrderProjection.ts).
 The guest, network and Stripe session identify an order. Only the fulfilled

@@ -212,7 +212,9 @@ for (const outcome of ['confirmed', 'rejected'] as const) {
     }
     const FailedRoute = lazy(routeLoader(async () => { throw new TypeError('Chunk unavailable'); }));
     const view = render(createElement(PurchasePage));
-    const submission = rig.operation.send(rig.transaction).then(value => { savedHash = value; }, () => {});
+    const submission = rig.operation.send(rig.transaction).then(result => {
+      if (result.status === 'submitted') savedHash = result.hash;
+    });
     try {
       await act(async () => { await rig.dispatched.promise; });
       await act(async () => {
@@ -241,9 +243,10 @@ test('route recovery waits for the post-dispatch journal write before disposal',
   const persisted = Promise.withResolvers<void>();
   const hash = `0x${'ab'.repeat(32)}`;
   let savedHash: string | undefined;
-  const submission = rig.operation.send(rig.transaction).then(async value => {
+  const submission = rig.operation.send(rig.transaction).then(async result => {
+    assert.equal(result.status, 'submitted');
     await persisted.promise;
-    savedHash = value;
+    savedHash = result.hash;
   }).finally(() => rig.operation.dispose());
   const FailedRoute = lazy(routeLoader(async () => { throw new TypeError('Chunk unavailable'); }));
   try {

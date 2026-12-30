@@ -1,12 +1,46 @@
 import type { EthereumNetwork } from '../../shared/ethereum/network';
 import { normalizeEthereumAddress as ethereumAddress } from '../../shared/ethereum/protocol';
-import type { EIP1193Provider, EthereumProviderListener } from '../wallet/injectedEthereumProviders';
+import { ethereumProviderErrorCode, type EIP1193Provider, type EthereumProviderListener } from '../wallet/injectedEthereumProviders';
 import { blockRouteReload } from '../lib/routeLoading';
 
 export { ethereumAddress };
 
 export type EthereumWalletSnapshot = { address: string | null; provider: EIP1193Provider | null };
 export type EthereumTransaction = { to: string; data: string; value: string; chainId: number };
+
+type EthereumSendOptions = {
+  gasLimit?: (estimate: bigint) => bigint;
+  beforeSend?: () => void | Promise<void>;
+  beforeDispatch?: () => void;
+};
+
+type EthereumSendResult =
+  | { status: 'submitted'; hash: string }
+  | { status: 'not-sent' | 'cancelled' | 'rejected' | 'unknown'; error: unknown };
+
+function isInvalidTransactionMessage(message: string): boolean {
+  return /^(?:invalid transaction|invalid sender|intrinsic gas too low|exceeds block gas limit)\.?$/i.test(message) ||
+    /^intrinsic gas too low: (?:gas \d+, minimum needed \d+|have \d+, want \d+)\.?$/i.test(message) ||
+    /^invalid sender: (?:invalid chain id for signer: have \d+ want \d+|invalid transaction v, r, s values)\.?$/i.test(message);
+}
+
+function isInsufficientFundsMessage(message: string): boolean {
+  return /^insufficient funds(?: for transfer| for gas \* price \+ value)?\.?$/i.test(message) ||
+    /^insufficient funds for gas \* price \+ value: balance \d+, (?:queued cost \d+, )?tx cost \d+, overshot \d+\.?$/i.test(message);
+}
+
+function walletSendFailure(error: unknown): EthereumSendResult {
+  const code = ethereumProviderErrorCode(error);
+  if (code === 4001) return { status: 'cancelled', error };
+  if (code !== null && [4100, 4200, -32600, -32601, -32602].includes(code)) return { status: 'rejected', error };
+  if (code === -32000 || code === -32003) {
+    const message = walletErrorMessage(error);
+    if (isInvalidTransactionMessage(message) || isInsufficientFundsMessage(message)) {
+      return { status: 'rejected', error };
+    }
+  }
+  return { status: 'unknown', error };
+}
 
 export function ethereumChainId(value: unknown): number | null {
   if (typeof value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(value)) return null;
@@ -15,30 +49,34 @@ export function ethereumChainId(value: unknown): number | null {
 }
 
 function walletErrorMessage(value: unknown): string {
-  const message = value && typeof value === 'object' && 'message' in value ? value.message : value;
-  return typeof message === 'string' ? message.trim() : '';
+  try {
+    const message = value && typeof value === 'object' && 'message' in value ? value.message : value;
+    return typeof message === 'string' ? message.trim() : '';
+  } catch { return ''; }
+}
+
+function nestedWalletErrorMessage(error: unknown): string {
+  try {
+    const data = error && typeof error === 'object' && 'data' in error ? error.data : null;
+    if (!data || typeof data !== 'object') return '';
+    const original = 'originalError' in data ? walletErrorMessage(data.originalError) : '';
+    return original || walletErrorMessage(data);
+  } catch { return ''; }
 }
 
 export function ethereumWalletError(error: unknown): string {
-  const rawCode = error && typeof error === 'object' && 'code' in error ? error.code : null;
-  const code = typeof rawCode === 'string' && /^-?\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
+  const code = ethereumProviderErrorCode(error);
   if (code === 4001) return 'Request cancelled in your wallet.';
   if (code === -32002) return 'A request is already open. Check your Ethereum wallet.';
   let message = walletErrorMessage(error);
-  if ((!message || code === -32603) && error && typeof error === 'object' && 'data' in error) {
-    const data = error.data;
-    if (data && typeof data === 'object') {
-      const original = 'originalError' in data ? walletErrorMessage(data.originalError) : '';
-      message = original || walletErrorMessage(data) || message;
-    }
-  }
-  if (/insufficient funds/i.test(message)) return 'Insufficient funds. Check that your wallet has enough ETH for the transaction and the network fee.';
+  if (!message || code === -32603) message = nestedWalletErrorMessage(error) || message;
+  if (isInsufficientFundsMessage(message)) return 'Insufficient funds. Check that your wallet has enough ETH for the transaction and the network fee.';
   if (message) return message;
   if (code === 4100) return 'Reconnect your Ethereum account and allow the wallet request.';
   if (code === 4200) return 'Your wallet does not support this Ethereum request.';
   if (code === 4900) return 'Your Ethereum wallet is disconnected. Reconnect it to continue.';
   if (code === 4901) return 'Switch your wallet to the requested Ethereum network and reconnect.';
-  return typeof code === 'number' && Number.isSafeInteger(code) ? `Your Ethereum wallet returned error ${code}.` : 'The Ethereum request failed. Please try again.';
+  return code !== null ? `Your Ethereum wallet returned error ${code}.` : 'The Ethereum request failed. Please try again.';
 }
 
 export function abortableEthereumOperation<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -104,8 +142,7 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
       try {
         await prepare({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
       } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
-        if (code !== 4902) throw error;
+        if (ethereumProviderErrorCode(error) !== 4902) throw error;
         assertCurrent();
         await prepare({ method: 'wallet_addEthereumChain', params: [{
           chainId: `0x${network.chainId.toString(16)}`,
@@ -126,36 +163,47 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
   };
   return {
     address, provider, signal: abortController.signal, assertCurrent, ensureNetwork,
-    async send(transaction: EthereumTransaction, beforeSend?: () => void | Promise<void>, gasLimit?: (estimate: bigint) => bigint, beforeDispatch?: () => void) {
-      if (transaction.chainId !== network.chainId || !ethereumAddress(transaction.to) ||
-        !/^0x(?:[0-9a-fA-F]{2})*$/.test(transaction.data) || !/^0x[0-9a-fA-F]+$/.test(transaction.value)) {
-        throw new Error('The transaction does not match this Ethereum network.');
-      }
-      await ensureNetwork();
-      const params = { from: address, to: transaction.to, data: transaction.data, value: transaction.value,
-        chainId: `0x${network.chainId.toString(16)}` };
-      let gas: string | undefined;
-      if (gasLimit) {
-        const estimate = await prepare({ method: 'eth_estimateGas', params: [params] });
-        if (typeof estimate !== 'string' || !/^0x[0-9a-f]+$/i.test(estimate) || BigInt(estimate) <= 0n) {
-          throw new Error('Your wallet could not estimate gas. Please try again.');
-        }
-        gas = `0x${gasLimit(BigInt(estimate)).toString(16)}`;
-        await ensureNetwork();
-      }
-      const reserved = beforeSend?.();
-      if (reserved) await reserved;
-      assertCurrent();
-      beforeDispatch?.();
-      releaseReload ??= blockRouteReload();
-      pendingSends++;
+    async send(transaction: EthereumTransaction, options: EthereumSendOptions = {}): Promise<EthereumSendResult> {
+      let dispatched = false;
       try {
+        if (transaction.chainId !== network.chainId || !ethereumAddress(transaction.to) ||
+          !/^0x(?:[0-9a-fA-F]{2})*$/.test(transaction.data) || !/^0x[0-9a-fA-F]+$/.test(transaction.value)) {
+          throw new Error('The transaction does not match this Ethereum network.');
+        }
+        await ensureNetwork();
+        const params = { from: address, to: transaction.to, data: transaction.data, value: transaction.value,
+          chainId: `0x${network.chainId.toString(16)}` };
+        let gas: string | undefined;
+        if (options.gasLimit) {
+          const estimate = await prepare({ method: 'eth_estimateGas', params: [params] });
+          if (typeof estimate !== 'string' || !/^0x[0-9a-f]+$/i.test(estimate) || BigInt(estimate) <= 0n) {
+            throw new Error('Your wallet could not estimate gas. Please try again.');
+          }
+          gas = `0x${options.gasLimit(BigInt(estimate)).toString(16)}`;
+          await ensureNetwork();
+        }
+        const reserved = options.beforeSend?.();
+        if (reserved) await reserved;
+        assertCurrent();
+        if (options.beforeDispatch) {
+          options.beforeDispatch();
+          assertCurrent();
+        }
+        releaseReload ??= blockRouteReload();
+        pendingSends++;
+        dispatched = true;
         const result = await provider.request({ method: 'eth_sendTransaction', params: [gas ? { ...params, gas } : params] });
-        if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) throw new Error('Your wallet did not return a transaction hash.');
-        return result.toLowerCase();
+        if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) {
+          return { status: 'unknown', error: new Error('Your wallet did not return a transaction hash.') };
+        }
+        return { status: 'submitted', hash: result.toLowerCase() };
+      } catch (error) {
+        return dispatched ? walletSendFailure(error) : { status: 'not-sent', error };
       } finally {
-        pendingSends--;
-        releaseReloadIfDone();
+        if (dispatched) {
+          pendingSends--;
+          releaseReloadIfDone();
+        }
       }
     },
     dispose() {

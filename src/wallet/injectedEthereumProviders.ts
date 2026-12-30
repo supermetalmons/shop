@@ -13,6 +13,15 @@ export type EIP1193Provider = {
   removeListener?: (event: string, listener: EthereumProviderListener) => unknown;
 };
 
+export function ethereumProviderErrorCode(error: unknown): number | null {
+  try {
+    if (!error || typeof error !== 'object' || !('code' in error)) return null;
+    const raw = error.code;
+    const code = typeof raw === 'string' && /^-?\d+$/.test(raw) ? Number(raw) : raw;
+    return typeof code === 'number' && Number.isSafeInteger(code) ? code : null;
+  } catch { return null; }
+}
+
 export type EIP6963ProviderDetail = {
   info: EIP6963ProviderInfo;
   provider: EIP1193Provider;

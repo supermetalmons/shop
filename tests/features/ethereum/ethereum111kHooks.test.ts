@@ -19,7 +19,7 @@ const { ethereumApi, EthereumApiError } = await import('../../../src/ethereum/ap
 const { ethereumRevealApi } = await import('../../../src/ethereum/revealApi.ts');
 const { ethereumDiscounts, EMPTY_ETHEREUM_DISCOUNT_ROOT } = await import('../../../src/ethereum/discounts.ts');
 const { ethereumInventoryScope, forgetEthereumRevealJob, readEthereumExpected, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob, writeEthereumStorage } = await import('../../../src/ethereum/state.ts');
-const { ETHEREUM_DROP_OPERATION_TTL, readEthereumDropOperations, writeEthereumDropOperation } = await import('../../../src/ethereum/dropOperations.ts');
+const { ETHEREUM_DROP_OPERATION_TTL, readEthereumDropOperations, subscribeEthereumDropOperations, writeEthereumDropOperation } = await import('../../../src/ethereum/dropOperations.ts');
 const { rememberEthereumConfirmedInventory } = await import('../../../src/ethereum/confirmedInventory.ts');
 type Wallet = Parameters<typeof useEthereum111k>[0];
 dom.window.close();
@@ -759,6 +759,53 @@ test('the wallet request guard rejects duplicate calls only until broadcast', as
   assert.equal(view.result.current.busy, null);
   await mint(view, 'warehouse');
   assert.equal(connected.sent.length, 2);
+});
+
+test('an account change after saving a mint reservation but before dispatch releases that reservation', async () => {
+  const connected = wallet();
+  const listeners = new Set<(...args: unknown[]) => void>();
+  connected.provider!.on = (event, listener) => { if (event === 'accountsChanged') listeners.add(listener); };
+  connected.provider!.removeListener = (event, listener) => { if (event === 'accountsChanged') listeners.delete(listener); };
+  const view = harness(connected);
+  await ready(view);
+  const unsubscribe = subscribeEthereumDropOperations(scope, () => {
+    if (!readEthereumDropOperations(scope).length) return;
+    unsubscribe();
+    for (const listener of listeners) listener([other]);
+  });
+  await act(async () => { assert.equal(await view.result.current.mint('crate', 1), false); });
+  assert.equal(connected.sent.length, 0);
+  assert.deepEqual(readEthereumDropOperations(scope), []);
+  assert.equal(view.result.current.pendingMints.length, 0);
+  await mint(view);
+  assert.equal(connected.sent.length, 1);
+});
+
+for (const message of [
+  'insufficient funds for gas * price + value: balance 0, tx cost 200000, overshot 200000',
+  'intrinsic gas too low: gas 21000, minimum needed 21576',
+  'intrinsic gas too low: have 21000, want 21576',
+  'invalid sender: invalid chain id for signer: have 1 want 11155111',
+  'invalid sender: invalid transaction v, r, s values',
+]) test(`a detailed Geth rejection releases the crate for a manual retry (${message})`, async t => {
+  const connected = wallet();
+  const original = connected.provider!.request;
+  let sends = 0;
+  mockMethod(t, connected.provider!, 'request', async args => {
+    if (args.method === 'eth_sendTransaction' && ++sends === 1) {
+      throw { code: -32000, message };
+    }
+    return original(args);
+  });
+  const view = harness(connected);
+  await ready(view);
+  await act(async () => { assert.equal(await view.result.current.unbox(token()), null); });
+  assert.deepEqual(readEthereumDropOperations(scope), []);
+  assert.equal(view.result.current.pendingItemIds.size, 0);
+  await act(async () => { view.result.current.refresh(); });
+  assert.equal(sends, 1);
+  await act(async () => { assert.equal(await view.result.current.unbox(token()), hashFor(1)); });
+  assert.equal(sends, 2);
 });
 
 test('rejected approval removes its hint while an uncertain send remains locally pending and never auto-resubmits', async t => {
