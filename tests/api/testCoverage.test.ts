@@ -163,14 +163,53 @@ test('API checks follow static and dynamic Worker imports through nested and cyc
   write('tests/variable.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); await import(url.href)");
   write('tests/fresh.test.ts', "import('./helpers/fixture.ts?fresh=1')");
   write('tests/cached.test.ts', "const href = new URL('./helpers/fixture.ts', import.meta.url).href; await import(`${href}?t=${Date.now()}`)");
+  write('tests/base.test.ts', "const base = import.meta.url; await import(new URL('../cloud/workers/api/src/example.ts', base).href)");
+  write('tests/conditional.test.ts', "let path = './other.test.ts'; if (flag) path = '../cloud/workers/api/src/example.ts'; await import(path)");
+  write('tests/deferred.test.ts', "let path = './other.test.ts'; const load = () => import(path); path = '../cloud/workers/api/src/example.ts'; await load()");
+  write('tests/reassigned.test.ts', "let path = '../cloud/workers/api/src/example.ts'; path = './other.test.ts'; await import(path)");
+  write('tests/suffix.test.ts', "await import(`./other.test.ts?version=${(await import('../cloud/workers/api/src/example.ts')).default}`)");
   write('tests/unrelated.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); import('./other.test.ts')");
   write('tests/other.test.ts', "import './unrelated.test.ts'; const message = '../cloud/workers/api/src/example.ts'");
   const { api, unit } = shopTestSuites(root.path);
   assert.deepEqual(api.sort(), [
-    'tests/cached.test.ts', 'tests/deep.test.ts', 'tests/direct.test.ts', 'tests/features/orders/nested.test.ts', 'tests/fresh.test.ts',
-    'tests/indirect.test.ts', 'tests/shared.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
+    'tests/base.test.ts', 'tests/cached.test.ts', 'tests/conditional.test.ts', 'tests/deep.test.ts', 'tests/deferred.test.ts',
+    'tests/direct.test.ts', 'tests/features/orders/nested.test.ts',
+    'tests/fresh.test.ts', 'tests/indirect.test.ts', 'tests/shared.test.ts', 'tests/suffix.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
   ]);
-  assert.deepEqual(unit.sort(), ['tests/other.test.ts', 'tests/unrelated.test.ts']);
+  assert.deepEqual(unit.sort(), ['tests/other.test.ts', 'tests/reassigned.test.ts', 'tests/unrelated.test.ts']);
   unlinkSync(join(root.path, 'cloud/workers/api/src/example.ts'));
   assert.deepEqual(shopTestSuites(root.path).api.sort(), api, 'Missing Worker imports must still run in the API checks');
+});
+
+test('Worker import paths survive local scopes and equivalent URL bases', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-import-selection-'));
+  const worker = '../cloud/workers/api/src/example.ts';
+  const outer = `const path = '${worker}';`;
+  const cases = {
+    api: {
+      loop: `${outer} for (const path of paths) {} await import(path);`,
+      keys: `${outer} for (const path in paths) {} await import(path);`,
+      counter: `${outer} for (let path = 0; path < 1; path++) {} await import(path);`,
+      caught: `${outer} try {} catch (path) {} await import(path);`,
+      functionScoped: `{ var path = '${worker}'; } await import(path);`,
+      writer: `let path = './other.ts'; change(); await import(path); function change() { path = '${worker}'; }`,
+      iterations: `let path = './other.ts'; for (let i = 0; i < 2; i++) { await import(path); path = '${worker}'; }`,
+      copied: `const base = new URL(import.meta.url); await import(new URL('${worker}', base).href);`,
+      directory: `const dir = new URL('.', import.meta.url); await import(new URL('${worker}', dir).href);`,
+      cached: `const url = new URL('${worker}', import.meta.url); await import(url.href + '?v=1');`,
+    },
+    unit: {
+      parameter: `${outer} function load({ file: path }) { return import(path); }`,
+      destructured: `${outer} function load() { const [path] = paths; return import(path); }`,
+      remote: `const dir = new URL('.', 'https://example.com/'); await import(new URL('${worker}', dir).href);`,
+    },
+  };
+  mkdirSync(join(root.path, 'tests'));
+  for (const group of Object.values(cases)) {
+    for (const [name, code] of Object.entries(group)) writeFileSync(join(root.path, 'tests', name + '.test.ts'), code);
+  }
+  const suites = shopTestSuites(root.path);
+  for (const suite of ['api', 'unit'] as const) {
+    assert.deepEqual(suites[suite], Object.keys(cases[suite]).sort().map(name => `tests/${name}.test.ts`));
+  }
 });

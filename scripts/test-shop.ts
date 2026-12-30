@@ -2,39 +2,12 @@ import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { runValidationCommand } from './check-all.mjs';
+import { normalizeLocalImports } from './lib/localImports.ts';
 
 function moduleNames(file: string) {
-  const code = readFileSync(file, 'utf8');
-  const names = new Set(ts.preProcessFile(code, true, true).importedFiles.map(item => item.fileName));
-  if (!/\bimport\s*\(\s*[^\s'"]/.test(code)) return names;
-
-  const bindings = new Map<string, string>();
-  function specifier(node: ts.Expression | undefined): string | undefined {
-    if (!node) return;
-    if (ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isIdentifier(node)) return bindings.get(node.text);
-    if (ts.isPropertyAccessExpression(node) && node.name.text === 'href') return specifier(node.expression);
-    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL') {
-      return specifier(node.arguments?.[0]);
-    }
-    if (ts.isTemplateExpression(node)) {
-      if (/[?#]/.test(node.head.text)) return node.head.text;
-      const first = node.templateSpans[0];
-      if (!node.head.text && /^[?#]/.test(first.literal.text)) return specifier(first.expression);
-    }
-  }
-  function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const value = specifier(node.initializer);
-      if (value) bindings.set(node.name.text, value);
-    }
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const value = specifier(node.arguments[0]);
-      if (value) names.add(value);
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest));
+  const names = new Set<string>();
+  const code = normalizeLocalImports(file, readFileSync(file, 'utf8'), { possibleImports: names });
+  for (const item of ts.preProcessFile(code, true, true).importedFiles) names.add(item.fileName);
   return names;
 }
 

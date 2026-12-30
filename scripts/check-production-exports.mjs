@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import productionExportBaseline from './lib/productionExportsBaseline.mjs';
-import { productionExportReasons, updateProductionExportExceptions, validateProductionExportExceptions } from './lib/productionExportExceptions.ts';
+import { productionExportReasons, reviewProductionExports } from './lib/productionExportExceptions.ts';
 
 const issueKinds = [
   'exports',
@@ -95,16 +95,16 @@ function formatBaseline(tuples) {
   return `const productionExportBaseline = [\n${entries}\n];\n\nexport default productionExportBaseline;\n`;
 }
 
-const actual = runKnip();
-const readEvidence = path => readFileSync(resolve(projectDirectory, path), 'utf8');
-if (process.argv.includes('--update')) {
-  const retained = updateProductionExportExceptions(actual, productionExportBaseline, readEvidence);
-  writeFileSync(baselinePath, formatBaseline(retained));
-  console.log(`Retained ${retained.length} reviewed production export exceptions; removed ${productionExportBaseline.length - retained.length} resolved entries.`);
+const issues = runKnip();
+const update = process.argv.includes('--update');
+const { actual, reviewed } = reviewProductionExports(issues, productionExportBaseline, projectDirectory, update);
+console.log(`Verified ${issues.length - actual.length} test-only production exports.`);
+if (update) {
+  writeFileSync(baselinePath, formatBaseline(reviewed));
+  console.log(`Retained ${reviewed.length} reviewed production export exceptions; removed ${productionExportBaseline.length - reviewed.length} resolved entries.`);
   process.exit(0);
 }
 
-const reviewed = validateProductionExportExceptions(productionExportBaseline, readEvidence);
 const expected = reviewed.map(entry => entry.slice(0, 3));
 const added = difference(actual, expected);
 const removed = difference(expected, actual);

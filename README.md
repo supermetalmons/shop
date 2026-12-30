@@ -181,11 +181,28 @@ and updates the mainnet release index. For manual index repair,
 and preserves historical captions. `npm run check:release-index` checks for index
 drift as part of `npm run check`. The release workflow owns verification.
 
-Production export exceptions in `scripts/lib/productionExportsBaseline.mjs` record
-their reason and a current test, tool, Worker configuration, or compatibility guide.
-The check verifies that evidence still exists and references the export where
-applicable. `node scripts/check-production-exports.mjs --update` removes resolved
-entries; new exceptions require an explicit reason and evidence before updating.
+`npm run check:dead-exports:production` checks Knip findings against TypeScript
+references in tests, scripts and Vite configurations. Named exports used only
+by tests need no baseline entry. Removing the last test reference brings the
+finding back.
+
+The checker and test runner resolve local URL imports, including aliases of
+`import.meta.url`. They keep references inside cache query strings when
+resolving the module path. When a conditional import or deferred loader can
+select several modules, the runner includes possible Worker dependencies in
+the API suite. A tool keeps the exports it reads from each possible target
+under review. A test needs a definite target for an automatic exemption.
+
+Keep Worker entry points, tooling exports and compatibility APIs in
+[`scripts/lib/productionExportsBaseline.mjs`](scripts/lib/productionExportsBaseline.mjs)
+with a reason and a current configuration, tool or guide. The cited tool
+must use the recorded export. The checker matches each operator service
+binding to its named Worker and follows registered exports to their
+implementations. These checks also apply when tests use the export.
+
+Run `node scripts/check-production-exports.mjs --update` to prune resolved
+entries. If Knip changes the namespace or issue kind for a reviewed symbol,
+review the new finding and update its entry explicitly.
 
 ## Current product state
 
