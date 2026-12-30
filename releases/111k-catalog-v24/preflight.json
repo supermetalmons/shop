@@ -1,0 +1,1061 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-four-blocks-v24-20261230",
+  "definitionSha256": "c11be37ebdb988e688859e89992076e318b3a5a3c5972ac487739e23102d0558",
+  "packageSha256": "bcb2508abe901c5bdede49f179fbd8eac152e80d1bbc3bb5461c6c22e87b1f61",
+  "sourceSha256": "a1224ed425557a2dc5b2144d81f807785f9fb1eaeac86a6bd9c3f9ca8b6393f0",
+  "predecessor": {
+    "catalogVersion": "111k-v23",
+    "manifestSha256": "70572fa522e6c85aa2ee511fc9eecb9f48b0bcffb18f1b2ae16dc29afa48ae57"
+  },
+  "target": {
+    "catalogVersion": "111k-v24",
+    "manifestSha256": "41db52b6af9bdf1a3394f485cb26a420b49ec1b52db95652303ec17e70881619"
+  },
+  "preassignedCount": 1703,
+  "totalCount": 3159,
+  "ordinaryCount": 0,
+  "readyCount": 1703,
+  "futureCount": 1456,
+  "originalRevision": 54,
+  "sourceCatalogRevision": 16,
+  "observationUntilMs": 1798657091699,
+  "collectionBlocksFileSha256": "1a838b10184be48456f82a33ad3607ee0878f0062004e98c19a1bb78db593cc5",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "edd91b3ef97dc7b423513eec141db2e7c4ef2140a133fb33cc42a38b1fea4a33",
+      "families": [
+        "paintings"
+      ],
+      "rows": 162306
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "c11be37ebdb988e688859e89992076e318b3a5a3c5972ac487739e23102d0558",
+    "checkedAt": "2026-12-30T17:58:55.698Z",
+    "traitSources": 3159,
+    "mediaObjects": 3159
+  },
+  "applyMedia": {
+    "definitionSha256": "c11be37ebdb988e688859e89992076e318b3a5a3c5972ac487739e23102d0558",
+    "checkedAt": "2026-12-30T18:02:57.604Z",
+    "traitSources": 3159,
+    "mediaObjects": 3159
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 3159,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0
+    },
+    "mediaFilesAdded": {
+      "png": 3159
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "Fashion Terrorist 2",
+        "added": 66,
+        "credits": [
+          {
+            "artists": [
+              "parker ito"
+            ],
+            "count": 66
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "Horses?6: Can a Horse Be a Fortune Cookie?",
+        "added": 666,
+        "credits": [
+          {
+            "artists": [
+              "parker ito"
+            ],
+            "count": 666
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "hyperstacks",
+        "added": 650,
+        "credits": [
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie"
+            ],
+            "count": 34
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 30
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit"
+            ],
+            "count": 88
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "gremlins2movie"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle"
+            ],
+            "count": 54
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit"
+            ],
+            "count": 39
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager"
+            ],
+            "count": 14
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "tojiba brand manager"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "evil biscuit"
+            ],
+            "count": 5
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "supermetalxbosch"
+            ],
+            "count": 8
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "evil biscuit"
+            ],
+            "count": 19
+          },
+          {
+            "artists": [
+              "meinong",
+              "dido pynell",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "parker ito"
+            ],
+            "count": 9
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie"
+            ],
+            "count": 23
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "gremlins2movie"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito"
+            ],
+            "count": 49
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "gremlins2movie",
+              "evil biscuit"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "tojiba brand manager"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "parker ito"
+            ],
+            "count": 5
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "gremlins2movie"
+            ],
+            "count": 12
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "tojiba brand manager",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "evil biscuit"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong"
+            ],
+            "count": 32
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "parker ito",
+              "gremlins2movie",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 8
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "turtle"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "supermetalxbosch"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "supermetalxbosch"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "supermetalxbosch"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch"
+            ],
+            "count": 23
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "luhfella"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit",
+              "parker ito"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "evil biscuit"
+            ],
+            "count": 6
+          },
+          {
+            "artists": [
+              "meinong",
+              "dido pynell"
+            ],
+            "count": 6
+          },
+          {
+            "artists": [
+              "meinong",
+              "luhfella"
+            ],
+            "count": 9
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat"
+            ],
+            "count": 8
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "parker ito",
+              "duguccipourmonchat"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie",
+              "parker ito"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "Petra Cortright"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "turtle",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "evil biscuit",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "parker ito"
+            ],
+            "count": 5
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "Petra Cortright",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "gremlins2movie",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "tojiba brand manager"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "duguccipourmonchat"
+            ],
+            "count": 7
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "evil biscuit"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "parker ito",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "luhfella",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle"
+            ],
+            "count": 7
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "duguccipourmonchat"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "parker ito"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "Jim Spindle"
+            ],
+            "count": 7
+          },
+          {
+            "artists": [
+              "meinong",
+              "luhfella",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie"
+            ],
+            "count": 5
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "dido pynell",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "evil biscuit",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "luhfella"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "gremlins2movie",
+              "evil biscuit",
+              "tojiba brand manager"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "gremlins2movie",
+              "evil biscuit"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "tojiba brand manager"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "duguccipourmonchat",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "evil biscuit",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "parker ito"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "duguccipourmonchat"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "luhfella"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "evil biscuit",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "turtle"
+            ],
+            "count": 3
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "luhfella",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "Jim Spindle",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "parker ito",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "turtle",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "evil biscuit",
+              "tojiba brand manager"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "dido pynell",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "tojiba brand manager",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "supermetalxbosch",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "turtle"
+            ],
+            "count": 4
+          },
+          {
+            "artists": [
+              "meinong",
+              "Jim Spindle",
+              "parker ito",
+              "duguccipourmonchat"
+            ],
+            "count": 2
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "evil biscuit",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "evil biscuit",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "tojiba brand manager",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "tojiba brand manager",
+              "evil biscuit"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "Petra Cortright"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "new art program"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "gremlins2movie",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch",
+              "parker ito",
+              "duguccipourmonchat"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "tojiba brand manager",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "parker ito",
+              "Jim Spindle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "turtle",
+              "new art program"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "parker ito",
+              "Jim Spindle",
+              "gremlins2movie"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "「Patrician」"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "「Patrician」",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "dido pynell"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "dido pynell"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "turtle"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "duguccipourmonchat",
+              "parker ito"
+            ],
+            "count": 1
+          },
+          {
+            "artists": [
+              "meinong",
+              "evil biscuit",
+              "turtle",
+              "gremlins2movie",
+              "supermetalxbosch"
+            ],
+            "count": 1
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "i am not a painter, but i'd like to make an Image",
+        "added": 1777,
+        "credits": [
+          {
+            "artists": [
+              "meinong"
+            ],
+            "count": 1777
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "c8900a77ccc1a5a22a04ddcc075ba8a53ee04bcab8a34e67322d8954a82ed77f"
+  }
+}

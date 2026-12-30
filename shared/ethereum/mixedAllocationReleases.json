@@ -486,5 +486,61 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-four-blocks-v24-20261230",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "a1224ed425557a2dc5b2144d81f807785f9fb1eaeac86a6bd9c3f9ca8b6393f0",
+    "predecessor": {
+      "catalogVersion": "111k-v23",
+      "manifestSha256": "70572fa522e6c85aa2ee511fc9eecb9f48b0bcffb18f1b2ae16dc29afa48ae57"
+    },
+    "target": {
+      "catalogVersion": "111k-v24",
+      "manifestSha256": "41db52b6af9bdf1a3394f485cb26a420b49ec1b52db95652303ec17e70881619"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "0c023c2d83c56aee58dc45e4891a1196ae8f9ce498eacd85089f18563b114cf5",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Fashion Terrorist 2",
+        "firstId": 90168,
+        "lastId": 90233,
+        "ownerCount": 66,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Horses?6: Can a Horse Be a Fortune Cookie?",
+        "firstId": 90234,
+        "lastId": 90899,
+        "ownerCount": 666,
+        "pool": "quota-1"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "hyperstacks",
+        "firstId": 90900,
+        "lastId": 91549,
+        "ownerCount": 260,
+        "pool": "quota-2"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "i am not a painter, but i'd like to make an Image",
+        "firstId": 91550,
+        "lastId": 93326,
+        "ownerCount": 711,
+        "pool": "quota-3"
+      }
+    ]
   }
 ]

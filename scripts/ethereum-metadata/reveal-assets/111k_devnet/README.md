@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v23` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v24` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | `image` | `animation_url` | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 16,268 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 90,167 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 13,109 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 93,326 | `paintings/{id}.png` | — | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,618 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
@@ -23,7 +23,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–16,268 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–13,109 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -71,7 +71,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v24
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v25
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -132,8 +132,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v22 > .cache/111k-v22.json
-gzip -dc releases/111k-catalog-v22/manifest.json.gz | cmp .cache/111k-v22.json -
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v23 > .cache/111k-v23.json
+gzip -dc releases/111k-catalog-v23/manifest.json.gz | cmp .cache/111k-v23.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -282,7 +282,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v23` catalog revision.
+Storage format version 2 is distinct from the `111k-v24` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -372,7 +372,19 @@ adds 2,003 paintings from *Chair NFT 2: At Eternity’s Gate* by parker ito.
 It made 1,001 eggs ready for signed holder claims and placed 1,002 paintings
 in the future crate pool. Media checks covered all 2,003 PNGs, 8,012 WebP
 previews and 2,003 metadata files.
-Existing deployments retain access to catalogs v5 through v22 until their own catalog updates activate.
+
+The [v24 mainnet release](../../../../releases/111k-catalog-v24/README.md)
+added 3,159 paintings. It made 1,703 eggs ready for signed holder claims
+and placed 1,456 paintings in the future crate pool.
+
+| Collection block | Artist credits | Ready eggs at activation | Paintings for future reveals |
+| --- | --- | ---: | ---: |
+| Fashion Terrorist 2 | parker ito | 66 | 0 |
+| Horses?6: Can a Horse Be a Fortune Cookie? | parker ito | 666 | 0 |
+| hyperstacks | Original credits for each new painting | 260 | 390 |
+| i am not a painter, but i'd like to make an Image | meinong | 711 | 1,066 |
+
+Existing deployments retain access to catalogs v5 through v23 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract
