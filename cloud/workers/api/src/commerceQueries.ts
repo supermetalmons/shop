@@ -7,6 +7,7 @@ import type { FulfillmentManualReviewCursor } from '../../../../shared/contracts
 import type { FulfillmentOrderVisibilityFilter } from '../../../../shared/fulfillmentOrderVisibility.js';
 import type { ShipmentHistoryCursor } from '../../../../shared/shipmentHistory.js';
 import { stripeCheckoutStateSelectColumns } from './stripeCheckoutStateStore.js';
+import { API_DROPS } from './dropConfig.js';
 import { DELIVERY_RECOVERY_CURSOR_MAX_PATH_LENGTH } from '../../../../shared/deliveryRecoveryPagination.js';
 import { PACK_STATUS_OUTBOX_FIELD_COLUMNS } from '../../../../shared/packStatusOutbox.js';
 import type { NotificationDueCursor, StripeCheckoutRequeueCursor } from './commerceDiscoveryCandidates.js';
@@ -348,6 +349,24 @@ export function deliveryOrderOwnersQuery(args: Readonly<{
   };
 }
 
+function recoveryIdentitySql(): string {
+  const whitespace = `char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
+    8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)`;
+  const dropId = "json_extract(document.document_json, '$.dropId')";
+  const deliveryId = "json_extract(document.document_json, '$.deliveryId')";
+  const pathId = 'CAST(document.document_id AS INTEGER)';
+  // SQLite lower() is ASCII-only. JavaScript also lowercases the Kelvin sign to ASCII k.
+  const normalizedDropId = `lower(trim(replace(${dropId}, char(8490), 'k'), ${whitespace}))`;
+  return `document.drop_id IN (SELECT value FROM json_each(?))
+      AND ${pathId} BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER} AND CAST(${pathId} AS TEXT) = document.document_id
+      AND (${dropId} IS NULL OR (json_type(document.document_json, '$.dropId') = 'text'
+        AND (${dropId} = '' OR ${normalizedDropId} = document.drop_id)))
+      AND (${deliveryId} IS NULL
+        OR (json_type(document.document_json, '$.deliveryId') IN ('integer', 'real') AND ${deliveryId} = ${pathId})
+        OR (json_type(document.document_json, '$.deliveryId') = 'text'
+          AND trim(${deliveryId}, ${whitespace}) = document.document_id))`;
+}
+
 function invalidRecoveryUuidSql(column: string): string {
   return `(length(${column}) <> 36 OR substr(${column}, 9, 1) <> '-' OR substr(${column}, 14, 1) <> '-'
     OR substr(${column}, 19, 1) <> '-' OR substr(${column}, 24, 1) <> '-'
@@ -366,7 +385,7 @@ export function deliveryRecoveryStateQuery(owner: string, nowMs: number, prepare
       WHEN json_type(document.document_json, '$.createdAt') IN ('integer', 'real')
         AND ${createdAt} > 0 AND ${createdAt} <= 1.7976931348623157e308
         THEN ${createdAt} + recovery.prepared_delay_ms
-      ELSE ? END) AS next_check_at,
+      ELSE ? END) FILTER (WHERE ${recoveryIdentitySql()}) AS next_check_at,
       COALESCE(SUM(CASE WHEN recovery.parent_path IS NULL
         OR ${invalidRecoveryUuidSql('recovery.generation')}
         OR (recovery.lease_id IS NOT NULL AND ${invalidRecoveryUuidSql('recovery.lease_id')})
@@ -385,7 +404,7 @@ export function deliveryRecoveryStateQuery(owner: string, nowMs: number, prepare
       WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
         AND document.document_kind = 'delivery_order' AND document.owner = ?
         AND document.status IN ('processing', 'prepared')`,
-    bindings: [nowMs, nowMs, preparedNowMs, owner],
+    bindings: [nowMs, nowMs, preparedNowMs, JSON.stringify(Object.keys(API_DROPS)), owner],
   };
 }
 

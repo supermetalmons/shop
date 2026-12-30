@@ -88,6 +88,10 @@ export function isBuyerOrderShippedNotificationEligible(
   return tracking.canShowToBuyer(url, retiredUrl === url || matchesRetiredTracking?.(url));
 }
 
+export function shippedNotificationIdempotencyKey(dropId: string, deliveryId: number): string {
+  return `${dropId}:${deliveryId}:order_shipped`;
+}
+
 export function decideBuyerOrderShippedNotification(args: {
   before: DeliveryOrder;
   after: DeliveryOrder;
@@ -115,7 +119,7 @@ export function decideBuyerOrderShippedNotification(args: {
     return { kind: 'skip', clearPending: false, reason: 'not-first-shipped-with-tracking' };
   }
 
-  const deliveryId = after.resolveDeliveryId(String(args.deliveryDocId));
+  const deliveryId = after.resolveDeliveryId(args.deliveryDocId, args.dropId);
   if (!deliveryId) return { kind: 'skip', clearPending: pending, reason: 'invalid-delivery-id' };
   if (!after.buyerRecipient) {
     return { kind: 'skip', clearPending: pending, reason: 'missing-or-invalid-recipient' };
@@ -124,7 +128,7 @@ export function decideBuyerOrderShippedNotification(args: {
   if (pending) return { kind: 'skip', clearPending: false, reason: 'already-pending' };
   const jobId = args.createJobId ? args.createJobId() : crypto.randomUUID();
   if (!isNotificationEmailJobId(jobId)) throw new Error('Invalid buyer order shipped notification job ID');
-  const idempotencyKey = `${args.dropId}:${deliveryId}:order_shipped`;
+  const idempotencyKey = shippedNotificationIdempotencyKey(args.dropId, deliveryId);
   if (!isNotificationEmailIdempotencyKey(idempotencyKey)) {
     throw new Error('Invalid buyer order shipped notification idempotency key');
   }
@@ -139,6 +143,7 @@ export async function createBuyerOrderShippedNotificationJob(args: {
   order: DeliveryOrder;
 }): Promise<{ payload: NotificationEmailJobV1; trackingUrl: string }> {
   const order = parseDeliveryOrderNotificationView(args.order);
+  if (!order.resolveDeliveryId(args.deliveryId, args.dropId)) throw new Error('Buyer order shipped notification delivery ID is invalid');
   const trackingUrl = shipmentEmailUrl(args.order);
   if (!trackingUrl) throw new Error('Buyer order shipped notification requires a valid tracking URL');
   const recipient = order.buyerRecipient;

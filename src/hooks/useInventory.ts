@@ -1,6 +1,6 @@
 import { CancelledError, replaceEqualDeep, useQueryClient, type Query } from '@tanstack/react-query';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadInventoryQuery, refetchInventoryWithLatestExpectedAssets } from '../lib/inventoryQuery';
 import { hasRecentExpectedInventoryAssets, shouldUseRecentExpectedInventoryAssets } from '../lib/recentExpectedInventoryAssets';
 import { InventoryItem } from '../types';
@@ -62,8 +62,10 @@ export function useInventory(ownerOverride?: string, options?: UseInventoryOptio
     return { queryKey, current: () => queryClient.getQueryCache().get<InventoryItem[]>(queryHash) };
   }, [queryClient, owner, includeDevnet]);
   const { queryKey } = scope;
+  const [reconciling, setReconciling] = useState<typeof scope>();
   const { query, refetch } = useWalletInventoryQuery<InventoryItem[]>({
     queryKey,
+    reconciling: reconciling === scope,
     queryFn: ({ signal }) => {
       const current = scope.current();
       const previousInventory = current?.state.data;
@@ -85,6 +87,18 @@ export function useInventory(ownerOverride?: string, options?: UseInventoryOptio
     activeIntervalMs: 45_000,
     hasPending: () => useRecentExpectedAssets && hasRecentExpectedInventoryAssets(owner!, includeDevnet),
   });
+  const watchInventoryChanges = useMemo(() => {
+    let watchers = 0;
+    return () => {
+      if (++watchers === 1) {
+        setReconciling(scope);
+        if (owner && document.visibilityState !== 'hidden') void refetch({ cancelRefetch: false });
+      }
+      return () => {
+        if (--watchers === 0) setReconciling(previous => previous === scope ? undefined : previous);
+      };
+    };
+  }, [scope, owner, refetch]);
   const refreshInventoryAfterMint = useCallback(async () => {
     const refresh = refetchInventoryWithLatestExpectedAssets(queryClient, queryKey, refetch);
     const current = scope.current();
@@ -98,5 +112,5 @@ export function useInventory(ownerOverride?: string, options?: UseInventoryOptio
   }, [scope, owner, includeDevnet, useRecentExpectedAssets, refreshInventoryAfterMint]);
   const { data, isFetched } = query;
   const acknowledged = useMemo(() => acknowledgedAssets(data), [data]);
-  return { data, isFetched, refetch, refreshInventoryAfterMint, ...acknowledged };
+  return { data, isFetched, refetch, refreshInventoryAfterMint, watchInventoryChanges, ...acknowledged };
 }

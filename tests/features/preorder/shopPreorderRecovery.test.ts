@@ -71,11 +71,9 @@ function harness(overrides: Partial<Options> = {}, client = new QueryClient({
 })) {
   clients.push(client);
   const toasts: string[] = [];
-  let refreshes = 0;
   const options: Options = {
     connectedWallet: buyer, authenticatedWallet: undefined,
     isSignedInWallet: false, isViewerMode: false, statusUiSuspended: false,
-    refreshInventoryAfterMint: async () => { refreshes++; },
     ...overrides,
   };
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
@@ -87,7 +85,7 @@ function harness(overrides: Partial<Options> = {}, client = new QueryClient({
     }, [feedback.toastVisible, feedback.toast]);
     return feedback;
   }, { wrapper, initialProps: options });
-  return { ...view, options, client, toasts, get refreshes() { return refreshes; } };
+  return { ...view, options, client, toasts };
 }
 
 test('preorder recovery never requests an Ethereum wallet or purchase endpoint', async t => {
@@ -105,18 +103,49 @@ test('preorder recovery never requests an Ethereum wallet or purchase endpoint',
   assert.equal(providerListeners.size, 0);
 });
 
-test('both collections recover off-page for an authenticated disconnected owner without replaying success', async t => {
+test('both collections share an inventory refresh for an authenticated disconnected owner without replaying success', async t => {
   const pending = [order(1), order(2, devnet.preorderId)];
   for (const value of pending) await upsertPreorderRecovery(value);
   const calls = server(t, pending.map(value => ({ ...value, status: 'succeeded' })));
-  const view = harness({ connectedWallet: undefined, authenticatedWallet: buyer });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } } });
+  const queryKey = ['inventory', buyer, false];
+  client.setQueryData(queryKey, []);
+  client.setQueryData(['inventory', buyer, true], []);
+  const inventory = Promise.withResolvers<InventoryItem[]>();
+  const reads: AbortSignal[] = [];
+  const observer = new QueryObserver(client, { queryKey, queryFn: ({ signal }) => {
+    reads.push(signal);
+    return inventory.promise;
+  } });
+  t.after(observer.subscribe(() => {}));
+  const view = harness({ connectedWallet: undefined, authenticatedWallet: buyer }, client);
   await waitFor(() => assert.equal(listPreorderRecoveries(buyer).filter(record => record.order.status === 'succeeded').length, 2));
   assert.deepEqual(new Set(calls.statusChecks), new Set([mainnet.preorderId, devnet.preorderId]));
-  assert.equal(view.refreshes, 2);
+  assert.deepEqual(reads.map(signal => signal.aborted), [false]);
+  assert.equal(client.getQueryState(['inventory', buyer, true])?.isInvalidated, true);
+  inventory.resolve([]);
+  await observer.getCurrentQuery().promise;
   view.rerender({ ...view.options, connectedWallet: otherBuyer });
   const checks = calls.statusChecks.length;
   await act(async () => { window.dispatchEvent(new dom.window.Event('focus')); });
   assert.equal(calls.statusChecks.length, checks);
+});
+
+test('settlement invalidates the buyer’s cached inventory while another wallet is on screen', async t => {
+  const submitted = order(8);
+  await upsertPreorderRecovery(submitted);
+  server(t, [{ ...submitted, status: 'succeeded' }]);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } } });
+  const queryKey = ['inventory', otherBuyer, false];
+  client.setQueryData(queryKey, []);
+  client.setQueryData(['inventory', buyer, false], []);
+  const reads = t.mock.fn(async () => []);
+  const observer = new QueryObserver(client, { queryKey, queryFn: reads });
+  t.after(observer.subscribe(() => {}));
+  harness({ authenticatedWallet: buyer, isSignedInWallet: true, isViewerMode: true }, client);
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', buyer, false])?.isInvalidated, true));
+  assert.equal(client.getQueryState(queryKey)?.isInvalidated, false);
+  assert.equal(reads.mock.callCount(), 0);
 });
 
 for (const cached of [false, true]) test(`restoring failed and expired orders restarts a ${cached ? 'cached' : 'first'} inventory read once`, async t => {

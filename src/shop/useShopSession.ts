@@ -142,7 +142,6 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     isSignedInWallet,
     isViewerMode,
     statusUiSuspended,
-    refreshInventoryAfterMint: queries.refreshInventoryAfterMint,
     showRecoveryToast: feedback.showRecoveryToast,
   });
   const transactions = useWalletTransactions(wallet, showToast);

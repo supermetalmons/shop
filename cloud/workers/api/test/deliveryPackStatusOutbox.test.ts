@@ -7,6 +7,7 @@ import {
   type CommerceD1CallObservation,
 } from './commerceD1Harness.ts';
 import { createDeferredWorkCollector } from './deferredWork.ts';
+import { setDeliveryOrderFulfillment } from '../src/deliveryOrderCommerce.ts';
 import {
   shouldEnqueueDeliveryPackStatusProjection,
   projectPendingDeliveryPackStatus,
@@ -303,6 +304,37 @@ test('projection completion and retry scheduling read the order once and never w
     assert.equal(calls.flatMap((call) => call.method === 'batch' ? call.statements : [call])
       .some(({ sql }) => /(?:UPDATE|INSERT INTO) commerce_documents/.test(sql)), false);
   }
+});
+
+test('a fulfillment correction prevents a stale pack-status identity failure', async (t) => {
+  const { context, harness } = await nativeDeliveryContext({
+    deliveryId: 7, dropId: 'little_swag_boxes', status: 'ready_to_ship', items: [{ kind: 'box', refId: 1 }],
+  });
+  t.after(() => harness.database.close());
+  const pending = pendingOutbox();
+  seedPackStatusOutbox(harness, pending);
+  const projection = projectionDataDb();
+  context.dataDb = projection.db;
+  const args = { context, deliveryId: 7, dropId: 'card_nft_2', nowMs: () => READY_NOTIFICATION_NOW_MS, log: () => {} };
+  const outbox = context.repository.packStatusOutbox;
+  const compareAndSet = outbox.compareAndSet.bind(outbox);
+  outbox.compareAndSet = async (mutation) => {
+    outbox.compareAndSet = compareAndSet;
+    assert.equal(mutation.changes.lastErrorCode, 'invalid-order-identity');
+    await setDeliveryOrderFulfillment({
+      common: context, deliveryId: 7, dropId: args.dropId, status: 'Preparing',
+      wallet: 'staff', createNotificationJobId: () => crypto.randomUUID(),
+    });
+    return compareAndSet(mutation);
+  };
+
+  assert.equal(await projectPendingDeliveryPackStatus(args), 'pending');
+  assert.deepEqual(await outbox.get(pending.parentPath), pending);
+  assert.equal(projection.attempts, 0);
+  assert.equal(await projectPendingDeliveryPackStatus(args), 'completed');
+  assert.equal(projection.applied, 1);
+  assert.equal(await projectPendingDeliveryPackStatus(args), 'completed');
+  assert.equal(projection.attempts, 1);
 });
 
 test('projection CAS preserves a concurrent terminal state', async () => {

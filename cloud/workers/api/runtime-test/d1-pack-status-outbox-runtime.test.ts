@@ -158,8 +158,21 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
       unit.enqueuePackStatusProjection({ parentPath: rollbackKey.path, dropId: 'runtime' });
       unit.enqueuePackStatusProjection({ parentPath: rollbackKey.path, dropId: 'runtime' });
     });
-    assert.equal((await repository.get(rollbackKey))!.data.status, 'ready_to_ship');
-    assert.equal((await repository.packStatusOutbox.get(rollbackKey.path))!.revision, 1);
+    const originalOrder = (await repository.get(rollbackKey))!;
+    const pending = (await repository.packStatusOutbox.get(rollbackKey.path))!;
+    assert.equal(originalOrder.data.status, 'ready_to_ship');
+    assert.equal(pending.revision, 1);
+    await repository.run(510, unit => unit.update(rollbackKey, { fulfillmentStatus: 'Preparing' }));
+    const failure = { state: 'failed' as const, failureCount: 0, nextAttemptAtMs: null, completedAtMs: null,
+      failedAtMs: 520, lastErrorCode: 'invalid-order-items' };
+    const attempt = { expected: pending, changes: failure, nowMs: 520 };
+    assert.equal(await repository.packStatusOutbox.compareAndSet({ ...attempt, parentVersion: originalOrder.version }), null);
+    assert.deepEqual(await repository.packStatusOutbox.get(rollbackKey.path), pending);
+    const currentOrder = (await repository.get(rollbackKey))!;
+    const failed = await repository.packStatusOutbox.compareAndSet({ ...attempt, parentVersion: currentOrder.version });
+    assert.equal(failed?.state, 'failed');
+    assert.deepEqual(await repository.get(rollbackKey), currentOrder);
+
     const conflictKey = commerceKeys.deliveryOrder('runtime', 'conflict');
     await repository.run(600, (unit) => unit.create(conflictKey, { status: 'prepared' }));
     const stale = await repository.begin(700);

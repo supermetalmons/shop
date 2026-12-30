@@ -873,7 +873,7 @@ test('profile reconciliation rejects invalid collection-group paths before write
   assert.equal(decodedFields(invalid.orders[0]).owner, `anonymous:${UID}`);
 
   const recovery = new LegacyFirestoreCommerceHarness();
-  recovery.orders.push(document('drops/drop/deliveryOrders/1', {
+  recovery.orders.push(document('drops/card_nft_2/deliveryOrders/1', {
     owner: OWNER,
     status: 'processing',
     createdAt: NOW_MS - 1_000,
@@ -897,7 +897,7 @@ test('profile reconciliation retains the captured prepared recovery clock', asyn
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
   seedCommerceDocument(harness, {
-    key: commerceKeys.deliveryOrder('drop', '1'), data: { owner: OWNER, status: 'prepared' },
+    key: commerceKeys.deliveryOrder('card_nft_2', '1'), data: { owner: OWNER, status: 'prepared' },
   });
   const result = await handleProfileLifecycleRequest(
     request(PROFILE_RECONCILE_PATH, {}),

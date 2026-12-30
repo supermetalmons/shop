@@ -178,6 +178,7 @@ function sourceOptions(overrides: Partial<SourceOptions> = {}): SourceOptions {
     pendingOpenBoxes,
     inventoryFetched: true,
     pendingOpenBoxesSuccess: true,
+    watchInventoryChanges: () => () => {},
     refetchInventory: async () => ({ data: inventory } as Awaited<ReturnType<SourceOptions['refetchInventory']>>),
     refetchPendingOpenBoxes: async () => ({ data: pendingOpenBoxes } as Awaited<ReturnType<SourceOptions['refetchPendingOpenBoxes']>>),
     refreshInventoryAfterMint: async () => ({ data: inventory } as Awaited<ReturnType<SourceOptions['refreshInventoryAfterMint']>>),
@@ -398,12 +399,12 @@ const openOverlay: RevealOverlayState = {
 
 test('an open reveal defers pending and minted reconciliation until its frozen snapshot is released', () => {
   const baseline = [box('opened-box', 'card_nft_2', '1')];
-  let refetches = 0;
+  let watches = 0;
   const options = sourceOptions({
     inventory: baseline,
-    refetchInventory: async () => {
-      refetches += 1;
-      return { data: baseline } as Awaited<ReturnType<SourceOptions['refetchInventory']>>;
+    watchInventoryChanges: () => {
+      watches++;
+      return () => { watches--; };
     },
   });
   const frozenViews: Views = { inventoryView: baseline, pendingOpenBoxesView: [], revealOverlay: openOverlay };
@@ -418,7 +419,7 @@ test('an open reveal defers pending and minted reconciliation until its frozen s
   rerender({ options: { ...options, inventory: latest }, views: frozenViews });
   assert.equal(result.current.source.localMintedBoxes[0].id, optimisticId);
   assert.deepEqual(result.current.source.localPendingReveals.map((entry) => entry.id), ['opened-box']);
-  assert.equal(refetches, 0);
+  assert.equal(watches, 0);
   assert.equal(result.current.view.inventoryItems.some((item) => item.id === 'new-box'), false);
 
   rerender({
@@ -957,12 +958,7 @@ test('confirmed preorder overlay survives reloads outside the cache and never cr
     client.setQueryData(['pendingOpenBoxes', keyOwner, false], []);
   }
   const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, items: [] }));
-  const intervalTicks: (() => void)[] = [];
-  const setInterval = window.setInterval.bind(window);
-  t.mock.method(window, 'setInterval', (run: TimerHandler, delay?: number) => {
-    if (typeof run === 'function' && delay === 3_000) intervalTicks.push(() => run());
-    return setInterval(run, delay);
-  });
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
   t.after(() => {
     if (visibility) Object.defineProperty(document, 'visibilityState', visibility);
@@ -980,15 +976,16 @@ test('confirmed preorder overlay survives reloads outside the cache and never cr
   const hook = ({ owner, isViewerMode }: { owner: string; isViewerMode: boolean }) => useShopInventoryQueries(owner, false, isViewerMode);
   const first = renderHook(hook, { initialProps: { owner, isViewerMode: false }, wrapper });
   assert.deepEqual(first.result.current.inventory.map(item => item.id), [assetAddress]);
-  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
+  await act(async () => { await client.getQueryCache().find({ queryKey: ['inventory', owner, false] })?.promise; });
+  assert.equal(fetchMock.mock.callCount(), 1);
   assert.deepEqual(client.getQueryData(['inventory', owner, false]), []);
   const beforeHidden = fetchMock.mock.callCount();
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
-  await act(async () => { for (const tick of intervalTicks) tick(); });
+  await act(async () => { t.mock.timers.tick(3_000); });
   assert.equal(fetchMock.mock.callCount(), beforeHidden);
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
   await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')); });
-  await waitFor(() => assert.ok(fetchMock.mock.callCount() > beforeHidden));
+  assert.ok(fetchMock.mock.callCount() > beforeHidden);
   first.unmount();
   const reloaded = renderHook(hook, { initialProps: { owner, isViewerMode: false }, wrapper });
   assert.deepEqual(reloaded.result.current.inventory.map(item => item.id), [assetAddress]);

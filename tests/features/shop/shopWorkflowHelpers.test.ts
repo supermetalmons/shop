@@ -19,10 +19,6 @@ import {
   type ShopStorage,
 } from '../../../src/shop/persistedState.ts';
 import {
-  POST_ACTION_INVENTORY_POLL_INTERVAL_MS,
-  startPostActionInventoryPolling,
-} from '../../../src/shop/postActionPolling.ts';
-import {
   applyRevealRequestRetry,
   requestRevealWithSubmissionRecovery,
   resolveRevealOverlayPhaseAfterReveal,
@@ -126,42 +122,6 @@ test('discount persistence removes stale versions only within the same wallet sc
   persistDiscountUsedCount(scope, version, 'wallet-a', 0, storage);
   assert.equal(storage.getItem(keepKey), null);
   assert.equal(loadDiscountUsedCount(scope, version, 'wallet-a', null), 0);
-});
-
-test('post-action inventory polling never cancels an in-flight refresh', () => {
-  const calls: Array<{ cancelRefetch: false }> = [];
-  const interval: { run?: () => void } = {};
-  let delay = 0;
-  let cleared: unknown;
-  const stop = startPostActionInventoryPolling(
-    (options) => {
-      calls.push(options);
-    },
-    {
-      setInterval: (run, delayMs) => {
-        interval.run = run;
-        delay = delayMs;
-        return 'poll';
-      },
-      clearInterval: (timer) => {
-        cleared = timer;
-      },
-    },
-  );
-
-  assert.deepEqual(calls, [{ cancelRefetch: false }]);
-  assert.equal(delay, POST_ACTION_INVENTORY_POLL_INTERVAL_MS);
-  assert.ok(interval.run);
-  interval.run();
-  assert.deepEqual(calls, [
-    { cancelRefetch: false },
-    { cancelRefetch: false },
-  ]);
-  stop();
-  assert.ok(interval.run);
-  interval.run();
-  assert.equal(calls.length, 2);
-  assert.equal(cleared, 'poll');
 });
 
 test('reveal ambiguity recovery observes confirmation before acknowledgement', async () => {

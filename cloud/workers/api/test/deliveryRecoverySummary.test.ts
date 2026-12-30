@@ -8,7 +8,7 @@ import {
   type CommerceDocumentData,
   type CommerceJsonValue,
 } from '../src/commerceRepository.ts';
-import { fetchDeliveryRecoveryState } from '../src/deliveryRecoveryStore.ts';
+import { fetchDeliveryRecoveryState, orderResultBase } from '../src/deliveryRecoveryStore.ts';
 import {
   createCommerceD1Harness,
   seedCommerceDocuments,
@@ -22,20 +22,20 @@ test('recovery summaries aggregate timing fields while preserving owner scope an
   const largeValue = 'x'.repeat(100_000);
   seedCommerceDocuments(harness, [
     {
-      key: commerceKeys.deliveryOrder('drop', '1'),
+      key: commerceKeys.deliveryOrder('card_nft_2', '1'),
       data: { owner: 'owner', status: 'processing', receiptRecovery: { lastAttemptAt: 90_000, leaseExpiresAt: 140_000 } },
     },
-    { key: commerceKeys.deliveryOrder('drop', 'malformed'), data: { owner: 'owner', status: 'processing' } },
+    { key: commerceKeys.deliveryOrder('card_nft_2', 'malformed'), data: { owner: 'owner', status: 'processing' } },
     {
-      key: commerceKeys.deliveryOrder('other-drop', '2'),
+      key: commerceKeys.deliveryOrder('clear_cards', '2'),
       data: {
         owner: 'owner', status: 'prepared', createdAt: 1_000, items: [largeValue], addressSnapshot: { encrypted: largeValue },
         receiptRecovery: { preparedProbeCount: 0, nextPreparedProbeAt: 80_000, pendingSubmission: { signedTx: largeValue } },
       },
     },
-    { key: commerceKeys.deliveryOrder('drop', '3'), data: { owner: 'other', status: 'processing' } },
-    { key: commerceKeys.deliveryOrder('drop', '4'), data: { owner: 'owner', status: 'ready_to_ship' } },
-    { key: commerceKeys.stripeCheckout('drop', '5'), data: { owner: 'owner', status: 'processing' } },
+    { key: commerceKeys.deliveryOrder('card_nft_2', '3'), data: { owner: 'other', status: 'processing' } },
+    { key: commerceKeys.deliveryOrder('card_nft_2', '4'), data: { owner: 'owner', status: 'ready_to_ship' } },
+    { key: commerceKeys.stripeCheckout('card_nft_2', '5'), data: { owner: 'owner', status: 'processing' } },
   ]);
   const repository = new D1CommerceRepository(harness.db);
   assert.deepEqual(await repository.queryDeliveryRecoveryState({ owner: 'owner', nowMs: 100_000 }), {
@@ -60,6 +60,33 @@ test('recovery summaries aggregate timing fields while preserving owner scope an
   await assert.rejects(repository.queryDeliveryRecoveryState({ owner: '', nowMs: 100_000 }),
     (error: unknown) => error instanceof CommerceRepositoryError && error.code === 'invalid-argument');
   assert.equal(calls.length, 1);
+});
+
+test('recovery deadlines match delivery identity checks for legacy and malformed fields', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const cases: Array<[string, CommerceDocumentData, string?]> = [
+    ['1', {}], ['2', { deliveryId: null, dropId: null }], ['3', { deliveryId: 3, dropId: '' }],
+    ['4', { deliveryId: '\u2000\t4\n', dropId: '\uFEFF CARD_NFT_2\u00A0' }],
+    ['5', { deliveryId: '5' }, 'Card_Nft_2'], ['6', { dropId: 'wrong_drop' }],
+    ['7', { dropId: ' ' }], ['8', { dropId: true }], ['9', { dropId: 9 }, '9'],
+    ['10', { deliveryId: 11 }], ['11', { deliveryId: '12' }], ['12', { deliveryId: '012' }],
+    ['13', { deliveryId: '13.0' }], ['14', { deliveryId: 14.5 }], ['15', { deliveryId: [15] }],
+    ['16', { deliveryId: '1.6e1' }], ['17', { deliveryId: '' }], ['1', { deliveryId: true }, 'clear_cards'],
+    ['0', {}], ['01', {}], ['legacy', {}], ['9007199254740991', {}], ['9007199254740992', {}],
+    ['18', {}, '_bad'], ['19', {}, 'bad!'], ['20', {}, 'a'.repeat(65)], ['21', { dropId: '111\u212A' }, '111k'],
+  ];
+  const documents = cases.map(([id, data, dropId = 'card_nft_2'], index) => ({
+    key: commerceKeys.deliveryOrder(dropId, id),
+    data: { ...data, owner: `owner-${index}`, status: index % 2 ? 'prepared' : 'processing' },
+  }));
+  seedCommerceDocuments(harness, documents);
+  const repository = new D1CommerceRepository(harness.db);
+  for (const { key, data } of documents) {
+    const state = await repository.queryDeliveryRecoveryState({ owner: data.owner, nowMs: 100, preparedNowMs: 200 });
+    const due = data.status === 'processing' ? 100 : 200;
+    assert.equal(state.nextCheckAt, orderResultBase({ key, data }) ? due : null, key.path);
+  }
 });
 
 test('recovery summaries preserve legacy timing values, retry leases, and prepared probe exhaustion', async (context) => {
@@ -89,7 +116,7 @@ test('recovery summaries preserve legacy timing values, retry leases, and prepar
     );
   }
   seedCommerceDocuments(harness, cases.map(({ data }, index) => ({
-    key: commerceKeys.deliveryOrder('drop', String(index)), data: { ...data, owner: `owner-${index}` },
+    key: commerceKeys.deliveryOrder('card_nft_2', String(index + 1)), data: { ...data, owner: `owner-${index}` },
   })));
   const repository = new D1CommerceRepository(harness.db);
   for (const [index, { data, expected }] of cases.entries()) {
@@ -103,7 +130,7 @@ test('recovery responses retain the live prepared fallback clock independently o
   context.mock.method(Date, 'now', () => 200_000);
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
-  seedCommerceDocuments(harness, [{ key: commerceKeys.deliveryOrder('drop', '1'), data: { owner: 'owner', status: 'prepared' } }]);
+  seedCommerceDocuments(harness, [{ key: commerceKeys.deliveryOrder('card_nft_2', '1'), data: { owner: 'owner', status: 'prepared' } }]);
   const repository = new D1CommerceRepository(harness.db);
   assert.deepEqual(await fetchDeliveryRecoveryState({ repository, nowMs: 100_000, signal: new AbortController().signal }, 'owner', 100_000), {
     remainingProcessing: 0, nextCheckAt: 200_000,

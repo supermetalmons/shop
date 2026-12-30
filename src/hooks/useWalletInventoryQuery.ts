@@ -5,15 +5,17 @@ import { IncompleteDevnetInventoryError } from '../lib/inventoryQuery';
 import { startWalletPollingWindow, walletPollingActive, type WalletQueryPrefix } from '../lib/walletInventoryPolling';
 
 const IDLE_INTERVAL_MS = 5 * 60_000;
+const RECONCILIATION_INTERVAL_MS = 3_000;
 
 type WalletInventoryQuery<T> = {
   queryKey: readonly [...WalletQueryPrefix, boolean];
   queryFn: (context: { signal: AbortSignal }) => Promise<T>;
   activeIntervalMs: number;
   hasPending: (data: T) => boolean;
+  reconciling?: boolean;
 };
 
-export function useWalletInventoryQuery<T>({ queryKey, queryFn, activeIntervalMs, hasPending }: WalletInventoryQuery<T>) {
+export function useWalletInventoryQuery<T>({ queryKey, queryFn, activeIntervalMs, hasPending, reconciling }: WalletInventoryQuery<T>) {
   const [family, owner, includeDevnet] = queryKey;
   const client = useQueryClient();
   const prefix = useMemo(() => [family, owner] as const, [family, owner]);
@@ -38,11 +40,14 @@ export function useWalletInventoryQuery<T>({ queryKey, queryFn, activeIntervalMs
       }
       activity.invalidated = state.isInvalidated;
       if (state.fetchStatus === 'idle' && state.dataUpdateCount !== activity.updates) {
-        if (activity.data !== undefined && activity.data !== state.data) startWalletPollingWindow(client, prefix, state.dataUpdatedAt);
+        if (reconciling || activity.data !== undefined && activity.data !== state.data) {
+          startWalletPollingWindow(client, prefix, state.dataUpdatedAt);
+        }
         activity.data = state.data;
         activity.updates = state.dataUpdateCount;
         activity.fast = walletPollingActive(client, prefix) || (state.data !== undefined && hasPending(state.data));
       }
+      if (reconciling) return RECONCILIATION_INTERVAL_MS;
       return state.status === 'error' || activity.fast ? activeIntervalMs : IDLE_INTERVAL_MS;
     },
   });

@@ -47,7 +47,6 @@ import {
   RECENT_REVEALS_LIMIT,
   type LocalPendingReveal
 } from '../persistedState';
-import { startPostActionInventoryPolling } from '../postActionPolling';
 import { RevealOverlayState } from '../reveal/types';
 import { LOCAL_PENDING_GRACE_MS, pendingRevealListEqual } from './stateSupport';
 import type { ShopInventoryQueries } from './useShopInventoryQueries';
@@ -81,8 +80,14 @@ export function useShopInventorySource(options: InventorySourceOptions) {
   );
   const [optimisticPendingRevealIds, setOptimisticPendingRevealIds] = useState<ReadonlySet<string>>(() => new Set());
   const [recentRevealedBoxes, setRecentRevealedBoxes] = useState<string[]>(() => loadRecentReveals(localAccountWallet));
+  const [optimisticWallet, setOptimisticWallet] = useState(localAccountWallet);
   const [localMintedBoxes, setLocalMintedBoxes] = useState<LocalMintedBox[]>([]);
   const [localRevealedDudeKeys, setLocalRevealedDudeKeys] = useState<string[]>([]);
+  if (optimisticWallet !== localAccountWallet) {
+    setOptimisticWallet(localAccountWallet);
+    setLocalMintedBoxes([]);
+    setLocalRevealedDudeKeys([]);
+  }
   const figureMetadataByKey = useFigureMetadataSnapshot();
   const localAccountWalletRef = useRef<string | null>(localAccountWallet || null);
   const pendingRevealHydrationWalletRef = useRef<string | null>(null);
@@ -112,9 +117,6 @@ export function useShopInventorySource(options: InventorySourceOptions) {
     setLocalPendingReveals(loadPendingReveals(localAccountWallet));
     setOptimisticPendingRevealIds(new Set());
     setRecentRevealedBoxes(loadRecentReveals(localAccountWallet).slice(0, RECENT_REVEALS_LIMIT));
-    setLocalMintedBoxes([]);
-
-    setLocalRevealedDudeKeys([]);
     localMintCounterRef.current = 0;
     knownBoxIdIndexesRef.current = {
       allByDrop: new Map(),
@@ -383,7 +385,7 @@ export function useShopInventorySource(options: InventorySourceOptions) {
 export type ShopInventorySource = ReturnType<typeof useShopInventorySource>;
 export function useShopInventoryMaintenance(source: ShopInventorySource, views: ShopInventoryViews) {
   const { inventoryView, pendingOpenBoxesView, revealOverlay } = views;
-  const { owner, isViewerMode, inventoryFetched, pendingOpenBoxesSuccess, refetchInventory } = source.queries;
+  const { owner, isViewerMode, inventoryFetched, pendingOpenBoxesSuccess, watchInventoryChanges } = source.queries;
   const { recentRevealedBoxes, localPendingReveals, optimisticPendingRevealIds, localMintedBoxes, localRevealedDudeKeys, figureMetadataByKey } = source;
   useEffect(() => source.maintenance.reconcilePendingReveals(views), [
     owner,
@@ -425,11 +427,6 @@ export function useShopInventoryMaintenance(source: ShopInventorySource, views: 
     !isViewerMode && !revealOverlay && (localRevealedDudeKeys.length > 0 || localMintedBoxes.length > 0);
 
   useEffect(() => {
-    if (!shouldPollInventory) return;
-    if (typeof window === 'undefined') return;
-    return startPostActionInventoryPolling(refetchInventory, {
-      setInterval: (run, delayMs) => window.setInterval(run, delayMs),
-      clearInterval: (timer) => window.clearInterval(timer as number),
-    });
-  }, [shouldPollInventory, refetchInventory]);
+    if (shouldPollInventory) return watchInventoryChanges();
+  }, [shouldPollInventory, watchInventoryChanges]);
 }

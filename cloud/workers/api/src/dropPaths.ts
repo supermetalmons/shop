@@ -3,7 +3,7 @@ import {
   parseCanonicalPositiveInteger,
 } from '../../../../shared/positiveInteger.js';
 
-export type DropDeliveryOrderPathIdentity = {
+type DropDeliveryOrderPathIdentity = {
   dropId: string;
   documentId: string;
   deliveryId: number;

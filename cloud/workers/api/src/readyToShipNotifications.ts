@@ -53,8 +53,8 @@ function readyToShipNotificationPlan(order: DeliveryOrderNotificationView, dropI
   });
 }
 
-function notificationDeliveryId(order: DeliveryOrderNotificationView, deliveryId: number): number {
-  const resolved = order.resolveDeliveryId(deliveryId);
+function notificationDeliveryId(order: DeliveryOrderNotificationView, deliveryId: number, dropId: string): number {
+  const resolved = order.resolveDeliveryId(deliveryId, dropId);
   if (!resolved) throw new Error('Ready-to-ship notification delivery ID is invalid');
   return resolved;
 }
@@ -65,7 +65,7 @@ export function planReadyToShipNotifications(args: ReadyNotificationPlanOptions)
   if (!shouldNotifyShippersForDeliveryReadyToShipWrite({
     before, after, ignoredSources: [ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE, ADMIN_RECEIPT_ISSUANCE_DELIVERY_ORDER_SOURCE, 'ethereum'],
   })) return [];
-  const deliveryId = notificationDeliveryId(after, args.deliveryId);
+  const deliveryId = notificationDeliveryId(after, args.deliveryId, args.dropId);
   const plan = readyToShipNotificationPlan(after, args.dropId);
   const kinds: ReadyToShipNotificationKind[] = [
     ...(plan.buyerRecipient ? ['buyer_order_received' as const] : []),
@@ -107,7 +107,7 @@ export async function createReadyToShipNotificationJobs(args: {
   pending: readonly PendingReadyToShipNotification[];
 }): Promise<NotificationEmailJobV1[]> {
   const order = parseDeliveryOrderNotificationView(args.order);
-  const deliveryId = notificationDeliveryId(order, args.deliveryId);
+  const deliveryId = notificationDeliveryId(order, args.deliveryId, args.dropId);
   const drop = fulfillmentProductForDrop(args.dropId);
   if (!drop?.buyerNotifications) throw new Error('Ready-to-ship notification drop is unsupported');
   const plan = readyToShipNotificationPlan(order, args.dropId);

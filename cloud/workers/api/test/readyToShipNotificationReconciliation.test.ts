@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
-import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
+import { commerceFieldValue, commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
+import { loadDeliveryOrderDocument } from '../src/deliveryOrderStore.ts';
+import { orderResultBase } from '../src/deliveryRecoveryStore.ts';
+import { parseDeliveryOrderNotificationView } from '../src/deliveryOrderNotificationView.ts';
 import { reconcilePendingReadyToShipNotifications } from '../src/readyToShipNotificationReconciliation.ts';
 import { ReadyToShipNotificationEnqueueError } from '../src/readyToShipNotificationOutbox.ts';
 import {
@@ -44,7 +47,9 @@ function order(deliveryId: number, overrides: CommerceDocumentData = {}): Commer
   };
 }
 
-function fixture(context: TestContext, orders: Array<{ id: number; fields?: CommerceDocumentData }>) {
+type FixtureOrder = { id: number; fields?: CommerceDocumentData };
+
+function fixture(context: TestContext, orders: FixtureOrder[]) {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
   seedCommerceDocuments(harness, orders.map(({ id, fields }) => ({
@@ -94,6 +99,62 @@ function fixture(context: TestContext, orders: Array<{ id: number; fields?: Comm
   };
   return { harness, repository, jobs, logs, run, load, setSend: (send: typeof onSend) => { onSend = send; } };
 }
+
+test('history, presence, recovery and notifications agree on legacy and conflicting delivery identities', async context => {
+  const dropId = 'card_nft_2';
+  const owner = 'owner-wallet';
+  const valid: FixtureOrder[] = [
+    { id: 10 }, { id: 11, fields: { deliveryId: null, dropId: null } },
+    { id: 12, fields: { deliveryId: '12' } }, { id: 13, fields: { deliveryId: ' 13 ', dropId: ' CARD_NFT_2 ' } },
+    { id: 14 },
+  ];
+  const invalid: FixtureOrder[] = [
+    { id: 15, fields: { deliveryId: '999' } }, { id: 16, fields: { deliveryId: 999 } },
+    { id: 17, fields: { deliveryId: '017' } }, { id: 18, fields: { deliveryId: 18.5 } },
+    { id: 19, fields: { deliveryId: true } }, { id: 20, fields: { deliveryId: '2e1' } },
+    { id: 21, fields: { dropId: 'another_drop' } },
+  ];
+  const orders = [...valid, ...invalid];
+  const state = fixture(context, orders);
+  const { repository } = state;
+  await repository.run(NOW_MS, unit => unit.update(commerceKeys.deliveryOrder(dropId, '10'), {
+    deliveryId: commerceFieldValue.delete(), dropId: commerceFieldValue.delete(),
+  }));
+  const ids = valid.map(order => order.id);
+  const history = await repository.queryShipmentHistoryPage({ owner, limit: 50 });
+  assert.deepEqual(history.orders.map(order => order.deliveryId).sort((a, b) => a - b), ids);
+  const deliveries = orders.map(({ id }) => ({ dropId, deliveryId: id }));
+  const presence = await repository.queryShipmentPresence({ owner, deliveries });
+  assert.deepEqual(presence.deliveries.map(order => order.deliveryId), ids);
+  for (const { id } of orders) {
+    const document = await loadDeliveryOrderDocument({ repository }, dropId, id);
+    const expected = ids.includes(id) ? id : null;
+    assert.equal(orderResultBase(document)?.deliveryId ?? null, expected, document.key.path);
+    assert.equal(parseDeliveryOrderNotificationView(document.data).resolveDeliveryId(id, dropId), expected, document.key.path);
+  }
+  await state.run();
+  assert.deepEqual(state.jobs.map(job => job.context.deliveryId), ids);
+  for (const { id } of invalid) assert.equal((await state.load(id)).lastErrorCode, 'invalid-order-identity');
+});
+
+test('an order corrected after page selection keeps its pending email for the next pass', async context => {
+  const state = fixture(context, [{ id: 10 }, { id: 11, fields: { dropId: ' ' } }]);
+  const key = commerceKeys.deliveryOrder('card_nft_2', '11');
+  const before = await state.load(11);
+  state.setSend(async ([job]) => {
+    if (job.context.deliveryId === 10) {
+      await state.repository.run(NOW_MS + 1, unit => unit.update(key, { dropId: 'card_nft_2' }));
+    }
+  });
+
+  assert.deepEqual(await state.run(), result(2, { completed: 1, skipped: 1, hasMore: true, oldestDueAgeMs: 0 }));
+  assert.deepEqual(await state.load(11), before);
+  assert.deepEqual(state.logs, []);
+  assert.deepEqual(await state.run(NOW_MS + 60_000), result(1));
+  assert.equal((await state.load(11)).state, 'queued');
+  assert.deepEqual(await state.run(NOW_MS + 120_000), result(0));
+  assert.deepEqual(state.jobs.map(job => job.context.deliveryId), [10, 11]);
+});
 
 test('successive bounded passes drain due notifications without OPS_DB or revisiting leased work', async (context) => {
   const ids = Array.from({ length: 36 }, (_, index) => 100 + index);

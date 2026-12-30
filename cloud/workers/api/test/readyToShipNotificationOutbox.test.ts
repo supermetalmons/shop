@@ -4,6 +4,16 @@ import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmai
 import { markPendingReadyToShipNotificationsFailed, publishReadyToShipNotificationsDetailed, ReadyToShipNotificationEnqueueError } from '../src/readyToShipNotificationOutbox.ts';
 import { notificationFixture, OUTBOX_NOW, OUTBOX_LEASE, OUTBOX_WINDOW } from './notificationOutboxTestSupport.ts';
 
+test('ready notification retries check order identity even with a frozen payload', async context => {
+  const state = await notificationFixture(context, 'ready');
+  await assert.rejects(state.publish({ queue: { sendBatch: async () => { throw new Error('queue unavailable'); } } }));
+  assert.ok((await state.read()).entries[0].payload);
+  await state.updateOrder({ deliveryId: '999' });
+  state.setTime(OUTBOX_NOW + OUTBOX_LEASE);
+  await assert.rejects(state.publish(), ReadyToShipNotificationEnqueueError);
+  assert.deepEqual(state.sent, []);
+});
+
 for (const family of ['ready', 'stripe_terminal'] as const) {
   test(`${family}: publication changes only its outbox and discards queued payloads`, async (context) => {
     const state = await notificationFixture(context, family);
@@ -228,6 +238,25 @@ test('ready: explicit failure keeps unrelated sibling pending without rewriting 
   assert.equal((await state.read()).state, 'failed');
   assert.deepEqual(state.sent[0].map((job) => job.kind), ['shipper_ready_to_ship']);
   assert.deepEqual(await state.repository.get(state.parentKey), before);
+});
+
+test('ready: a failure retry preserves pending notifications when the order identity was corrected', async (context) => {
+  const state = await notificationFixture(context, 'ready');
+  await state.updateOrder({ deliveryId: '999' });
+  const before = await state.read();
+  const outbox = state.repository.notificationOutbox;
+  const original = outbox.compareAndSet.bind(outbox);
+  const compareAndSet = context.mock.method(outbox, 'compareAndSet', async (args: Parameters<typeof original>[0]) => {
+    await state.updateOrder({ deliveryId: 7 });
+    return original(args);
+  }, { times: 1 });
+
+  const changed = await markPendingReadyToShipNotificationsFailed({
+    repository: state.repository, nowMs: OUTBOX_NOW, signal: new AbortController().signal,
+  }, state.parentKey.path, 'invalid-order-identity');
+  assert.equal(await compareAndSet.mock.calls[0].result, null);
+  assert.deepEqual(changed, []);
+  assert.deepEqual(await state.read(), before);
 });
 
 test('ready: an invalid delivery identity fails only that notification', async (context) => {

@@ -38,10 +38,8 @@ import {
   parseDeliveryOrderOwnership,
   type DeliveryRecoveryState,
 } from './deliveryOrderReadModel.js';
-import {
-  resolveDeliveryOrderDropId,
-  resolveDeliveryOrderIdentity,
-} from './deliveryOrderSummaries.js';
+import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
+import { API_DROPS } from './dropConfig.js';
 import { DeliveryReceiptError, mapProviderError } from './deliveryReceiptErrors.js';
 import { isSignalCancellationError } from './boundedRequest.js';
 import { isRecord } from './dataAccess.js';
@@ -277,17 +275,15 @@ export function deliveryRecoveryEligibility(
   };
 }
 
-export function orderResultBase(document: DeliveryOrderDocument): {
+export function orderResultBase(document: Pick<DeliveryOrderDocument, 'key' | 'data'>): {
   dropId: string;
   deliveryId: number;
   statusBefore: string;
 } | null {
-  const identity = resolveDeliveryOrderIdentity(document.key.documentId, document.data, document.key.path);
-  if (!('identity' in identity)) return null;
-  if (resolveDeliveryOrderDropId(document.data, document.key.path) !== identity.identity.dropId) return null;
-  return {
-    dropId: identity.identity.dropId,
-    deliveryId: identity.identity.deliveryId,
+  if (!document.key.dropId || !Object.hasOwn(API_DROPS, document.key.dropId)) return null;
+  const identity = resolveDeliveryOrderIdentity(document.key, document.data);
+  return identity && {
+    ...identity,
     statusBefore: parseDeliveryRecoveryState(document.data).status ?? 'unknown',
   };
 }

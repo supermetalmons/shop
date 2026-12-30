@@ -1,9 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef } from 'react';
-import { getPreorderConfig } from '../../../shared/preorders';
+import { getPreorderConfig, type PreorderOrder } from '../../../shared/preorders';
+import { inventoryQueryKeyPrefix } from '../../hooks/useInventory';
 import { usePreorderRecovery } from '../../hooks/usePreorderRecovery';
 import { usePreorderRecoveryRecords } from '../../hooks/usePreorderRecoveryRecords';
 import { revokePreorderInventoryAssets } from '../../lib/inventoryQuery';
+import { invalidateWalletQuery } from '../../lib/walletInventoryPolling';
 import { acknowledgePreorderFailure, listPreorderRecoveries, type PreorderRecoveryRecord } from '../../lib/preorderRecovery';
 import { subscribeBrowserRefreshEvents } from '../../lib/browserRefreshEvents';
 import type { RecoveryToast } from '../ui/useShopFeedback';
@@ -17,24 +19,26 @@ type ShopPreorderRecoveryOptions = {
   isSignedInWallet: boolean;
   isViewerMode: boolean;
   statusUiSuspended: boolean;
-  refreshInventoryAfterMint: () => Promise<unknown>;
   showRecoveryToast: RecoveryToast;
 };
 
 export function useShopPreorderRecovery({
   connectedWallet, authenticatedWallet, isSignedInWallet, isViewerMode,
-  statusUiSuspended, refreshInventoryAfterMint, showRecoveryToast,
+  statusUiSuspended, showRecoveryToast,
 }: ShopPreorderRecoveryOptions) {
+  const inventoryQueryClient = useQueryClient();
   const recoveryOptions = {
     buyer: connectedWallet,
     signedIn: isSignedInWallet,
     authenticatedBuyer: authenticatedWallet,
-    onSettled: () => { void refreshInventoryAfterMint(); },
+    onSettled: (order: PreorderOrder) => {
+      if (order.confirmedSlot != null && (order.status === 'failed' || order.status === 'expired')) return;
+      void invalidateWalletQuery(inventoryQueryClient, inventoryQueryKeyPrefix(order.buyer));
+    },
   };
   usePreorderRecovery({ ...recoveryOptions, config: MI_NOTE_MAINNET_PREORDER });
   usePreorderRecovery({ ...recoveryOptions, config: MI_NOTE_DEVNET_PREORDER });
   const preorderRecoveries = usePreorderRecoveryRecords(connectedWallet ?? authenticatedWallet);
-  const inventoryQueryClient = useQueryClient();
   const revokedPreorders = useRef(new Set<string>());
   const notifiedPreorderFailures = useRef(new Set<string>());
 

@@ -8,9 +8,11 @@ export function parseDeliveryOrderNotificationView(order: Record<string, unknown
   return {
     ...parseDeliveryOrderStatus(order),
     owner: parseDeliveryOrderOwnership(order).owner ?? '',
-    resolveDeliveryId: (deliveryDocId: number | string) => resolveNotificationDeliveryId({
+    resolveDeliveryId: (deliveryDocId: number | string, dropId?: string) => resolveNotificationDeliveryId({
       deliveryDocId,
       storedDeliveryId: order.deliveryId,
+      dropId,
+      storedDropId: order.dropId,
     }),
     get buyerRecipient() {
       return validateNotificationEmailRecipient(parseDeliveryAddressSnapshot(order).email);

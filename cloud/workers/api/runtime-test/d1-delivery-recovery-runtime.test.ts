@@ -50,14 +50,14 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
       ]),
       ...resume(db),
     ]);
-    const key = commerceKeys.deliveryOrder('runtime', 'legacy');
+    const key = commerceKeys.deliveryOrder('card_nft_2', '7');
     const legacy = { preparedProbeCount: '2.9', leaseExpiresAt: 2_000.5, nextPreparedProbeAt: 90_000.5,
       pendingSubmission: { signature: 'pending', unknown: true }, unknown: [true, null] };
     await db.batch([
       db.prepare(`INSERT INTO commerce_documents (document_path, document_kind, drop_id, document_id,
         document_json, version, create_time, update_time)
-        VALUES (?, 'delivery_order', 'runtime', 'legacy', ?, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
-        .bind(key.path, JSON.stringify({ owner: 'owner', status: 'prepared', createdAt: 1_000, receiptRecovery: legacy })),
+        VALUES (?, 'delivery_order', ?, ?, ?, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
+        .bind(key.path, key.dropId, key.documentId, JSON.stringify({ owner: 'owner', status: 'prepared', createdAt: 1_000, receiptRecovery: legacy })),
       db.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
     ]);
     migrations.stageThrough(30);
@@ -154,6 +154,20 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     const summary = deliveryRecoveryStateQuery('owner', 3_000, 3_000);
     const summaryRow = await db.prepare(summary.sql).bind(...summary.bindings).first();
     assert.deepEqual(summaryRow, { remaining_processing: 0, next_check_at: 90_000.5, invalid_count: 0 });
+
+    const skipped = [
+      { key: commerceKeys.deliveryOrder('card_nft_2', '8'), dropId: ' ' },
+      { key: commerceKeys.deliveryOrder('Card_Nft_2', '9'), dropId: 'card_nft_2' },
+      { key: commerceKeys.deliveryOrder('retired_drop', '10'), dropId: 'retired_drop' },
+    ];
+    await repository.run(3_500, async unit => {
+      for (const { key, dropId } of skipped) await unit.create(key, { owner: 'owner', status: 'processing', deliveryId: null, dropId });
+    });
+    assert.deepEqual(await db.prepare(summary.sql).bind(...summary.bindings).first(),
+      { remaining_processing: 3, next_check_at: 90_000.5, invalid_count: 0 });
+    await repository.run(3_600, async unit => {
+      for (const { key } of skipped) await unit.delete(key, { mustExist: true });
+    });
 
     const temporary = commerceKeys.deliveryOrder('runtime', 'temporary');
     await repository.run(4_000, (unit) => unit.create(temporary, { status: 'prepared', receiptRecovery: null }));

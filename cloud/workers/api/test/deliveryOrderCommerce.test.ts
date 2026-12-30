@@ -170,6 +170,79 @@ test('shipment publication updates only the outbox and completed jobs are not se
   assert.equal((await update()).response.buyerOrderShippedEmailState, 'queued');
 });
 
+test('shipment publication cancels a pending email if the stored delivery ID no longer matches', async context => {
+  const { repository, update } = fixture(context);
+  await update();
+  await repository.run(NOW_MS, unit => unit.update(key, { deliveryId: '999' }));
+  assert.equal(await publishBuyerOrderShippedNotification({
+    repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+    queue: queue(async () => assert.fail('a mismatched order must not publish')),
+  }), false);
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'cancelled');
+});
+
+function emailForAnotherDelivery(idempotencyKey: string) {
+  return createBuyerOrderShippedNotificationJob({
+    order: { deliveryId: 8, fulfillmentTrackingCode: TRACKING_URL, addressSnapshot: { email: 'other@example.com' } },
+    deliveryId: 8, dropId: DROP_ID, jobId: JOB_ID, idempotencyKey,
+  });
+}
+
+for (const mismatch of ['idempotency key', 'saved email']) {
+  test(`shipment publication fails a mismatched ${mismatch} without sending`, async context => {
+    const { repository } = fixture(context);
+    const idempotencyKey = `${DROP_ID}:${mismatch === 'idempotency key' ? 8 : 7}:order_shipped`;
+    const saved = mismatch === 'saved email' ? await emailForAnotherDelivery(idempotencyKey) : {};
+    await repository.run(NOW_MS, async unit => {
+      await unit.update(key, { fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: TRACKING_URL });
+      await unit.enqueueNotificationOutbox({
+        parentPath: key.path, family: 'shipped', dropId: DROP_ID, generation: JOB_ID,
+        retryUntilMs: NOW_MS + 6 * 60 * 60_000,
+        entries: [{ kind: 'buyer_order_shipped', jobId: JOB_ID, idempotencyKey, state: 'pending', ...saved }],
+      });
+    });
+    const result = await publishBuyerOrderShippedNotificationDetailed({
+      repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+      queue: queue(async () => assert.fail('a mismatched shipment must not publish')),
+    });
+    assert.deepEqual(result, { outcome: 'failed', published: false, errorCode: 'invalid-notification-data' });
+    const failed = await repository.notificationOutbox.get(key.path, 'shipped');
+    assert.equal(failed?.state, 'failed');
+    assert.equal(failed.lastErrorCode, 'invalid-notification-data');
+    assert.equal(failed.nextAttemptAtMs, null);
+    assert.equal(failed.claimId, null);
+    assert.equal(failed.entries[0].state, 'failed');
+    assert.equal(failed.entries[0].errorCode, 'invalid-notification-data');
+    assert.equal(failed.entries[0].payload, undefined);
+    assert.equal(failed.entries[0].trackingUrl, undefined);
+  });
+}
+
+test('shipment publication checks a concurrently saved email and defers a stale failure', async context => {
+  const { repository, update } = fixture(context);
+  await update();
+  const outbox = repository.notificationOutbox;
+  const save = outbox.compareAndSet.bind(outbox);
+  context.mock.method(outbox, 'compareAndSet', async (args: Parameters<typeof save>[0]) => {
+    const entry = args.expected.entries[0];
+    if (args.changes.claimId && !entry.payload) {
+      const saved = await emailForAnotherDelivery(entry.idempotencyKey);
+      assert.ok(await save({ ...args, changes: { entries: [{ ...entry, ...saved }] } }));
+    } else if (args.changes.state === 'failed') {
+      await update({ trackingCode: 'https://carrier.example/updated' });
+    }
+    return save(args);
+  });
+  const result = await publishBuyerOrderShippedNotificationDetailed({
+    repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+    queue: queue(async () => assert.fail('a concurrently saved mismatched shipment must not publish')),
+  });
+  assert.deepEqual(result, { outcome: 'deferred', published: false });
+  assert.partialDeepStrictEqual(await outbox.get(key.path, 'shipped'), {
+    state: 'pending', claimId: null, nextAttemptAtMs: NOW_MS, attemptCount: 0, lastErrorCode: null,
+  });
+});
+
 test('a lost shipment cancellation claim reports deferred without another read or an enqueue', async (context) => {
   const { repository, update } = fixture(context);
   await update();

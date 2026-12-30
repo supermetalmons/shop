@@ -10,6 +10,7 @@ import {
   initializeCommerceInventory,
   seedCommerceDocument,
   seedCommerceDocuments,
+  seedNotificationOutbox,
 } from './commerceD1Harness.ts';
 import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import {
@@ -416,6 +417,82 @@ test('recovery pages advance past eight malformed identities while preserving th
   const second = await h.recover({ cursor: first.nextCursor });
   assert.deepEqual(h.retried, [1]);
   assert.equal(second.nextCursor, null);
+});
+
+test('skipped delivery identities cannot cause immediate recovery retries or hide a valid deadline', async context => {
+  const h = recoveryPageHarness();
+  context.after(() => h.harness.database.close());
+  let now = READY_NOTIFICATION_NOW_MS;
+  context.mock.method(Date, 'now', () => now);
+  const key = (id: number) => commerceKeys.deliveryOrder('card_nft_2', String(id));
+  seedCommerceDocuments(h.harness, [
+    { key: key(1), data: { owner: OWNER, status: 'processing', deliveryId: 1, dropId: ' ' } },
+    { key: key(2), data: { owner: OWNER, status: 'prepared', deliveryId: '02', createdAt: 1 } },
+  ]);
+  for (let pass = 0; pass < 2; pass++) {
+    const result = await h.recover({ cursor: null });
+    assert.deepEqual(result.results, []);
+    assert.equal(result.nextCursor, null);
+    assert.deepEqual(result.walletRecovery, { remainingProcessing: 1, nextCheckAt: null });
+    now += 100;
+  }
+  const deadline = now + 60_000;
+  seedCommerceDocuments(h.harness, [
+    { key: key(3), data: { owner: OWNER, status: 'processing', receiptRecovery: { leaseExpiresAt: deadline } } },
+  ]);
+  const mixed = await h.recover({ cursor: null });
+  assert.deepEqual(mixed.walletRecovery, { remainingProcessing: 2, nextCheckAt: deadline });
+  assert.deepEqual(h.retried, []);
+  now = deadline;
+  await h.recover({ cursor: null });
+  assert.deepEqual(h.retried, [3]);
+});
+
+for (const dropId of ['Card_Nft_2', 'a_retired_drop']) {
+  test(`wallet recovery skips ${dropId} paths without consuming attempts or scheduling retries`, async context => {
+    const h = recoveryPageHarness();
+    context.after(() => h.harness.database.close());
+    seedCommerceDocuments(h.harness, [
+      { key: commerceKeys.deliveryOrder(dropId, '1'), data: { owner: OWNER, status: 'processing', deliveryId: null } },
+      { key: commerceKeys.deliveryOrder(dropId, '2'), data: { owner: OWNER, status: 'prepared', deliveryId: ' 2 ', createdAt: 1 } },
+    ]);
+    let probes = 0;
+    const skipped = await h.recover({ cursor: null }, { hasConfirmedDeliveryRecord: async () => { probes += 1; return true; } });
+    assert.equal(probes, 0);
+    assert.deepEqual(skipped.results, []);
+    assert.deepEqual(skipped.walletRecovery, { remainingProcessing: 1, nextCheckAt: null });
+
+    seedCommerceDocuments(h.harness, [
+      { key: commerceKeys.deliveryOrder('card_nft_2', '3'), data: { owner: OWNER, status: 'processing', deliveryId: null } },
+      { key: commerceKeys.deliveryOrder('card_nft_2', '4'), data: { owner: OWNER, status: 'processing', deliveryId: ' 4 ' } },
+    ]);
+    const mixed = await h.recover({ cursor: null });
+    assert.deepEqual(h.retried, [3, 4]);
+    assert.equal(mixed.nextCursor, null);
+  });
+}
+
+test('unsupported ready notifications leave both recovery attempts for supported orders', async context => {
+  const h = recoveryPageHarness();
+  context.after(() => h.harness.database.close());
+  const dropId = 'a_retired_drop';
+  const key = commerceKeys.deliveryOrder(dropId, '1');
+  seedCommerceDocuments(h.harness, [
+    { key, data: { owner: OWNER, status: 'ready_to_ship', deliveryId: null } },
+    { key: commerceKeys.deliveryOrder('card_nft_2', '2'), data: { owner: OWNER, status: 'processing' } },
+    { key: commerceKeys.deliveryOrder('card_nft_2', '3'), data: withoutNotificationFields(readyNotificationOrderFields(3)) },
+  ]);
+  seedReadyNotificationOutbox(h.harness, 3, readyNotificationOrderFields(3));
+  seedNotificationOutbox(h.harness, {
+    parentPath: key.path, family: 'ready', dropId, generation: crypto.randomUUID(),
+    outcome: null, state: 'pending', revision: 1, attemptCount: 0,
+    entries: [{ kind: 'buyer_order_received', jobId: crypto.randomUUID(), idempotencyKey: `${dropId}:1:order_received`, state: 'pending' }],
+    nextAttemptAtMs: 0, claimId: null, claimExpiresAtMs: null,
+    retryUntilMs: Date.now() + 60_000, createdAtMs: 0, updatedAtMs: 0, lastErrorCode: null,
+  });
+  const page = await h.recover({ cursor: null });
+  assert.deepEqual(h.retried, [2, 3]);
+  assert.equal(page.nextCursor, null);
 });
 
 test('recovery page budget includes prepared probes and ready notification resumes across phases', async () => {

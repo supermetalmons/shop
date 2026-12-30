@@ -155,6 +155,28 @@ compares 111K paths and methods with the published API. The
 DMX, pre111k and Tarot. The [integration tests](../tests/integration/) exercise
 the Worker responses and browser decoders together.
 
+### Delivery identity
+
+Shipment history, shipment presence, recovery, pack status and retries in the
+ready-to-ship and shipped notification outboxes use the
+[same delivery identity checks](../cloud/workers/api/src/deliveryOrderIdentity.ts).
+The Commerce key and path must agree on the drop and delivery. A missing or null
+stored delivery ID inherits the path ID. A supplied ID must match as a positive
+safe integer or its decimal spelling after trimming whitespace. Conflicting
+drop IDs and malformed delivery IDs exclude the order from these operations.
+
+Receipt recovery also requires the drop segment of the document path to match
+a configured Solana drop ID exactly. It skips unknown and mixed-case paths
+before probing or leasing an order. The wallet summary counts all processing
+orders in `remainingProcessing`. Only eligible identities contribute to
+`nextCheckAt`, so the deadline can be null even when the count is positive.
+
+Ready-to-ship and shipped email retries check the idempotency key and any saved
+email's drop and delivery IDs against the parent order before publication.
+[Stripe checkout retries](../cloud/workers/api/src/stripeCheckout/notificationOutbox.ts)
+validate saved notification jobs against the checkout without reloading the
+delivery order. Staff fulfillment retains its separate legacy ID handling.
+
 ### Fulfillment reads
 
 Staff clients send the selected `visibility` and `includeUndated: true` to

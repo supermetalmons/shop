@@ -3,6 +3,8 @@ import test, { after, afterEach, type TestContext } from 'node:test';
 import { PublicKey } from '@solana/web3.js';
 import { createElement, type PropsWithChildren } from 'react';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
+import { installBrowserLocks } from '../../helpers/browserLocks.ts';
+import { resolvePreorderInventoryAssets, upsertPreorderRecovery } from '../../../src/lib/preorderRecovery.ts';
 import { registerRecentExpectedInventoryAssets } from '../../../src/lib/recentExpectedInventoryAssets.ts';
 import { SHOP_INVENTORY_STREAM_TYPE } from '../../../shared/shopApi.ts';
 
@@ -14,6 +16,7 @@ const { useInventory } = await import('../../../src/hooks/useInventory.ts');
 const { usePendingOpenBoxes } = await import('../../../src/hooks/usePendingOpenBoxes.ts');
 const { useStripeCheckoutInventoryRecovery } = await import('../../../src/hooks/useStripeCheckoutInventoryRecovery.ts');
 const { useShopInventoryQueries } = await import('../../../src/shop/inventory/useShopInventoryQueries.ts');
+const { useShopInventorySource, useShopInventoryMaintenance } = await import('../../../src/shop/inventory/useShopInventorySource.ts');
 const { revokePreorderInventoryAssets } = await import('../../../src/lib/inventoryQuery.ts');
 
 const address = (seed: number) => new PublicKey(new Uint8Array(32).fill(seed)).toBase58();
@@ -24,6 +27,7 @@ const preorder = { id: address(7), dropId: 'mi_note_cards_devnet', kind: 'preord
 const page = (items: unknown[]) => new TextEncoder().encode(JSON.stringify({ ok: true, items }) + '\n');
 afterEach(() => {
   cleanup();
+  dom.window.localStorage.clear();
   dom.window.sessionStorage.clear();
   Reflect.deleteProperty(document, 'visibilityState');
 });
@@ -212,6 +216,81 @@ test('unchanged wallets refresh every five minutes, pause while hidden, and refr
   window.dispatchEvent(new dom.window.Event('focus'));
   await tick(300_000);
   assert.deepEqual(counts, { inventory: 4, pending: 4 });
+});
+
+function useShopInventoryForWallet(wallet: string) {
+  const queries = useShopInventoryQueries(wallet, false, false);
+  const source = useShopInventorySource({
+    ...queries, owner: wallet, connectedWallet: wallet, localAccountWallet: wallet, isViewerMode: false,
+    requireKnownDropConfig: () => assert.fail('Unexpected drop lookup'),
+  });
+  useShopInventoryMaintenance(source, { inventoryView: queries.inventory, pendingOpenBoxesView: queries.pendingOpenBoxes, revealOverlay: null });
+  return source;
+}
+
+for (const finishFirst of ['mint', 'preorder']) test(`mint and preorder share one inventory poll until both settle (${finishFirst} first)`, async t => {
+  installBrowserLocks(t);
+  const { wrapper, tick, counts, responses } = setup(t);
+  const view = renderHook(useShopInventoryForWallet, { initialProps: owner, wrapper });
+  await tick(0);
+  await act(async () => { view.result.current.actions.addLocalMintedBoxes(1, pack.dropId, [pack.id]); });
+  assert.equal(counts.inventory, 2);
+  await tick(1_000);
+  await act(async () => upsertPreorderRecovery({
+    orderId: 'polling-order', preorderId: 'mi_note_cards', buyer: owner, ethereumAddress: null,
+    cardIds: [1], assets: [{ id: 1, address: preorder.id }], status: 'succeeded', expiresAtMs: 1,
+    signature: '1'.repeat(64), confirmedSlot: 100,
+  }));
+  assert.ok(view.result.current.queries.inventory.some(item => item.id === preorder.id));
+  assert.equal(counts.inventory, 2);
+  await tick(2_000);
+  assert.equal(counts.inventory, 3);
+  await tick(1_000);
+  assert.equal(counts.inventory, 3);
+  const resolvePreorder = () => act(async () => resolvePreorderInventoryAssets(owner, [preorder.id]));
+  if (finishFirst === 'mint') responses.inventory = [pack];
+  else await resolvePreorder();
+  await tick(2_000);
+  await tick(0);
+  assert.equal(counts.inventory, 4);
+  assert.equal(view.result.current.localMintedBoxes.length, finishFirst === 'mint' ? 0 : 1);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  await tick(3_000);
+  assert.equal(counts.inventory, 4);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')); });
+  assert.equal(counts.inventory, 5);
+  if (finishFirst === 'preorder') responses.inventory = [pack];
+  await tick(3_000);
+  await tick(0);
+  assert.equal(counts.inventory, 6);
+  if (finishFirst === 'mint') await resolvePreorder();
+  assert.equal(view.result.current.localMintedBoxes.length, 0);
+  await tick(44_999);
+  assert.equal(counts.inventory, 6);
+  await tick(1);
+  assert.equal(counts.inventory, 7);
+});
+
+test('inventory reconciliation shares in-flight reads and releases polling on wallet changes and unmount', async t => {
+  const { wrapper, tick, network, counts, wallet } = setup(t);
+  const view = renderHook(useShopInventoryForWallet, { initialProps: owner, wrapper });
+  await tick(0);
+  const held = Promise.withResolvers<Response>();
+  network.mock.mockImplementationOnce(() => held.promise);
+  act(() => { view.result.current.actions.addLocalMintedBoxes(1, pack.dropId, [pack.id]); });
+  await tick(6_000);
+  assert.equal(network.mock.callCount(), 3);
+  assert.equal(network.mock.calls[2].arguments[1]?.signal?.aborted, false);
+  await act(async () => held.resolve(Response.json({ ok: true, items: [] })));
+  wallet.publicKey = new PublicKey(address(6));
+  view.rerender(address(6));
+  await tick(0);
+  await tick(45_000);
+  assert.equal(counts.inventory, 2);
+  view.unmount();
+  await tick(300_000);
+  assert.equal(counts.inventory, 2);
 });
 
 test('pending box polls only rerender the shop when the boxes change', async t => {

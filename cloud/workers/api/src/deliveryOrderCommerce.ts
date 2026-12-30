@@ -6,6 +6,7 @@ import { fulfillmentStatusTracking } from './shipstation/tracking.js';
 import {
   decideBuyerOrderShippedNotification,
   isBuyerOrderShippedNotificationEligible,
+  shippedNotificationIdempotencyKey,
   type BuyerOrderShippedDecision,
 } from './buyerOrderShipped.js';
 import { commerceFieldValue, type CommerceDocumentData } from './commerceRepository.js';
@@ -38,7 +39,7 @@ export function setDeliveryOrderFulfillment(args: FulfillmentTransaction & {
     let outbox = existingOutbox;
     const cancelledBeforeSend = existingOutbox?.state === 'cancelled' && existingOutbox.attemptCount === 0 &&
       existingOutbox.entries[0]?.state === 'pending' &&
-      existingOutbox.entries[0].idempotencyKey === `${args.dropId}:${args.deliveryId}:order_shipped`;
+      existingOutbox.entries[0].idempotencyKey === shippedNotificationIdempotencyKey(args.dropId, args.deliveryId);
     const ownership = fulfillmentStatusTracking(record.data, args);
     const updates: FulfillmentStatusUpdates = {
       fulfillmentTrackingOwnership: ownership,

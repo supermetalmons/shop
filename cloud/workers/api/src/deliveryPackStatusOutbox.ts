@@ -3,7 +3,8 @@ import { readDeliveryOrder } from './deliveryOrderStore.js';
 import { API_DROPS } from './dropConfig.js';
 import { runtimeForDrop, type DeliveryRuntime } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
-import { resolveDeliveryOrderIdentity } from './deliveryOrderSummaries.js';
+import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
+import { parseDropDeliveryOrderPath } from './dropPaths.js';
 import type { PackStatusOutboxMutation, PackStatusOutboxRecord } from '../../../../shared/packStatusOutbox.js';
 import {
   isAdminIrlRedeemDeliveryOrderSource,
@@ -35,7 +36,7 @@ const PACK_STATUS_PROJECTION_RECONCILIATION_CONCURRENCY = 2;
 const PACK_STATUS_PROJECTION_BACKOFF_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000] as const;
 
 class DeliveryPackStatusProjectionInvalidError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly parentVersion: number) {
     super(message);
     this.name = 'DeliveryPackStatusProjectionInvalidError';
   }
@@ -124,8 +125,9 @@ async function transitionDeliveryPackStatusProjection(
   context: DeliveryPackStatusContext,
   expected: PackStatusOutboxRecord,
   changes: PackStatusOutboxMutation,
+  parentVersion?: number,
 ): Promise<boolean> {
-  return Boolean(await context.repository.packStatusOutbox.compareAndSet({ expected, changes, nowMs: context.nowMs }));
+  return Boolean(await context.repository.packStatusOutbox.compareAndSet({ expected, changes, nowMs: context.nowMs, parentVersion }));
 }
 
 async function observedProjectionOutcome(
@@ -182,17 +184,15 @@ export async function projectPendingDeliveryPackStatus(args: {
       throw new DeliveryPackStatusProjectionInvalidError(
         'invalid-order-status',
         'Pack-status projection order is not ready to ship.',
+        order.version,
       );
     }
-    const resolution = resolveDeliveryOrderIdentity(order.key.documentId, order.data, order.key.path);
-    if (
-      !('identity' in resolution) ||
-      resolution.identity.dropId !== args.dropId ||
-      resolution.identity.deliveryId !== args.deliveryId
-    ) {
+    const identity = resolveDeliveryOrderIdentity(order.key, order.data);
+    if (!identity || identity.dropId !== args.dropId || identity.deliveryId !== args.deliveryId) {
       throw new DeliveryPackStatusProjectionInvalidError(
         'invalid-order-identity',
         'Pack-status projection order identity is invalid.',
+        order.version,
       );
     }
     let runtime: DeliveryRuntime;
@@ -202,11 +202,12 @@ export async function projectPendingDeliveryPackStatus(args: {
       throw new DeliveryPackStatusProjectionInvalidError(
         'invalid-drop',
         'Pack-status projection drop is invalid.',
+        order.version,
       );
     }
     if (!shouldProjectNormalIrlPackStatus(runtime, projection)) {
       if (!await raceWithSignal(transitionDeliveryPackStatusProjection(context, outbox,
-        terminalProjectionMutation(outbox, 'cancelled', context.nowMs)), context.signal)) {
+        terminalProjectionMutation(outbox, 'cancelled', context.nowMs), order.version), context.signal)) {
         return await observedProjectionOutcome(context, documentPath);
       }
       log({
@@ -223,6 +224,7 @@ export async function projectPendingDeliveryPackStatus(args: {
       throw new DeliveryPackStatusProjectionInvalidError(
         'invalid-order-items',
         'Pack-status projection order has no countable items.',
+        order.version,
       );
     }
     if (!context.dataDb) throw new Error('pack_status_data_db_not_configured');
@@ -246,7 +248,7 @@ export async function projectPendingDeliveryPackStatus(args: {
     const persistenceContext = cleanupContext(args.context);
     if (error instanceof DeliveryPackStatusProjectionInvalidError) {
       if (!await raceWithSignal(transitionDeliveryPackStatusProjection(persistenceContext, outbox,
-        terminalProjectionMutation(outbox, 'failed', persistenceContext.nowMs, errorCode)), persistenceContext.signal)) {
+        terminalProjectionMutation(outbox, 'failed', persistenceContext.nowMs, errorCode), error.parentVersion), persistenceContext.signal)) {
         return await observedProjectionOutcome(persistenceContext, documentPath);
       }
       log({
@@ -336,9 +338,8 @@ export async function reconcilePendingDeliveryPackStatusProjections(
         const document = lane.documents.shift();
         if (!document) continue;
         inspected += 1;
-        const documentId = document.parentPath.split('/').at(-1)!;
-        const resolution = resolveDeliveryOrderIdentity(documentId, {}, document.parentPath);
-        if (!('identity' in resolution) || resolution.identity.dropId !== lane.dropId) {
+        const identity = parseDropDeliveryOrderPath(document.parentPath);
+        if (!identity || identity.dropId !== lane.dropId) {
           try {
             const cleanup = cleanupContext(context);
             const changed = await transitionDeliveryPackStatusProjection(cleanup, document,
@@ -354,7 +355,7 @@ export async function reconcilePendingDeliveryPackStatusProjections(
           continue;
         }
         candidates.push({
-          deliveryId: resolution.identity.deliveryId,
+          deliveryId: identity.deliveryId,
           dropId: lane.dropId,
         });
       }

@@ -327,6 +327,7 @@ test('returning to the wallet merges a deferred opening with a concurrent pendin
   const { result, rerender } = renderHook((options: ShopRevealOptions) => {
     const source = useShopInventorySource({
       ...options, inventoryFetched: true, pendingOpenBoxesSuccess: true,
+      watchInventoryChanges: () => assert.fail('Unexpected inventory polling'),
       refetchInventory: unused, refetchPendingOpenBoxes: unused, refreshInventoryAfterMint: unused,
     });
     const reveal = useShopReveal({ ...options, ...source.actions });

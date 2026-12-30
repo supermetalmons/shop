@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test, { after, afterEach, beforeEach } from 'node:test';
 import bs58 from 'bs58';
 import { getPreorderConfig, type PreorderOrder, type PreorderRecoveryResponse } from '../../../shared/preorders.ts';
-import type { PreorderRecoveryApi } from '../../../src/hooks/usePreorderReconciliation.ts';
+import type { PreorderRecoveryApi } from '../../../src/lib/preorderReconciliation.ts';
 import { listPreorderRecoveries, upsertPreorderRecovery } from '../../../src/lib/preorderRecovery.ts';
+import { runPreorderStatus } from '../../../src/lib/preorderStatusQueue.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { installBrowserLocks } from '../../helpers/browserLocks.ts';
 
@@ -63,6 +64,30 @@ function runtime() {
     onSettled: (value: PreorderOrder) => { settled.push(value); } };
   return { api, options, cancelled, settled };
 }
+
+test('a queued submission check waits until the wallet is visible again', async () => {
+  const { api, options } = runtime();
+  const submitted = order('submitted');
+  persist(submitted);
+  const blocked = Promise.withResolvers<void>();
+  const busy = [runPreorderStatus(() => blocked.promise), runPreorderStatus(() => blocked.promise)];
+  let checks = 0;
+  api.status = async () => { checks++; return { order: submitted }; };
+  const { result } = renderHook(() => usePreorderRecovery(options, api));
+  await act(async () => {});
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  await act(async () => {
+    document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    blocked.resolve();
+    await Promise.all(busy);
+  });
+  assert.equal(checks, 0);
+  assert.equal(result.current.error, null);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')); });
+  assert.equal(checks, 1);
+  assert.equal(result.current.order?.orderId, submitted.orderId);
+});
 
 for (const preorderId of ['mi_note_cards', 'mi_note_cards_devnet']) {
   test(`${preorderId} discards unsigned preparations after a successful lookup without cancelling server reservations`, async () => {
@@ -132,7 +157,7 @@ for (const preorderId of ['mi_note_cards', 'mi_note_cards_devnet']) {
 
   for (const knownOrder of [false, true]) {
     test(`${preorderId} clears an orphan ${knownOrder ? 'order' : 'request'} after success and stops foreground polling`, async t => {
-      t.mock.timers.enable({ apis: ['setInterval'] });
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
       const { api, options, cancelled } = runtime();
       const collection = getPreorderConfig(preorderId)!;
       const key = pendingKey(collection);
@@ -276,7 +301,7 @@ for (const kind of ['empty', 'active'] as const) {
     let calls = 0;
     api.recoveries = async () => { calls++; return response.promise; };
     const { result } = renderHook(() => usePreorderRecovery(options, api));
-    await waitFor(() => assert.equal(calls, 2));
+    await waitFor(() => assert.equal(calls, 1));
     const newer = persist(order('submitted', 3));
     await act(async () => { response.resolve({ ...emptyPage(), order: kind === 'active' ? order('submitted', 2) : null }); });
     await waitFor(() => assert.deepEqual(result.current.pending, newer));
@@ -284,6 +309,125 @@ for (const kind of ['empty', 'active'] as const) {
     assert.equal(result.current.order, null);
   });
 }
+
+test('a delayed lookup cannot restore a submission another tab saved and cleared before its storage events arrived', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { api, options } = runtime();
+  const delayed = Promise.withResolvers<PreorderRecoveryResponse>();
+  const history = t.mock.method(api, 'recoveries');
+  history.mock.mockImplementationOnce(() => delayed.promise);
+  const status = t.mock.method(api, 'status');
+  const { result } = renderHook(() => usePreorderRecovery(options, api));
+  await act(async () => {});
+  assert.equal(history.mock.callCount(), 1);
+
+  const submitted = order('submitted');
+  const key = pendingKey();
+  const saved = JSON.stringify(persist(submitted));
+  window.localStorage.removeItem(key);
+  for (const [oldValue, newValue] of [[null, saved], [saved, null]]) {
+    await act(async () => {
+      window.dispatchEvent(new dom.window.StorageEvent('storage', { key, oldValue, newValue, storageArea: window.localStorage }));
+    });
+  }
+  const readyBeforeStaleResponse = result.current.recoveryReady;
+  await act(async () => { delayed.resolve({ ...emptyPage(), order: submitted }); });
+  await act(async () => { t.mock.timers.tick(10_000); });
+  assert.equal(history.mock.callCount(), 2);
+  assert.equal(readyBeforeStaleResponse, true);
+  assert.equal(status.mock.callCount(), 0);
+  assert.equal(result.current.pending, null);
+  assert.equal(window.localStorage.getItem(key), null);
+});
+
+for (const scenario of ['stale', 'different', 'verified'] as const) {
+  test(`a delayed storage removal after focus clears only a stale submission (${scenario} order)`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const { api, options } = runtime();
+    const history = t.mock.method(api, 'recoveries');
+    const status = t.mock.method(api, 'status', async () => { throw new Error('Offline'); });
+    const { result } = renderHook(() => usePreorderRecovery(options, api));
+    await act(async () => {});
+    const delayed = Promise.withResolvers<PreorderRecoveryResponse>();
+    history.mock.mockImplementationOnce(() => delayed.promise);
+    await act(async () => { window.dispatchEvent(new dom.window.Event('focus')); });
+    assert.equal(history.mock.callCount(), 2);
+
+    const cleared = order('submitted');
+    const reported = scenario === 'different' ? { ...cleared, orderId: 'order-2' } : cleared;
+    const key = pendingKey();
+    const saved = JSON.stringify(persist(cleared));
+    window.localStorage.removeItem(key);
+    await act(async () => { delayed.resolve({ ...emptyPage(), order: reported }); });
+    assert.equal(result.current.pending?.orderId, reported.orderId);
+    if (scenario === 'verified') {
+      status.mock.mockImplementationOnce(async () => ({ order: reported }));
+      await act(async () => { t.mock.timers.tick(1_000); });
+      assert.equal(status.mock.callCount(), 1);
+    }
+    for (const [oldValue, newValue] of [[null, saved], [saved, null]]) {
+      await act(async () => {
+        window.dispatchEvent(new dom.window.StorageEvent('storage', { key, oldValue, newValue, storageArea: window.localStorage }));
+      });
+    }
+    await act(async () => { t.mock.timers.tick(10_000); });
+    if (scenario === 'stale') {
+      assert.equal(history.mock.callCount(), 3);
+      assert.equal(result.current.pending, null);
+      assert.equal(result.current.order, null);
+      assert.equal(window.localStorage.getItem(key), null);
+      assert.equal(status.mock.callCount(), 0);
+    } else {
+      assert.equal(history.mock.callCount(), 2);
+      assert.equal(result.current.pending?.orderId, reported.orderId);
+      assert.equal(result.current.order?.orderId, reported.orderId);
+      assert.equal(JSON.parse(window.localStorage.getItem(key)!).orderId, reported.orderId);
+    }
+  });
+}
+
+test('a focus lookup cannot attach an older order to another tab’s newer same-card submission', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { api, options, settled } = runtime();
+  const previous = order('submitted');
+  const newer = { ...order('submitted', 2), cardIds: previous.cardIds, assets: previous.assets };
+  const saved = { requestId: 'new-request', cardIds: newer.cardIds, ethereumAddress, submittedAttempt: true };
+  const delayed = Promise.withResolvers<PreorderRecoveryResponse>();
+  let outcome = newer;
+  let pages = 0;
+  api.recoveries = async () => {
+    if (++pages === 1) return emptyPage();
+    return pages === 2 ? delayed.promise : { ...emptyPage(), order: newer };
+  };
+  const ids: (string | undefined)[] = [];
+  api.status = async (_id, id) => {
+    ids.push(id);
+    return { order: id === previous.orderId ? order('failed') : outcome };
+  };
+  const { result } = renderHook(() => usePreorderRecovery(options, api));
+  await act(async () => {});
+  assert.equal(pages, 1);
+  await act(async () => { window.dispatchEvent(new dom.window.Event('focus')); });
+  assert.equal(pages, 2);
+  await act(async () => {
+    window.localStorage.setItem(pendingKey(), JSON.stringify(saved));
+    window.dispatchEvent(new dom.window.StorageEvent('storage', { key: pendingKey() }));
+  });
+  await act(async () => { delayed.resolve({ ...emptyPage(), order: previous }); });
+  await act(async () => { t.mock.timers.tick(1_000); });
+  const expected = { ...saved, orderId: newer.orderId };
+  assert.deepEqual(ids, [newer.orderId]);
+  assert.deepEqual(result.current.pending, expected);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(pendingKey())!), expected);
+  assert.equal(settled.length, 0);
+  assert.equal(pages, 3);
+  outcome = { ...newer, status: 'succeeded' };
+  await act(async () => { t.mock.timers.tick(1_000); });
+  await act(async () => { t.mock.timers.tick(5_000); });
+  assert.deepEqual(ids, [newer.orderId, newer.orderId]);
+  assert.deepEqual(settled.map(value => value.orderId), [newer.orderId]);
+  assert.equal(window.localStorage.getItem(pendingKey()), null);
+});
 
 for (const knownOrderId of [false, true]) {
   test(`delayed terminal status cannot clear a newer same-card submission ${knownOrderId ? 'with' : 'without'} an order ID`, async () => {
@@ -567,7 +711,7 @@ test('an authenticated disconnected owner resolves an unconfirmed submission fro
 });
 
 test('an unknown possible submission cannot be replaced by a different active order or cause recursive polling', async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
   const { api, options } = runtime();
   const saved = { requestId: 'unknown-submission', cardIds: [2], ethereumAddress, submittedAttempt: true };
   window.localStorage.setItem(pendingKey(), JSON.stringify(saved));
@@ -575,14 +719,14 @@ test('an unknown possible submission cannot be replaced by a different active or
   api.recoveries = async () => { calls++; return { ...emptyPage(), order: order('submitted') }; };
   const { result } = renderHook(() => usePreorderRecovery(options, api));
   await act(async () => {});
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
   assert.equal(result.current.recoveryReady, true);
   const unresolved = result.current;
   assert.equal(unresolved.order, null);
   assert.deepEqual(result.current.pending, saved);
   assert.match(result.current.error!, /being checked/);
   await act(async () => { t.mock.timers.tick(3_000); });
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   assert.deepEqual(JSON.parse(window.localStorage.getItem(pendingKey())!), saved);
   const matching = order('submitted', 2);
   api.recoveries = async () => ({ ...emptyPage(), order: matching });

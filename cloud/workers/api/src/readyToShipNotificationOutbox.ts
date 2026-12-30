@@ -1,4 +1,5 @@
 import { parseDeliveryOrderStatus } from './deliveryOrderReadModel.js';
+import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
 import {
   deliveryOrderKey, readDeliveryOrder, type DeliveryOrderKey,
 } from './deliveryOrderStore.js';
@@ -46,6 +47,10 @@ export async function markPendingReadyToShipNotificationsFailed(
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const document = await readDeliveryOrder(context, key);
     if (!document || (expectedUpdateTime && document.updateTime !== expectedUpdateTime)) return [];
+    if (errorCode === 'invalid-order-identity' && (
+      parseDeliveryOrderStatus(document.data).status !== 'ready_to_ship' ||
+      resolveDeliveryOrderIdentity(document.key, document.data)
+    )) return [];
     const record = await context.repository.notificationOutbox.get(key.path, 'ready');
     if (!record || record.state !== 'pending') return [];
     const changed: string[] = [];
@@ -140,7 +145,11 @@ async function publishReadyNotifications(args: {
     createExpiredClaimError: () => new ReadyToShipNotificationEnqueueError('Notification publication claim expired. Retry later.'),
     prepareAndPersist: async () => {
       const current = await readDeliveryOrder(args.context, document.key);
-      if (!current || parseDeliveryOrderStatus(current.data).status !== 'ready_to_ship') throw new ReadyToShipNotificationEnqueueError('Delivery order changed. Retry later.');
+      const identity = current && resolveDeliveryOrderIdentity(current.key, current.data);
+      if (!current || !identity || identity.dropId !== args.dropId || identity.deliveryId !== args.deliveryId ||
+          parseDeliveryOrderStatus(current.data).status !== 'ready_to_ship') {
+        throw new ReadyToShipNotificationEnqueueError('Delivery order changed. Retry later.');
+      }
       const jobs: NotificationEmailJobV1[] = [];
       for (const entry of claim.entries) {
         if (entry.state !== 'pending') continue;

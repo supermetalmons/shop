@@ -4,12 +4,12 @@ import { usePendingOpenBoxes } from '../../hooks/usePendingOpenBoxes';
 import { EMPTY_INVENTORY, EMPTY_PENDING_OPEN } from './stateSupport';
 import { usePreorderRecoveryRecords } from '../../hooks/usePreorderRecoveryRecords';
 import { mergePreorderInventory, unresolvedPreorderInventoryAssets } from '../../lib/preorderInventory';
-import { startPostActionInventoryPolling } from '../postActionPolling';
 
 export function useShopInventoryQueries(owner: string | undefined, includeDevnetInventory: boolean, isViewerMode: boolean) {
   const {
     data: inventoryData,
     refetch: refetchInventory,
+    watchInventoryChanges,
     refreshInventoryAfterMint,
     isFetched: inventoryFetched,
     acknowledgedPreorderAssetIds,
@@ -31,16 +31,10 @@ export function useShopInventoryQueries(owner: string | undefined, includeDevnet
   const preorderRecoveryPending = unresolvedPreorderInventoryAssets(preorderRecoveries, acknowledgedPreorderAssetIds,
     { includeDevnet: includeDevnetInventory, acknowledgedConvertedAssetIds }).length > 0;
   useEffect(() => {
-    if (!preorderRecoveryPending) return;
-    const refresh = () => {
-      if (document.visibilityState !== 'hidden') void refetchInventory({ cancelRefetch: false });
-    };
-    return startPostActionInventoryPolling(refresh, {
-      setInterval: (run, delayMs) => window.setInterval(run, delayMs),
-      clearInterval: (timer) => window.clearInterval(timer as number),
-    });
-  }, [preorderRecoveryPending, refetchInventory]);
+    if (preorderRecoveryPending) return watchInventoryChanges();
+  }, [preorderRecoveryPending, watchInventoryChanges]);
   const pendingOpenBoxes = pendingOpenBoxesData ?? EMPTY_PENDING_OPEN;
-  return { inventory, pendingOpenBoxes, refetchInventory, inventoryFetched, refreshInventoryAfterMint, refetchPendingOpenBoxes, pendingOpenBoxesSuccess };
+  return { inventory, pendingOpenBoxes, refetchInventory, watchInventoryChanges, inventoryFetched,
+    refreshInventoryAfterMint, refetchPendingOpenBoxes, pendingOpenBoxesSuccess };
 }
 export type ShopInventoryQueries = ReturnType<typeof useShopInventoryQueries>;

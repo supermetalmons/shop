@@ -4,8 +4,10 @@ import {
   createBuyerOrderShippedNotificationJob,
   isBuyerOrderShippedNotificationEligible,
   shipmentEmailHeld,
+  shippedNotificationIdempotencyKey,
 } from './buyerOrderShipped.js';
 import { D1CommerceRepository, commerceKeyFromPath } from './commerceRepository.js';
+import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
 import type { NotificationOutboxCandidate } from './commerceDiscoveryCandidates.js';
 import {
   claimNotificationOutbox,
@@ -51,7 +53,8 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
   if (record.state === 'pending' && shipmentEmailHeld(document.data, record.entries[0], nowMs())) {
     return { outcome: 'deferred', published: false };
   }
-  if (!isBuyerOrderShippedNotificationEligible(document.data, record.entries[0])) {
+  const identity = resolveDeliveryOrderIdentity(key, document.data);
+  if (!identity || !isBuyerOrderShippedNotificationEligible(document.data, record.entries[0])) {
     if (record.state === 'queued') return { outcome: 'completed', published: true };
     if (record.state === 'pending') {
       const cancelled = await args.repository.notificationOutbox.compareAndSet({
@@ -83,6 +86,22 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
   }
   const claim = claimed.claim;
   const claimArgs = { repository: args.repository, claim, nowMs };
+  const entry = claim.entries[0];
+  const saved = entry.payload?.context;
+  if (entry.idempotencyKey !== shippedNotificationIdempotencyKey(identity.dropId, identity.deliveryId) ||
+      (saved && (saved.dropId !== identity.dropId || saved.deliveryId !== identity.deliveryId))) {
+    const errorCode = 'invalid-notification-data';
+    const failed = await args.repository.notificationOutbox.compareAndSet({
+      expected: claim, parentVersion: document.version, nowMs: nowMs(),
+      changes: {
+        state: 'failed', lastErrorCode: errorCode, nextAttemptAtMs: null, claimId: null, claimExpiresAtMs: null,
+        entries: [{ ...withoutNotificationPayload(entry), state: 'failed', errorCode }],
+      },
+    });
+    if (failed) return { outcome: 'failed', published: false, errorCode };
+    await releaseNotificationOutboxClaim(claimArgs);
+    return { outcome: 'deferred', published: false };
+  }
   return publishClaimedNotificationBatch({
     signal: args.signal,
     nowMs,
@@ -91,9 +110,8 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
     queue: args.queue,
     prepareAndPersist: async () => {
       const latest = await args.repository.get(key);
-      const entry = claim.entries[0];
       if (latest && shipmentEmailHeld(latest.data, entry, nowMs())) return [];
-      if (!latest || !isBuyerOrderShippedNotificationEligible(latest.data, entry)) {
+      if (!latest || !resolveDeliveryOrderIdentity(key, latest.data) || !isBuyerOrderShippedNotificationEligible(latest.data, entry)) {
         if (latest) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs,
@@ -106,8 +124,7 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
       }
       const { payload: job, trackingUrl } = entry.payload ? { payload: entry.payload, trackingUrl: entry.trackingUrl } :
         await createBuyerOrderShippedNotificationJob({
-          deliveryId: Number(key.documentId),
-          dropId: key.dropId!,
+          ...identity,
           jobId: entry.jobId,
           idempotencyKey: entry.idempotencyKey,
           order: latest.data,
@@ -117,7 +134,8 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
       claimArgs.claim = stored;
       const beforeSend = await args.repository.get(key);
       if (beforeSend && shipmentEmailHeld(beforeSend.data, stored.entries[0], nowMs())) return [];
-      if (!beforeSend || !isBuyerOrderShippedNotificationEligible(beforeSend.data, stored.entries[0])) {
+      if (!beforeSend || !resolveDeliveryOrderIdentity(key, beforeSend.data) ||
+          !isBuyerOrderShippedNotificationEligible(beforeSend.data, stored.entries[0])) {
         if (beforeSend) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs, parentVersion: beforeSend.version, update: cancelledNotification,

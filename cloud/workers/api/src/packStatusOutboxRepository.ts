@@ -41,6 +41,7 @@ export class PackStatusOutboxRepository {
     expected: PackStatusOutboxRecord;
     changes: PackStatusOutboxMutation;
     nowMs: number;
+    parentVersion?: number;
   }): Promise<PackStatusOutboxRecord | null> {
     const expected = parsePackStatusOutboxRecord(args.expected);
     const next = parsePackStatusOutboxRecord({ ...expected, ...args.changes,
@@ -49,9 +50,14 @@ export class PackStatusOutboxRepository {
       revision = ?, failure_count = ?, next_attempt_at_ms = ?, completed_at_ms = ?, failed_at_ms = ?,
       last_error_code = ?, updated_at_ms = ?
       WHERE parent_path = ? AND generation = ? AND revision = ? AND state = 'pending'
+        ${args.parentVersion === undefined ? '' : `AND EXISTS (
+          SELECT 1 FROM commerce_documents
+          WHERE document_path = commerce_pack_status_outbox.parent_path AND version = ?
+        )`}
       RETURNING ${COLUMNS.join(', ')}`).bind(next.state, next.revision, next.failureCount,
       next.nextAttemptAtMs, next.completedAtMs, next.failedAtMs, next.lastErrorCode, next.updatedAtMs,
-      expected.parentPath, expected.generation, expected.revision));
+      expected.parentPath, expected.generation, expected.revision,
+      ...(args.parentVersion === undefined ? [] : [args.parentVersion])));
     return rows[0] ?? null;
   }
 

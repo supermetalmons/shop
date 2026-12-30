@@ -1,7 +1,4 @@
-import {
-  resolveDeliveryOrderDropId,
-  resolveDeliveryOrderIdentity,
-} from './deliveryOrderSummaries.js';
+import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
 import { D1CommerceRepository } from './commerceRepository.js';
 import type { ReadyNotificationCandidate } from './commerceDiscoveryCandidates.js';
 import type { CommerceRepositoryContext } from './commerceTransactions.js';
@@ -51,27 +48,26 @@ export async function reconcilePendingReadyToShipNotifications(
     },
     failureMessage: 'Ready-notification reconciliation failed',
     processCandidate: async (candidate) => {
-      const resolution = resolveDeliveryOrderIdentity(candidate.key.documentId, candidate.identityFields, candidate.key.path);
-      const dropId = resolveDeliveryOrderDropId(candidate.identityFields, candidate.key.path);
-      if (!('identity' in resolution) || !dropId || dropId !== resolution.identity.dropId) {
+      const identity = resolveDeliveryOrderIdentity(candidate.key, candidate.identityFields);
+      if (!identity) {
         const changed = await markPendingReadyToShipNotificationsFailed(
           notificationPersistenceContext(context),
           candidate.key.path,
           'invalid-order-identity',
         );
+        if (!changed.length) return 'skipped';
         log({
           event: 'ready_to_ship_notifications_invalid_order',
           documentPath: candidate.key.path,
         });
-        if (changed.length) reportReconciliationFailure('notifications', { parentPath: candidate.key.path },
+        reportReconciliationFailure('notifications', { parentPath: candidate.key.path },
           undefined, 'invalid-order-identity');
-        return changed.length ? 'failed' : 'skipped';
+        return 'failed';
       }
       const published = await publishReadyToShipNotificationsDetailed({
         context,
-        deliveryId: resolution.identity.deliveryId,
+        ...identity,
         key: candidate.key,
-        dropId,
         queue: env.NOTIFICATION_EMAIL_QUEUE,
         nowMs,
       });

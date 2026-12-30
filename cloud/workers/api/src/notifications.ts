@@ -7,6 +7,7 @@ import {
 } from '../../../../shared/notificationSubscription.js';
 
 export { normalizeNotificationEmailRecipient } from '../../../../shared/notificationSubscription.js';
+export { resolveDeliveryId as resolveNotificationDeliveryId } from './deliveryOrderIdentity.js';
 
 export type DeliveryReadyToShipStatusSnapshot = {
   status?: unknown;
@@ -18,30 +19,6 @@ export type ReadyToShipOrderNotificationPlan = {
   shipperRecipients: string[];
   shouldBuildOrderEmailItems: boolean;
 };
-
-function parseCanonicalPositiveSafeInteger(value: unknown): number | null {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value > 0 ? value : null;
-  }
-  if (typeof value !== 'string') return null;
-
-  const normalized = value.trim();
-  if (!/^[1-9]\d*$/.test(normalized)) return null;
-  const parsed = Number(normalized);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
-
-export function resolveNotificationDeliveryId(args: {
-  deliveryDocId: unknown;
-  storedDeliveryId?: unknown;
-}): number | null {
-  const deliveryId = parseCanonicalPositiveSafeInteger(args.deliveryDocId);
-  if (!deliveryId) return null;
-  if (args.storedDeliveryId == null) return deliveryId;
-
-  const storedDeliveryId = parseCanonicalPositiveSafeInteger(args.storedDeliveryId);
-  return storedDeliveryId === deliveryId ? deliveryId : null;
-}
 
 export function planReadyToShipOrderNotifications(args: {
   buyerEmail: unknown;

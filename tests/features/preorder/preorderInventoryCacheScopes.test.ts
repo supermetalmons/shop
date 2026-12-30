@@ -9,7 +9,7 @@ import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import { getPreorderConfig } from '../../../shared/preorders.ts';
 import { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } from '../../../src/lib/preorderRecovery.ts';
-import type { PreorderRecoveryApi } from '../../../src/hooks/usePreorderReconciliation.ts';
+import type { PreorderRecoveryApi } from '../../../src/lib/preorderReconciliation.ts';
 import type { InventoryItem } from '../../../src/types.ts';
 
 const { dom } = setupFrontendDom();
