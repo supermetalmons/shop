@@ -14,6 +14,8 @@ import {
 } from '../../../src/lib/fulfillmentExports.ts';
 import { normalizeBoxDisplayImage } from '../../../src/lib/dropContent.ts';
 import { figureMetadataCacheKey } from '../../../src/lib/figureMetadata.ts';
+import { resolveAppRoute } from '../../../src/routes.ts';
+import { fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts.ts';
 import { fulfillmentOrderFromRecord } from '../../../shared/fulfillmentReadModel.ts';
 import { ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE } from '../../../shared/fulfillmentSources.ts';
 import { parseShipStationShipTo } from '../../../shared/shipstationAddress.ts';
@@ -120,6 +122,71 @@ test('Ethereum fulfillment exports preserve fixed artwork numbers and link codes
     assert.equal(buildFulfillmentSecretCodeExportEntry({ order, boxIndex: 0, options: { dropById } }), null);
     assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order], { dropById }), []);
     assert.equal(countFulfillmentSecretCodeExportEntries([order]), 0);
+  }
+});
+
+test('disabling 111K claim codes preserves packing data and suppresses every code export', t => {
+  const order = cardOrder({ dropId: '111k_devnet', source: 'ethereum',
+    boxes: [{ boxId: 1, claimCode: 'ABCDEF123456', dudeIds: [111112, 111113] }], looseDudes: [42], relics: [1, 18] });
+  const product = fulfillmentProductForDrop(order.dropId);
+  assert.ok(product);
+  t.mock.property(product, 'claimCodes', 'none');
+
+  assert.equal(countFulfillmentSecretCodeExportEntries([order]), 0);
+  assert.equal(buildFulfillmentSecretCodeExportEntry({ order, boxIndex: 0, options: { dropById } }), null);
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order], { dropById }), []);
+  assert.deepEqual(buildFulfillmentOrdersExport([order], { dropById }), [{
+    orderId: '111k_devnet:7', country: 'United States', boxes: [{ figures: [111112, 111113] }],
+    looseFigures: [42], relics: [1, 18],
+  }]);
+});
+
+test('unregistered products cannot export box or card codes through the Solana fallback', () => {
+  const order = cardOrder({ dropId: 'unknown', cardClaims: [{ figureId: 42, receiptClaimCode: 'CARD-SECRET' }] });
+  assert.equal(countFulfillmentSecretCodeExportEntries([order]), 0);
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order]), []);
+  const [packing] = buildFulfillmentOrdersExport([order], { dropById });
+  assert.equal(packing.boxes?.length, 1);
+  assert.equal(Object.hasOwn(packing.boxes![0], 'secretCode'), false);
+});
+
+test('single and bulk 111K codes open the correct receipt at both ends of the crate range', () => {
+  const order = cardOrder({ dropId: '111k_devnet', source: 'ethereum', boxes: [
+    { boxId: 1, claimCode: 'abcdef123456', dudeIds: [1] },
+    { boxId: 5555, claimCode: '0123456789AB', dudeIds: [111111] },
+  ] });
+  const entries = buildFulfillmentSecretCodeExportEntries([order], { dropById });
+  assert.equal(entries.length, 2);
+  for (const [boxIndex, receiptId] of ['2000001', '2005555'].entries()) {
+    const single = buildFulfillmentSecretCodeExportEntry({ order, boxIndex, options: { dropById } });
+    assert.equal(single?.claimUrl, entries[boxIndex].claimUrl);
+    const route = resolveAppRoute(new URL(entries[boxIndex].claimUrl));
+    assert.equal(route.ethereum?.page, '111k');
+    assert.equal(route.ethereumClaimReceiptId, receiptId);
+    assert.equal(route.ethereumClaimCode, order.boxes[boxIndex].claimCode?.toUpperCase());
+    assert.equal(route.claimDeepLinkCode, null);
+  }
+});
+
+test('111K routes ignore out-of-range and malformed receipt claims while retaining checkout returns', () => {
+  for (const [receiptId, claim] of [
+    ['2000000', 'ABCDEF123456'], ['2005556', 'ABCDEF123456'], ['02000001', 'ABCDEF123456'],
+    ['2000001.0', 'ABCDEF123456'], ['2000001', 'ABCDEF12345'], ['2000001', 'ABCDEF12345G'],
+  ]) {
+    const search = new URLSearchParams({ receiptId, claim, checkout_id: 'checkout' }).toString();
+    const route = resolveAppRoute({ pathname: '/111k_devnet', search });
+    assert.equal(route.ethereumCheckoutReturnId, 'checkout');
+    assert.equal(route.ethereumClaimReceiptId, undefined);
+    assert.equal(route.ethereumClaimCode, undefined);
+  }
+});
+
+test('111K exports reject nonexistent crate receipts before producing a claim link', () => {
+  for (const boxId of [0, 5556, 6601, 6701]) {
+    const order = cardOrder({ dropId: '111k_devnet', source: 'ethereum',
+      boxes: [{ boxId, claimCode: 'ABCDEF123456', dudeIds: [] }] });
+    assert.throws(() => buildFulfillmentSecretCodeExportEntry({ order, boxIndex: 0 }), /Invalid item number/);
+    assert.throws(() => buildFulfillmentSecretCodeExportEntries([order]), /Invalid item number/);
   }
 });
 

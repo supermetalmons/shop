@@ -30,8 +30,7 @@ import {
   FULFILLMENT_ORDER_LIMIT, MAX_FULFILLMENT_ORDER_DROPS, fulfillmentCursorPath, isFulfillmentOrdersCursor,
 } from '../../../../shared/fulfillmentOrdersPagination.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
-import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
-import { dmxStripeChainIdForDropId, dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
+import { fulfillmentProductForDrop } from '../../../../shared/fulfillmentProducts.js';
 import {
   ADDRESS_CIPHER_SECRET_KEY_LENGTH,
   decryptAddressCipherText,
@@ -467,10 +466,7 @@ async function manualReviewFromDocuments(args: {
   signal: AbortSignal;
   nextCursor: FulfillmentManualReviewCursor | null;
 }): Promise<FulfillmentManualReviewPage> {
-  const dmxChainId = dmxStripeChainIdForDropId(args.dropId);
-  const mode = dmxChainId === null
-    ? DEPLOYMENT_DROPS[args.dropId]?.solanaCluster === 'mainnet-beta' ? 'live' : 'test'
-    : dmxStripeNetwork(dmxChainId).stripeMode;
+  const mode = fulfillmentProductForDrop(args.dropId)?.testnet === false ? 'live' : 'test';
   const keys = stripeKeysForMode(args.env, mode);
   const summaries = new Array<FulfillmentManualReviewCheckout | null>(args.documents.length).fill(null);
   let nextIndex = 0;

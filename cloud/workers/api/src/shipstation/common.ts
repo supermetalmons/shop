@@ -6,8 +6,8 @@ import {
   FULFILLMENT_ADMIN_WALLET_ADDRESSES,
   SHIPPER_FULFILLMENT_ACCESS,
   walletHasFulfillmentDropAccess,
-  isSupportedFulfillmentDrop,
 } from '../../../../../shared/fulfillmentAccess.js';
+import { fulfillmentProductForDrop } from '../../../../../shared/fulfillmentProducts.js';
 import {
   ADDRESS_CIPHER_SECRET_KEY_LENGTH,
   addressCipherHint,
@@ -110,18 +110,23 @@ export function clientCancellationReason(
     : undefined;
 }
 
-export function supportedDropId(value: string): string {
+function requireFulfillmentProduct(value: string) {
   const dropId = normalizeDropId(value);
-  if (!isSupportedFulfillmentDrop(dropId)) {
+  const product = fulfillmentProductForDrop(dropId);
+  if (!product) {
     throw new ProfileReadError('invalid-argument', 400, `Unsupported dropId: ${dropId}`);
   }
-  return dropId;
+  return product;
+}
+
+export function supportedDropId(value: string): string {
+  return requireFulfillmentProduct(value).dropId;
 }
 
 export function requireShipStationDrop(value: string, wallet: string): string {
-  const dropId = supportedDropId(value);
+  const { dropId, shipStation } = requireFulfillmentProduct(value);
   requireFulfillmentAccess(wallet, dropId);
-  if (dropId === '111k_devnet' || dropId === 'divination_machina_x_testnet') {
+  if (!shipStation) {
     throw new ProfileReadError('failed-precondition', 409, 'ShipStation is disabled for Ethereum test orders.');
   }
   return dropId;

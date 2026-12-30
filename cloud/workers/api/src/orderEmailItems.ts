@@ -35,9 +35,8 @@ import {
   normalizePositiveInteger,
 } from '../../../../shared/mediaMap.js';
 import { isDirectDeliveryItemsPerBox } from '../../../../shared/shipping.js';
-import { isDmxStripeDropId } from '../../../../shared/ethereum/dmxStripe.js';
 import { parseDmxFulfillmentProof } from '../../../../shared/ethereum/dmxFulfillment.js';
-import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../../../shared/fulfillmentProducts.js';
+import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel, fulfillmentProductForDrop } from '../../../../shared/fulfillmentProducts.js';
 
 type DeliveryOrderItem = {
   kind: 'box' | 'dude';
@@ -173,7 +172,7 @@ function buildAudienceVisibleOrderEmailItems(
   audience: OrderEmailAudience,
 ): NotificationEmailItem[] {
   const dropId = normalizeDropId(selectedOrder.dropId);
-  if (isDmxStripeDropId(dropId)) {
+  if (fulfillmentProductForDrop(dropId)?.kind === 'dmx') {
     const evidence = order && typeof order === 'object' ? parseDmxFulfillmentProof(order, dropId) : null;
     return evidence ? [...evidence.proof.cardIds].sort((left, right) => left - right).map(tokenId => ({
       label: dmxFulfillmentCardLabel(tokenId), thumbnailUrl: dmxFulfillmentCardImage(tokenId),

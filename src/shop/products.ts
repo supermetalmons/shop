@@ -1,4 +1,5 @@
 import { DMX_PRODUCTS, type DmxProduct } from '../../shared/ethereum/dmxProducts';
+import { ETHEREUM_111K_DROP_ID } from '../../shared/ethereum/protocol';
 import { listFrontendDrops, type DropFamily, type FrontendDropConfig } from '../config/deployment';
 import {
   LITTLE_SWAG_BOXES_BOX_PREVIEW_IMAGE_URL, LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
@@ -16,7 +17,7 @@ export const dmxCover = {
   previewAspectRatio: 1024 / 1536,
 };
 
-export const ethereum111k = { page: '111k', dropId: '111k_devnet', chainId: 11155111 } as const;
+export const ethereum111k = { page: '111k', dropId: ETHEREUM_111K_DROP_ID, chainId: 11155111 } as const;
 
 type EthereumProduct =
   | (DmxProduct & { page: 'dmx'; previewImageUrl: string })

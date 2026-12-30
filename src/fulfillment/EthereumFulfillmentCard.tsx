@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EthereumItemKind } from '../../shared/ethereum/protocol';
+import type { FulfillmentClaimCodes } from '../../shared/fulfillmentProducts';
 import { ethereumPublicRoutes } from '../../shared/api/ethereumPublic';
 import { decodeEthereumResponse } from '../ethereum/request';
 import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
@@ -9,7 +10,7 @@ import { ethereumRetryAfterMs } from '../ethereum/retryAfter';
 import { abortScope } from '../lib/abortScope';
 import { monsApiOrigin } from '../lib/monsApiOrigin';
 import { preventRepeatedActivation } from './exportFiles';
-import { fulfillmentOrderKey } from './orders';
+import { ethereumPreviewScope, fulfillmentOrderKey } from './orders';
 import { fulfillmentBoxSecretCode, isUsedReceiptClaimStatus } from '../lib/fulfillmentCodes';
 import { formatFulfillmentAddressText } from '../lib/fulfillmentExports';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
@@ -92,9 +93,10 @@ function EthereumPreview({ kind, displayId, scope }: { kind: EthereumItemKind; d
   </span>;
 }
 
-export function EthereumFulfillmentCard({ order, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
+export function EthereumFulfillmentCard({ order, claimCodes, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
   secretCodeDownloadDisabled, onEditAddress, onEditStatus, onDownloadSecretCode }: {
   order: FulfillmentOrder;
+  claimCodes: FulfillmentClaimCodes;
   showContactInfo: boolean;
   showFullAddress: boolean;
   canAdminEditFulfillmentAddress: boolean;
@@ -106,7 +108,7 @@ export function EthereumFulfillmentCard({ order, showContactInfo, showFullAddres
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const canShowAddress = showFullAddress && order.address.full && order.address.full !== '***';
   const transaction = order.ethereumTransaction;
-  const previewScope = transaction ? `${transaction.chainId}:${transaction.hash}` : fulfillmentOrderKey(order);
+  const previewScope = ethereumPreviewScope(order);
   const transactionLink = transaction?.chainId === 11155111
     ? ethereumExplorerTransaction(transaction.chainId, transaction.hash)
     : null;
@@ -127,7 +129,7 @@ export function EthereumFulfillmentCard({ order, showContactInfo, showFullAddres
     <div className="muted small">Test fulfillment. Shipping labels and customer emails are disabled.</div>
     {order.fulfillmentTrackingCode ? <div className="muted small">Tracking: {order.fulfillmentTrackingCode}</div> : null}
     {order.boxes.map((box, index) => {
-      const code = fulfillmentBoxSecretCode(box);
+      const code = fulfillmentBoxSecretCode(box, claimCodes);
       const codeUnavailable = isUsedReceiptClaimStatus(box.receiptClaimStatus);
       const open = expanded.has(box.boxId);
       return <div className="order-items" key={box.boxId}>

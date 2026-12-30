@@ -3,6 +3,7 @@ import { LEGACY_DROP_ROUTE_ALIASES } from './lib/dropConfig';
 import { storefrontProducts, type StorefrontProduct } from './shop/products';
 import { normalizePathname } from './navigation';
 import { isMainnetOnlyStaffWallet } from '../shared/fulfillmentAccess';
+import { isEthereumCrateReceiptTokenId } from '../shared/ethereum/protocol';
 import { resolveNfcLink, type NfcLink } from './ethereum/tarotLink';
 
 const NEUTRAL_WALLET_CLUSTER: SolanaCluster = 'mainnet-beta';
@@ -119,8 +120,7 @@ function ethereumReturnParams(search: string) {
   const params = new URLSearchParams(search);
   const receiptId = params.get('receiptId') ?? '';
   const claimCode = params.get('claim') ?? '';
-  const validClaim = /^200[0-9]{4}$/.test(receiptId) && Number(receiptId) > 2_000_000 &&
-    Number(receiptId) <= 2_005_555 && /^[0-9a-fA-F]{12}$/.test(claimCode);
+  const validClaim = isEthereumCrateReceiptTokenId(receiptId) && /^[0-9a-fA-F]{12}$/.test(claimCode);
   return {
     ethereumCheckoutReturnId: params.get('checkout_id') ?? undefined,
     ...(validClaim ? { ethereumClaimReceiptId: receiptId, ethereumClaimCode: claimCode.toUpperCase() } : {}),

@@ -246,8 +246,9 @@ must be investigated.
 
 ## Fulfillment filters and duplicates
 
-The list loads up to 100 matching orders per page. **All drops** shows
-the most recently processed orders first across the entire selection.
+The list loads up to 100 matching orders per page. **All drops** includes
+the Solana and DMX drops available to your wallet. Select **111K** separately
+to view its test orders. The list shows the most recently processed orders first.
 Undated orders come last. Only adjacent orders from the same buyer on
 one page can share a contact block.
 

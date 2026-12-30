@@ -5,6 +5,7 @@ import {
   deploymentTreasuryAlias,
 } from '../../../shared/deploymentRegistry.ts';
 import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../../../shared/ethereum/dmxStripe.ts';
+import { fulfillmentProductForDrop, listFulfillmentProducts } from '../../../shared/fulfillmentProducts.ts';
 import {
   ADMIN_IRL_REDEEM_WALLET_ADDRESSES,
   FULFILLMENT_ADDRESS_ADMIN_WALLET_ADDRESSES,
@@ -44,6 +45,21 @@ const MAINNET_DROP_IDS = Object.values(DEPLOYMENT_DROPS)
 const ADMIN_ONLY_DROP_ID = 'card_nft_binder_devnet';
 const FULFILLMENT_ONLY_WALLET = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
 const ADDITIONAL_DEVNET_INVENTORY_WALLET = '8cC8yaEuoTRfmxEopJ9ttUq8JoKR6QkNnm7UqUXPymDw';
+
+test('the fulfillment picker and individual lookups agree on every registered product', () => {
+  const products = listFulfillmentProducts();
+  assert.deepEqual(products.map(product => product.dropId).sort(), ALL_DROP_IDS.toSorted());
+  for (const product of products) {
+    const { dropId } = product;
+    assert.deepEqual(fulfillmentProductForDrop(dropId), product);
+    assert.equal(product.testnet, !MAINNET_DROP_IDS.includes(dropId), dropId);
+    assert.equal(Boolean(product.shipStation), !ETHEREUM_TEST_DROP_IDS.includes(dropId), dropId);
+    assert.equal(product.includeInAllDrops, dropId !== '111k_devnet', dropId);
+    assert.equal(product.buyerNotifications, dropId !== '111k_devnet', dropId);
+    const codes = dropId === '111k_devnet' ? 'crate_receipt' : Object.hasOwn(DEPLOYMENT_DROPS, dropId) ? 'solana' : 'none';
+    assert.equal(product.claimCodes, codes, dropId);
+  }
+});
 
 test('fulfillment access inventory is frozen and preserves configured wallet and drop ordering', () => {
   assert.equal(Object.isFrozen(FULFILLMENT_ADMIN_WALLET_ADDRESSES), true);

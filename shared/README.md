@@ -179,6 +179,19 @@ delivery order. Staff fulfillment retains its separate legacy ID handling.
 
 ### Fulfillment reads
 
+The [fulfillment product registry](fulfillmentProducts.ts) combines Solana
+deployments with the Ethereum products. Product kind selects the packing
+export format. Each product also specifies **All drops** membership, claim
+codes, buyer notifications and ShipStation settings. A null `shipStation`
+disables labels. For enabled products, the customs family and units per
+box determine the declaration. [Staff access](fulfillmentAccess.ts) and
+individual order restrictions still apply.
+
+Solana exports include eligible box and card codes. DMX exports use original
+card numbers and omit codes. 111K exports use crate receipt links and
+preserve the artwork and relic numbers. The [Ethereum protocol](ethereum/protocol.ts)
+defines the receipt range for both link generation and route validation.
+
 Staff clients send the selected `visibility` and `includeUndated: true` to
 `/fulfillment/orders` for scrolling and complete exports. The Worker applies
 the [filter](fulfillmentOrderVisibility.ts) before the page limit, address

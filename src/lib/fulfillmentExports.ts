@@ -17,7 +17,10 @@ import { normalizeBoxDisplayImage, resolveBoxMediaIdForDrop, resolveDropContent 
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping.ts';
 import { formatAddressForDisplay } from '../../shared/addressFormatting.ts';
 import { findCountryByCode } from './countries';
-import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
+import { fulfillmentProductForDrop, type FulfillmentClaimCodes } from '../../shared/fulfillmentProducts';
+import { ethereumReceiptTokenId } from '../../shared/ethereum/protocol';
+import { fulfillmentOrderKey } from '../fulfillment/orders';
+import { dropPath } from './dropConfig';
 import {
   resolveFulfillmentDirectDeliveryBoxLabel,
   resolveFulfillmentFigureLabel,
@@ -80,14 +83,6 @@ function normalizePositiveInteger(value: unknown): number | null {
   const normalized = Math.floor(Number(value));
   if (!Number.isFinite(normalized) || normalized <= 0) return null;
   return normalized;
-}
-
-function fulfillmentExportOrderId(order: Pick<FulfillmentOrder, 'dropId' | 'deliveryId'>): string {
-  return `${order.dropId}:${order.deliveryId}`;
-}
-
-function fulfillmentSecretCodeClaimUrl(secretCode: string): string {
-  return `https://mons.shop/claim/?code=${encodeURIComponent(secretCode)}`;
 }
 
 function formatFulfillmentCountry(country?: string, countryCode?: string): string {
@@ -181,9 +176,10 @@ function boxExportItem(args: {
   drop: FrontendDeploymentConfig | null;
   previewMode: DropFigureFulfillmentPreviewMode;
   box: FulfillmentOrderBox;
+  claimCodes: FulfillmentClaimCodes;
   figureMetadataByKey?: Record<string, FigureMetadataRecord>;
 }): FulfillmentExportBox {
-  const secretCode = exportableBoxSecretCode(args.box);
+  const secretCode = exportableBoxSecretCode(args.box, args.claimCodes);
   const isDirectDelivery = isDirectDeliveryItemsPerBox(args.drop?.itemsPerBox);
   const boxId = normalizePositiveInteger(args.box.boxId);
   const style =
@@ -215,15 +211,18 @@ export function buildFulfillmentOrdersExport(
   options: FulfillmentOrdersExportOptions,
 ): FulfillmentOrderExport[] {
   return orders.map((order) => {
-    if (isDmxStripeDropId(order.dropId)) return {
-      orderId: fulfillmentExportOrderId(order), ...countryExportFields(order.address),
+    const product = fulfillmentProductForDrop(order.dropId);
+    const header = { orderId: fulfillmentOrderKey(order), ...countryExportFields(order.address) };
+    if (product?.kind === 'dmx') return {
+      ...header,
       looseFigures: [...(order.dmx?.cardIds ?? order.looseDudes)].sort((left, right) => left - right),
     };
-    if (order.dropId === '111k_devnet') return {
-      orderId: fulfillmentExportOrderId(order), ...countryExportFields(order.address),
-      ...(order.boxes.length ? { boxes: order.boxes.map((box) => ({
-        ...(exportableBoxSecretCode(box) ? { secretCode: exportableBoxSecretCode(box) } : {}), figures: box.dudeIds,
-      })) } : {}),
+    if (product?.kind === 'ethereum_111k') return {
+      ...header,
+      ...(order.boxes.length ? { boxes: order.boxes.map(box => {
+        const secretCode = exportableBoxSecretCode(box, product.claimCodes);
+        return { ...(secretCode ? { secretCode } : {}), figures: box.dudeIds };
+      }) } : {}),
       ...(order.looseDudes.length ? { looseFigures: order.looseDudes } : {}),
       ...(order.relics.length ? { relics: order.relics } : {}),
     };
@@ -232,6 +231,7 @@ export function buildFulfillmentOrdersExport(
     const boxes = order.boxes.map((box) =>
       boxExportItem({
         dropId: order.dropId,
+        claimCodes: product?.claimCodes ?? 'none',
         drop,
         previewMode,
         box,
@@ -246,8 +246,7 @@ export function buildFulfillmentOrdersExport(
       figureMetadataByKey: options.figureMetadataByKey,
     });
     return {
-      orderId: fulfillmentExportOrderId(order),
-      ...countryExportFields(order.address),
+      ...header,
       ...(boxes.length > 0 ? { boxes } : {}),
       ...(looseFigures.length > 0 ? { looseFigures } : {}),
     };
@@ -264,7 +263,7 @@ export function buildFulfillmentAddressExport(orders: FulfillmentOrder[]): Recor
       const email = showContact ? normalizeOptionalString(order.address.email) : undefined;
       const phone = showContact ? normalizeOptionalString(order.address.phone) : undefined;
       return [
-        fulfillmentExportOrderId(order),
+        fulfillmentOrderKey(order),
         {
           address: addressLines,
           ...(email ? { email } : {}),
@@ -275,44 +274,34 @@ export function buildFulfillmentAddressExport(orders: FulfillmentOrder[]): Recor
   );
 }
 
+function exportableBoxSecretCode(box: FulfillmentOrderBox, format: FulfillmentClaimCodes): string {
+  return isUsedReceiptClaimStatus(box.receiptClaimStatus) ? '' : fulfillmentBoxSecretCode(box, format);
+}
+
+type CodeTarget =
+  | { kind: 'box'; index: number; box: FulfillmentOrderBox; secretCode: string; format: 'solana' | 'crate_receipt' }
+  | { kind: 'card-claim'; index: number; claim: FulfillmentOrderCardClaim; secretCode: string; format: 'solana' };
+
+export function fulfillmentCodeTargets(order: FulfillmentOrder): CodeTarget[] {
+  const format = fulfillmentProductForDrop(order.dropId)?.claimCodes ?? 'none';
+  if (format === 'none') return [];
+  const targets: CodeTarget[] = [];
+  order.boxes.forEach((box, index) => {
+    const secretCode = exportableBoxSecretCode(box, format);
+    if (secretCode) targets.push({ kind: 'box', index, box, secretCode, format });
+  });
+  if (format === 'solana') {
+    order.cardClaims.forEach((claim, index) => {
+      if (isUsedReceiptClaimStatus(claim.receiptClaimStatus)) return;
+      const secretCode = fulfillmentCardClaimSecretCode(claim, format);
+      if (secretCode) targets.push({ kind: 'card-claim', index, claim, secretCode, format });
+    });
+  }
+  return targets;
+}
+
 export function countFulfillmentSecretCodeExportEntries(orders: FulfillmentOrder[]): number {
-  return orders.reduce(
-    (total, order) => isDmxStripeDropId(order.dropId) ? total :
-      total +
-      order.boxes.reduce((boxTotal, box) => boxTotal + (exportableBoxSecretCode(box) ? 1 : 0), 0) +
-      order.cardClaims.reduce(
-        (claimTotal, claim) => claimTotal + (exportableCardClaimSecretCode(claim) ? 1 : 0),
-        0,
-      ),
-    0,
-  );
-}
-
-export function exportableBoxSecretCode(box: FulfillmentOrderBox): string {
-  if (isUsedReceiptClaimStatus(box.receiptClaimStatus)) return '';
-  return fulfillmentBoxSecretCode(box);
-}
-
-export function exportableCardClaimSecretCode(claim: FulfillmentOrderCardClaim): string {
-  if (isUsedReceiptClaimStatus(claim.receiptClaimStatus)) return '';
-  return fulfillmentCardClaimSecretCode(claim);
-}
-
-function countFulfillmentSecretCodesThroughBox(order: FulfillmentOrder, boxIndex: number): number {
-  let total = 0;
-  for (let index = 0; index <= boxIndex && index < order.boxes.length; index += 1) {
-    if (exportableBoxSecretCode(order.boxes[index])) total += 1;
-  }
-  return total;
-}
-
-function countFulfillmentSecretCodesThroughCardClaim(order: FulfillmentOrder, cardClaimIndex: number): number {
-  let total = countFulfillmentSecretCodesThroughBox(order, order.boxes.length - 1);
-  const cardClaims = order.cardClaims;
-  for (let index = 0; index <= cardClaimIndex && index < cardClaims.length; index += 1) {
-    if (exportableCardClaimSecretCode(cardClaims[index])) total += 1;
-  }
-  return total;
+  return orders.reduce((total, order) => total + fulfillmentCodeTargets(order).length, 0);
 }
 
 function uniqueFilename(filename: string, usedFilenames: Set<string>): string {
@@ -333,32 +322,14 @@ function uniqueFilename(filename: string, usedFilenames: Set<string>): string {
   return nextFilename;
 }
 
-type FulfillmentSecretCodeExportTarget =
-  | { boxId: number; boxIndex: number }
-  | { figureId: number; cardClaimIndex: number };
-
-function buildFulfillmentSecretCodeExportResult(args: {
-  order: FulfillmentOrder;
-  target: FulfillmentSecretCodeExportTarget;
-  secretCode: string;
-  secretCodeOrdinal: number;
-  previewImages: FulfillmentSecretCodePreviewImage[];
-  usedFilenames?: Set<string>;
-  ethereumClaimOrigin?: string;
-}): FulfillmentSecretCodeExportEntry {
-  const orderSegment = sanitizeFilenameSegment(String(args.order.deliveryId), 'order');
-  const filenameBase = `${orderSegment}-${args.secretCodeOrdinal}.png`;
-  const filename = args.usedFilenames ? uniqueFilename(filenameBase, args.usedFilenames) : filenameBase;
-  return {
-    orderId: fulfillmentExportOrderId(args.order),
-    ...args.target,
-    secretCode: args.secretCode,
-    claimUrl: args.order.dropId === '111k_devnet' && 'boxId' in args.target
-      ? `${new URL('/111k_devnet', args.ethereumClaimOrigin || 'https://mons.shop').href}?${new URLSearchParams({ receiptId: String(2_000_000 + args.target.boxId), claim: args.secretCode })}`
-      : fulfillmentSecretCodeClaimUrl(args.secretCode),
-    filename,
-    ...(args.previewImages.length ? { previewImages: args.previewImages } : {}),
-  };
+function claimUrl(order: FulfillmentOrder, target: CodeTarget, origin?: string): string {
+  if (target.format === 'crate_receipt') {
+    const url = new URL(dropPath(order.dropId), origin || 'https://mons.shop');
+    url.searchParams.set('receiptId', ethereumReceiptTokenId('crate', target.box.boxId));
+    url.searchParams.set('claim', target.secretCode);
+    return url.href;
+  }
+  return `https://mons.shop/claim/?code=${encodeURIComponent(target.secretCode)}`;
 }
 
 function buildSecretCodePreviewImages(args: {
@@ -437,119 +408,55 @@ function buildCardClaimSecretCodePreviewImages(args: {
   return [{ src: preview.imageSrc }];
 }
 
-function buildFulfillmentSecretCodeExportEntryFromBox(args: {
-  order: FulfillmentOrder;
-  box: FulfillmentOrderBox;
-  boxIndex: number;
-  secretCode: string;
-  secretCodeOrdinal: number;
-  options?: FulfillmentSecretCodeExportOptions;
-  usedFilenames?: Set<string>;
-}): FulfillmentSecretCodeExportEntry {
-  if (args.order.dropId === '111k_devnet') return buildFulfillmentSecretCodeExportResult({
-    order: args.order, target: { boxId: args.box.boxId, boxIndex: args.boxIndex }, secretCode: args.secretCode,
-    secretCodeOrdinal: args.secretCodeOrdinal, previewImages: [], usedFilenames: args.usedFilenames,
-    ethereumClaimOrigin: args.options?.ethereumClaimOrigin,
-  });
-  const drop = args.options?.dropById.get(args.order.dropId) || null;
-  const previewMode = resolveDropContent(drop || args.order.dropId).figures.fulfillmentPreviewMode;
-  const previewImages = args.options
-    ? buildSecretCodePreviewImages({
-        dropId: args.order.dropId,
-        drop,
-        previewMode,
-        box: args.box,
-        figureMetadataByKey: args.options.figureMetadataByKey,
-      })
-    : [];
-
-  return buildFulfillmentSecretCodeExportResult({
-    order: args.order,
-    target: { boxId: args.box.boxId, boxIndex: args.boxIndex },
-    secretCode: args.secretCode,
-    secretCodeOrdinal: args.secretCodeOrdinal,
-    previewImages,
-    usedFilenames: args.usedFilenames,
-  });
+function codePreviewImages(order: FulfillmentOrder, target: CodeTarget, options?: FulfillmentSecretCodeExportOptions) {
+  if (!options || target.format === 'crate_receipt') return [];
+  const drop = options.dropById.get(order.dropId) ?? null;
+  const context = {
+    dropId: order.dropId, drop, figureMetadataByKey: options.figureMetadataByKey,
+    previewMode: resolveDropContent(drop || order.dropId).figures.fulfillmentPreviewMode,
+  };
+  return target.kind === 'box'
+    ? buildSecretCodePreviewImages({ ...context, box: target.box })
+    : buildCardClaimSecretCodePreviewImages({ ...context, claim: target.claim });
 }
 
-export function buildFulfillmentSecretCodeExportEntry(args: {
+type CodeExportOptions = {
   order: FulfillmentOrder;
-  boxIndex: number;
   options?: FulfillmentSecretCodeExportOptions;
   usedFilenames?: Set<string>;
-}): FulfillmentSecretCodeExportEntry | null {
-  if (isDmxStripeDropId(args.order.dropId)) return null;
-  const box = args.order.boxes[args.boxIndex];
-  if (!box) return null;
+};
 
-  const secretCode = exportableBoxSecretCode(box);
-  if (!secretCode) return null;
-
-  return buildFulfillmentSecretCodeExportEntryFromBox({
-    order: args.order,
-    box,
-    boxIndex: args.boxIndex,
-    secretCode,
-    secretCodeOrdinal: countFulfillmentSecretCodesThroughBox(args.order, args.boxIndex),
-    options: args.options,
-    usedFilenames: args.usedFilenames,
-  });
+function codeExportEntry(
+  { order, options, usedFilenames }: CodeExportOptions,
+  target: CodeTarget,
+  ordinal: number,
+): FulfillmentSecretCodeExportEntry {
+  const previewImages = codePreviewImages(order, target, options);
+  const filename = `${sanitizeFilenameSegment(String(order.deliveryId), 'order')}-${ordinal}.png`;
+  return {
+    orderId: fulfillmentOrderKey(order),
+    ...(target.kind === 'box'
+      ? { boxId: target.box.boxId, boxIndex: target.index }
+      : { figureId: target.claim.figureId, cardClaimIndex: target.index }),
+    secretCode: target.secretCode,
+    claimUrl: claimUrl(order, target, options?.ethereumClaimOrigin),
+    filename: usedFilenames ? uniqueFilename(filename, usedFilenames) : filename,
+    ...(previewImages.length ? { previewImages } : {}),
+  };
 }
 
-function buildFulfillmentSecretCodeExportEntryFromCardClaim(args: {
-  order: FulfillmentOrder;
-  claim: FulfillmentOrderCardClaim;
-  cardClaimIndex: number;
-  secretCode: string;
-  secretCodeOrdinal: number;
-  options?: FulfillmentSecretCodeExportOptions;
-  usedFilenames?: Set<string>;
-}): FulfillmentSecretCodeExportEntry {
-  const drop = args.options?.dropById.get(args.order.dropId) || null;
-  const previewMode = resolveDropContent(drop || args.order.dropId).figures.fulfillmentPreviewMode;
-  const previewImages = args.options
-    ? buildCardClaimSecretCodePreviewImages({
-        dropId: args.order.dropId,
-        drop,
-        previewMode,
-        claim: args.claim,
-        figureMetadataByKey: args.options.figureMetadataByKey,
-      })
-    : [];
-
-  return buildFulfillmentSecretCodeExportResult({
-    order: args.order,
-    target: { figureId: args.claim.figureId, cardClaimIndex: args.cardClaimIndex },
-    secretCode: args.secretCode,
-    secretCodeOrdinal: args.secretCodeOrdinal,
-    previewImages,
-    usedFilenames: args.usedFilenames,
-  });
+function singleCodeExport(args: CodeExportOptions, kind: CodeTarget['kind'], index: number) {
+  const targets = fulfillmentCodeTargets(args.order);
+  const position = targets.findIndex(target => target.kind === kind && target.index === index);
+  return position < 0 ? null : codeExportEntry(args, targets[position], position + 1);
 }
 
-export function buildFulfillmentCardClaimSecretCodeExportEntry(args: {
-  order: FulfillmentOrder;
-  cardClaimIndex: number;
-  options?: FulfillmentSecretCodeExportOptions;
-  usedFilenames?: Set<string>;
-}): FulfillmentSecretCodeExportEntry | null {
-  if (isDmxStripeDropId(args.order.dropId)) return null;
-  const claim = args.order.cardClaims[args.cardClaimIndex];
-  if (!claim) return null;
+export function buildFulfillmentSecretCodeExportEntry(args: CodeExportOptions & { boxIndex: number }) {
+  return singleCodeExport(args, 'box', args.boxIndex);
+}
 
-  const secretCode = exportableCardClaimSecretCode(claim);
-  if (!secretCode) return null;
-
-  return buildFulfillmentSecretCodeExportEntryFromCardClaim({
-    order: args.order,
-    claim,
-    cardClaimIndex: args.cardClaimIndex,
-    secretCode,
-    secretCodeOrdinal: countFulfillmentSecretCodesThroughCardClaim(args.order, args.cardClaimIndex),
-    options: args.options,
-    usedFilenames: args.usedFilenames,
-  });
+export function buildFulfillmentCardClaimSecretCodeExportEntry(args: CodeExportOptions & { cardClaimIndex: number }) {
+  return singleCodeExport(args, 'card-claim', args.cardClaimIndex);
 }
 
 export function buildFulfillmentSecretCodeExportEntries(
@@ -557,45 +464,8 @@ export function buildFulfillmentSecretCodeExportEntries(
   options?: FulfillmentSecretCodeExportOptions,
 ): FulfillmentSecretCodeExportEntry[] {
   const usedFilenames = new Set<string>();
-  return orders.flatMap((order) => {
-    if (isDmxStripeDropId(order.dropId)) return [];
-    let secretCodeOrdinal = 0;
-    const boxEntries = order.boxes.flatMap((box, boxIndex) => {
-      const secretCode = exportableBoxSecretCode(box);
-      if (!secretCode) return [];
-
-      secretCodeOrdinal += 1;
-      return [
-        buildFulfillmentSecretCodeExportEntryFromBox({
-          order,
-          box,
-          boxIndex,
-          secretCode,
-          secretCodeOrdinal,
-          options,
-          usedFilenames,
-        }),
-      ];
-    });
-    const cardEntries = order.cardClaims.flatMap((claim, cardClaimIndex) => {
-      const secretCode = exportableCardClaimSecretCode(claim);
-      if (!secretCode) return [];
-
-      secretCodeOrdinal += 1;
-      return [
-        buildFulfillmentSecretCodeExportEntryFromCardClaim({
-          order,
-          claim,
-          cardClaimIndex,
-          secretCode,
-          secretCodeOrdinal,
-          options,
-          usedFilenames,
-        }),
-      ];
-    });
-    return [...boxEntries, ...cardEntries];
-  });
+  return orders.flatMap(order => fulfillmentCodeTargets(order).map((target, index) =>
+    codeExportEntry({ order, options, usedFilenames }, target, index + 1)));
 }
 
 function sanitizeFilenameSegment(value: string, fallback: string): string {

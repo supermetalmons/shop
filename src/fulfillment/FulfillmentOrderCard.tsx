@@ -32,8 +32,7 @@ import { formatOrderDate } from './manualReview';
 import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
 import { EthereumFulfillmentCard } from './EthereumFulfillmentCard';
-import { DMX_STRIPE_DROP_ID, isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
-import { DMX_CARD_ASPECT_RATIO, dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
+import { DMX_CARD_ASPECT_RATIO, dmxFulfillmentCardImage, dmxFulfillmentCardLabel, fulfillmentProductForDrop } from '../../shared/fulfillmentProducts';
 
 const BOX_CONTENTS_FIGURE_WIDTH = 130;
 const BOX_CONTENTS_FIGURE_GAP = 12;
@@ -201,12 +200,13 @@ export function FulfillmentOrderCard({
   onPrintLabel,
   onDownloadSecretCode,
 }: FulfillmentOrderCardProps) {
-  if (order.dropId === '111k_devnet') return <EthereumFulfillmentCard {...{
-    order, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
+  const product = fulfillmentProductForDrop(order.dropId);
+  const claimCodes = product?.claimCodes ?? 'none';
+  if (product?.kind === 'ethereum_111k') return <EthereumFulfillmentCard {...{
+    order, claimCodes, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
     secretCodeDownloadDisabled, onEditAddress, onEditStatus, onDownloadSecretCode,
   }} />;
-  const isDmx = isDmxStripeDropId(order.dropId);
-  const isDmxTestnet = order.dropId === DMX_STRIPE_DROP_ID;
+  const isDmx = product?.kind === 'dmx';
   const transactionLink = isDmx && order.ethereumTransaction
     ? ethereumExplorerTransaction(order.ethereumTransaction.chainId, order.ethereumTransaction.hash)
     : null;
@@ -223,7 +223,7 @@ export function FulfillmentOrderCard({
     hasAddressAccess: canAdminEditFulfillmentAddress,
   });
   const canPrintOrderLabel =
-    !isDmxTestnet &&
+    Boolean(product?.shipStation) &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     (Boolean(order.shipstationShipmentId) || normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
   const labelError = order.shipstationUnlinkedLabelError || order.shipstationLabel?.status === 'error';
@@ -234,7 +234,7 @@ export function FulfillmentOrderCard({
       <div className="card__head">
         <div>
           <FulfillmentOrderTitle order={order} />
-          {isDmx ? <div className="muted small">Divination Machina X · Ethereum {isDmxTestnet ? 'testnet' : 'mainnet'}</div> : null}
+          {isDmx ? <div className="muted small">{product.displayName} · Ethereum {product.testnet ? 'testnet' : 'mainnet'}</div> : null}
           {transactionLink ? <a className="muted small" href={transactionLink}
             target="_blank" rel="noopener noreferrer">View delivery transaction</a> : null}
           <div className="muted fulfillment-order-date small">{formatOrderDate(order.processedAt || order.createdAt)}</div>
@@ -347,7 +347,7 @@ export function FulfillmentOrderCard({
               boxes={order.boxes.map((box, boxIndex) => ({
                 boxId: box.boxId,
                 boxIndex,
-                secretCode: fulfillmentBoxSecretCode(box),
+                secretCode: fulfillmentBoxSecretCode(box, claimCodes),
                 receiptClaimStatus: box.receiptClaimStatus,
               }))}
               keyPrefix={`${orderKey}:box`}
@@ -361,7 +361,7 @@ export function FulfillmentOrderCard({
           ) : (
             <div className="box-contents-list">
               {order.boxes.map((box, boxIndex) => {
-                const secretCode = fulfillmentBoxSecretCode(box);
+                const secretCode = fulfillmentBoxSecretCode(box, claimCodes);
                 const hideSecretCodeDownload = isUsedReceiptClaimStatus(box.receiptClaimStatus);
                 const packSecretImage = packPreview ? (
                   <FulfillmentPackSecretImage
@@ -437,7 +437,7 @@ export function FulfillmentOrderCard({
             figureMetadataByKey={figureMetadataByKey}
             renderFooter={({ index }) => {
               const claim = cardClaims[index];
-              const secretCode = claim ? fulfillmentCardClaimSecretCode(claim) : '';
+              const secretCode = claim ? fulfillmentCardClaimSecretCode(claim, claimCodes) : '';
               if (!claim || !secretCode) {
                 return <span className="muted small">Secret code unavailable</span>;
               }

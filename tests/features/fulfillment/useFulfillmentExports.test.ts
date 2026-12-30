@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../../../shared/ethereum/dmxStripe.ts';
 import { FRONTEND_DROPS } from '../../../src/config/deployment.ts';
 import { figureMetadataCacheKey, type FigureMetadataRecord } from '../../../src/lib/figureMetadata.ts';
+import { resolveAppRoute } from '../../../src/routes.ts';
 import type { FulfillmentOrder } from '../../../src/types.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
@@ -85,7 +87,7 @@ test('Ethereum PNG and ZIP claim links stay on the local app origin', async () =
     boxes: [{ boxId: 5555, claimCode: 'ABCDEF123456', dudeIds: [111081] }], cardClaims: [] }];
   inputs.fulfillmentFigureMetadataTargets = [];
   const image = 'https://cdn.lil.org/nft/111k/placeholder.png';
-  mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
+  const fetchPreview = mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
   const files = dependencies();
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   await act(async () => { await result.current.downloadSecretCodePng(inputs.displayedOrders[0], { kind: 'box', index: 0 }); });
@@ -95,12 +97,70 @@ test('Ethereum PNG and ZIP claim links stay on the local app origin', async () =
   assert.equal(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0][0].claimUrl, claimUrl);
   assert.deepEqual(files.buildSecretCodePngBlob.mock.calls[0].arguments[0].previewImages, [{ src: image }]);
   assert.deepEqual(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0][0].previewImages, [{ src: image }]);
+  assert.ok(fetchPreview.mock.callCount() > 0);
+  for (const call of fetchPreview.mock.calls) {
+    const params = new URL(String(call.arguments[0])).searchParams;
+    assert.equal(params.get('kind'), 'crate_receipt');
+    assert.equal(params.get('displayId'), '5555');
+  }
   assert.equal(result.current.error, null);
+});
+
+test('mixed Solana and DMX exports only load previews and print claim links for Solana', async () => {
+  dom.reconfigure({ url: 'http://localhost:5173/fulfillment' });
+  const dmxOrders = [DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID].map(dropId => ({ ...order(), dropId }));
+  const inputs = { ...options(), selectedDropId: '', selectedDropIds: [cardDrop.dropId, ...dmxOrders.map(o => o.dropId)],
+    displayedOrders: [order(), ...dmxOrders] };
+  const fetchPreview = mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected Ethereum preview'); });
+  const files = dependencies();
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  assert.equal(result.current.displayedSecretCodeCount, 2);
+  for (const dmx of dmxOrders) {
+    await act(async () => {
+      await result.current.downloadSecretCodePng(dmx, { kind: 'box', index: 0 });
+      await result.current.downloadSecretCodePng(dmx, { kind: 'card-claim', index: 0 });
+    });
+  }
+  assert.equal(files.buildSecretCodePngBlob.mock.callCount(), 0);
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
+  assert.equal(result.current.error, null);
+  assert.equal(fetchPreview.mock.callCount(), 0);
+  const entries = files.buildSecretCodesZipBlob.mock.calls[0].arguments[0];
+  assert.equal(entries.length, 2);
+  for (const [index, entry] of entries.entries()) {
+    const url = new URL(entry.claimUrl);
+    assert.equal(url.origin, 'https://mons.shop');
+    const route = resolveAppRoute(url);
+    assert.equal(route.kind, 'claim');
+    assert.equal(route.claimDeepLinkCode, index === 0 ? 'PACK-SECRET' : 'CARD-SECRET');
+    assert.deepEqual(entry.previewImages, [{ src: metadata(101 + index).image }]);
+  }
+});
+
+test('ZIP previews stay with their product when deliveries and box numbers coincide', async () => {
+  const solana = order();
+  const ethereum = { ...order(), dropId: '111k_devnet', source: 'ethereum', cardClaims: [],
+    boxes: [{ boxId: solana.boxes[0].boxId, claimCode: 'ABCDEF123456', dudeIds: [101] }] };
+  const inputs = { ...options(), displayedOrders: [solana, ethereum], selectedDropId: '',
+    selectedDropIds: [solana.dropId, ethereum.dropId] };
+  const image = 'https://cdn.lil.org/nft/111k/placeholder.png';
+  const preview = mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
+  const files = dependencies();
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
+  assert.equal(result.current.error, null);
+  assert.equal(preview.mock.callCount(), 1);
+  const entries = files.buildSecretCodesZipBlob.mock.calls[0].arguments[0];
+  assert.deepEqual(entries.map(entry => [entry.filename, entry.previewImages]), [
+    ['7-1.png', [{ src: metadata(101).image }]],
+    ['7-2.png', [{ src: metadata(102).image }]],
+    ['7-1-2.png', [{ src: image }]],
+  ]);
 });
 
 test('Ethereum ZIP previews load four at a time and preparation progress continues into ZIP generation', async () => {
   const inputs = options();
-  const ids = [6601, 6602, 6603, 6604, 6605, 6606];
+  const ids = [4601, 4602, 4603, 4604, 4605, 4606];
   inputs.displayedOrders = [{ ...order(), dropId: '111k_devnet', source: 'ethereum', cardClaims: [],
     boxes: ids.map((boxId) => ({ boxId, claimCode: 'ABCDEF123456', dudeIds: [111081] })) }];
   inputs.fulfillmentFigureMetadataTargets = [];
@@ -184,7 +244,7 @@ test('a throttled 111K export resumes at the affected crate without restarting e
 test('failed Ethereum previews finish their batch before unlocking exports and skip later batches', async () => {
   const inputs = options();
   inputs.displayedOrders = [{ ...order(), dropId: '111k_devnet', source: 'ethereum', cardClaims: [],
-    boxes: [6701, 6702, 6703, 6704, 6705].map((boxId) => ({ boxId, claimCode: 'ABCDEF123456', dudeIds: [111081] })) }];
+    boxes: [4701, 4702, 4703, 4704, 4705].map((boxId) => ({ boxId, claimCode: 'ABCDEF123456', dudeIds: [111081] })) }];
   inputs.fulfillmentFigureMetadataTargets = [];
   const previews = Array.from({ length: 4 }, () => deferred<Response>());
   let nextPreview = 0;

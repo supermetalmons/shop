@@ -142,6 +142,12 @@ export function ethereumReceiptTokenId(kind: EthereumDeliveryKind, displayId: nu
   return (offset + BigInt(displayId)).toString();
 }
 
+export function isEthereumCrateReceiptTokenId(value: string): boolean {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && String(id) === value &&
+    id > Number(CRATE_RECEIPT_OFFSET) && id <= Number(CRATE_RECEIPT_OFFSET) + CRATE_COUNT;
+}
+
 export function formatEtherAmount(wei: string | bigint, fractionDigits = 6): string {
   const amount = BigInt(wei);
   if (amount < 0n) throw new Error('Invalid ETH amount');

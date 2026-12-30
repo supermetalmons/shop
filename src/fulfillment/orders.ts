@@ -12,6 +12,11 @@ export function fulfillmentOrderKey(order: Pick<FulfillmentOrder, 'dropId' | 'de
   return `${order.dropId}:${order.deliveryId}`;
 }
 
+export function ethereumPreviewScope(order: FulfillmentOrder): string {
+  const transaction = order.ethereumTransaction;
+  return transaction ? `${transaction.chainId}:${transaction.hash}` : fulfillmentOrderKey(order);
+}
+
 function fulfillmentOrderGroupKey(order: FulfillmentOrder): string {
   const owner = typeof order.owner === 'string' ? order.owner.trim() : '';
   return owner ? `owner:${owner}` : `delivery:${fulfillmentOrderKey(order)}`;

@@ -1,7 +1,4 @@
-import { DEPLOYMENT_DROPS } from './deploymentRegistry.ts';
-import { ETHEREUM_111K_DROP_ID } from './ethereum/protocol.ts';
-import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
-import { fulfillmentProductForDrop } from './fulfillmentProducts.ts';
+import { fulfillmentProductForDrop, listFulfillmentProducts } from './fulfillmentProducts.ts';
 
 export type ShipperFulfillmentAccessConfig = Readonly<{
   wallet: string;
@@ -35,11 +32,7 @@ export const FULFILLMENT_ADDRESS_ADMIN_WALLET_ADDRESSES: readonly string[] = Obj
 ]);
 
 const MAINNET_FULFILLMENT_DROP_IDS: readonly string[] = Object.freeze(
-  Object.values(DEPLOYMENT_DROPS)
-    .filter((drop) => drop.solanaCluster === 'mainnet-beta')
-    .map((drop) => drop.dropId)
-    .concat(DMX_MAINNET_STRIPE_DROP_ID)
-    .sort(),
+  listFulfillmentProducts().filter(product => !product.testnet).map(product => product.dropId).sort(),
 );
 
 export const SHIPPER_FULFILLMENT_ACCESS: readonly ShipperFulfillmentAccessConfig[] = Object.freeze([
@@ -114,7 +107,8 @@ export function walletHasFulfillmentDropAccess(
 ): boolean {
   if (!wallet) return false;
   if (isMainnetOnlyStaffWallet(wallet) && !MAINNET_FULFILLMENT_DROP_IDS.includes(dropId)) return false;
-  if ((dropId === ETHEREUM_111K_DROP_ID || dropId === DMX_STRIPE_DROP_ID) && wallet !== ETHEREUM_FULFILLMENT_ADMIN_WALLET) return false;
+  const product = fulfillmentProductForDrop(dropId);
+  if (product?.testnet && product.kind !== 'solana' && wallet !== ETHEREUM_FULFILLMENT_ADMIN_WALLET) return false;
   if (walletHasAdminAccess(wallet, adminWallets)) return true;
   const grants = shipperDropIdsByWallet.get(wallet);
   return Boolean(grants && dropGrantsInclude(grants, dropId));

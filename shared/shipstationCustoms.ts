@@ -1,6 +1,5 @@
 import { normalizeDropId, type DropFamily } from './deploymentCore.ts';
-import { DEPLOYMENT_DROPS } from './deploymentRegistry.ts';
-import { DMX_MAINNET_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
+import { fulfillmentProductForDrop } from './fulfillmentProducts.ts';
 import type { ShipStationPackageProduct } from './shipstationRates.ts';
 
 export type ShipStationCustomsCatalogEntry = Readonly<{
@@ -103,11 +102,8 @@ function nonNegativeInteger(value: number): number {
 export function shipStationCustomsCatalogEntry(
   dropId: string,
 ): ShipStationCustomsCatalogEntry | undefined {
-  const normalized = normalizeDropId(dropId);
-  if (normalized === DMX_MAINNET_STRIPE_DROP_ID) return SHIPSTATION_CUSTOMS_CATALOG.divination_machina_x;
-  const drop = DEPLOYMENT_DROPS[normalized];
-  if (!drop) return undefined;
-  return SHIPSTATION_CUSTOMS_CATALOG[drop.dropFamily];
+  const shipping = fulfillmentProductForDrop(normalizeDropId(dropId))?.shipStation;
+  return shipping ? SHIPSTATION_CUSTOMS_CATALOG[shipping.family] : undefined;
 }
 
 export function shipStationPhysicalProductQuantity(
@@ -115,11 +111,8 @@ export function shipStationPhysicalProductQuantity(
   boxCount: number,
   looseItemCount: number,
 ): number {
-  const drop = DEPLOYMENT_DROPS[normalizeDropId(dropId)];
-  const configuredUnitsPerBox = Math.max(0, Math.floor(Number(drop?.itemsPerBox) || 0));
-  const unitsPerBox = drop ? Math.max(1, configuredUnitsPerBox) : 0;
-  const quantity = nonNegativeInteger(boxCount) * unitsPerBox + nonNegativeInteger(looseItemCount);
-  return quantity;
+  const unitsPerBox = fulfillmentProductForDrop(normalizeDropId(dropId))?.shipStation?.unitsPerBox ?? 0;
+  return nonNegativeInteger(boxCount) * unitsPerBox + nonNegativeInteger(looseItemCount);
 }
 
 export function buildShipStationCustomsDeclaration(

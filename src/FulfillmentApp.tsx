@@ -44,7 +44,6 @@ import {
 } from './lib/fulfillmentOrderVisibility';
 import {
   listFrontendDrops,
-  normalizeDropId,
   type FrontendDeploymentConfig,
 } from './config/deployment';
 import { hasFulfillmentAddressAdminAccess, listAllowedFulfillmentDropIds } from './lib/fulfillmentAccess';
@@ -53,8 +52,7 @@ import type { StatusSaveResult } from './fulfillment/orderTracking';
 import {
   collectFulfillmentFigureMetadataTargets,
 } from './fulfillment/figureMetadata';
-import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
-import { ETHEREUM_FULFILLMENT_PRODUCTS } from '../shared/fulfillmentProducts';
+import { listFulfillmentProducts } from '../shared/fulfillmentProducts';
 import { LITTLE_SWAG_BOXES_DROP_ID } from '../shared/fulfillmentDuplicates';
 
 function listOrderFigureIds(order: FulfillmentOrder): number[] {
@@ -74,7 +72,6 @@ export default function FulfillmentApp({
   orderVisibilityFilter,
   onOrderVisibilityFilterChange,
 }: FulfillmentAppProps) {
-  const allDrops = useMemo(() => listFrontendDrops(), []);
   const walletAdapter = useWallet();
   const { publicKey } = walletAdapter;
   const { visible: walletModalVisible, setVisible: setWalletModalVisible } = useWalletModal();
@@ -89,42 +86,23 @@ export default function FulfillmentApp({
   const connectedWallet = walletAdapter.connected ? publicKey?.toBase58() || '' : '';
   const authenticatedWallet = authenticated && sessionWallet ? sessionWallet : '';
   const walletAddress = connectedWallet || authenticatedWallet;
-  const allowedDropIds = useMemo(
-    () => listAllowedFulfillmentDropIds(walletAddress, [...allDrops.map((drop) => drop.dropId),
-      ...ETHEREUM_FULFILLMENT_PRODUCTS.map(product => product.dropId)]),
-    [allDrops, walletAddress],
+  const { visibleProducts, dropById } = useMemo(() => {
+    const products = listFulfillmentProducts();
+    const allowed = new Set(listAllowedFulfillmentDropIds(walletAddress, products.map(product => product.dropId)));
+    const visibleProducts = products.filter(product => allowed.has(product.dropId));
+    const dropById = new Map(listFrontendDrops().filter(drop => allowed.has(drop.dropId)).map(drop => [drop.dropId, drop]));
+    return { visibleProducts, dropById };
+  }, [walletAddress]);
+  const selectedProducts = useMemo(
+    () => visibleProducts.filter(product => selectedDropId ? product.dropId === selectedDropId : product.includeInAllDrops),
+    [visibleProducts, selectedDropId],
   );
-  const ethereumProducts = useMemo(() => ETHEREUM_FULFILLMENT_PRODUCTS.filter(product => allowedDropIds.includes(product.dropId)), [allowedDropIds]);
-  const hasEthereumDropAccess = ethereumProducts.length > 0;
-  const visibleDrops = useMemo(() => {
-    const allowedDropIdsSet = new Set(allowedDropIds);
-    return allDrops.filter((drop) => allowedDropIdsSet.has(drop.dropId));
-  }, [allowedDropIds, allDrops]);
-  const dropById = useMemo(() => new Map(visibleDrops.map((drop) => [drop.dropId, drop])), [visibleDrops]);
-  const selectedDrop = useMemo(
-    () => visibleDrops.find((drop) => drop.dropId === selectedDropId) || null,
-    [visibleDrops, selectedDropId],
-  );
-  const selectedDrops = useMemo(() => {
-    if (selectedDrop) return [selectedDrop];
-    if (!selectedDropId) return visibleDrops;
-    return [];
-  }, [selectedDrop, selectedDropId, visibleDrops]);
-  const selectedDropIds = useMemo(
-    () => ethereumProducts.some(product => product.dropId === selectedDropId)
-      ? [selectedDropId]
-      : [...selectedDrops.map((drop) => drop.dropId),
-        ...(!selectedDropId ? allowedDropIds.filter(isDmxStripeDropId) : [])],
-    [selectedDrops, selectedDropId, ethereumProducts, allowedDropIds],
-  );
-  const duplicateDrop = useMemo(
-    () => selectedDrops.find((drop) => normalizeDropId(drop.dropId) === LITTLE_SWAG_BOXES_DROP_ID) || null,
-    [selectedDrops],
-  );
+  const selectedDropIds = useMemo(() => selectedProducts.map(product => product.dropId), [selectedProducts]);
+  const duplicateDrop = selectedDropIds.includes(LITTLE_SWAG_BOXES_DROP_ID) ? dropById.get(LITTLE_SWAG_BOXES_DROP_ID) : undefined;
   const duplicateDropContent = useMemo(() => (duplicateDrop ? resolveDropContent(duplicateDrop) : null), [duplicateDrop]);
   const duplicateFigureMediaBase = duplicateDropContent?.figures.fulfillmentMediaBaseUrl;
   const signedIn = Boolean(authenticatedWallet && authenticatedWallet === walletAddress);
-  const walletHasFulfillmentAccess = visibleDrops.length > 0 || hasEthereumDropAccess;
+  const walletHasFulfillmentAccess = visibleProducts.length > 0;
   const hasFulfillmentAccess = walletHasFulfillmentAccess && signedIn;
   const canAdminEditFulfillmentAddress = signedIn && hasFulfillmentAddressAdminAccess(walletAddress);
   const walletBusy = walletAdapter.connecting || walletAdapter.disconnecting;
@@ -184,15 +162,8 @@ export default function FulfillmentApp({
   }, [autoConnectPossible, publicKey, walletAdapter.connecting, walletAdapter.wallet]);
 
   useEffect(() => {
-    if (!walletAddress) return;
-    if (!visibleDrops.length && !hasEthereumDropAccess) {
-      if (selectedDropId) onSelectedDropIdChange('');
-      return;
-    }
-    if (selectedDropId && !ethereumProducts.some(product => product.dropId === selectedDropId) && !visibleDrops.some((drop) => drop.dropId === selectedDropId)) {
-      onSelectedDropIdChange('');
-    }
-  }, [onSelectedDropIdChange, selectedDropId, visibleDrops, walletAddress, hasEthereumDropAccess, ethereumProducts]);
+    if (walletAddress && selectedDropId && !selectedProducts.length) onSelectedDropIdChange('');
+  }, [onSelectedDropIdChange, selectedDropId, selectedProducts, walletAddress]);
 
   const resetOrderUi = useCallback(() => {
     setExportMenuOpen(false);
@@ -442,12 +413,12 @@ export default function FulfillmentApp({
                 }}
               >
                 <option value="">All drops</option>
-                {ethereumProducts.map(product => <option key={product.dropId} value={product.dropId}>
+                {visibleProducts.filter(product => product.kind !== 'solana').map(product => <option key={product.dropId} value={product.dropId}>
                   {product.displayName} · Ethereum {product.testnet ? 'testnet' : 'mainnet'}
                 </option>)}
-                {visibleDrops.map((drop) => (
-                  <option key={drop.dropId} value={drop.dropId}>
-                    {drop.dropId}
+                {visibleProducts.filter(product => product.kind === 'solana').map(product => (
+                  <option key={product.dropId} value={product.dropId}>
+                    {product.dropId}
                   </option>
                 ))}
               </select>
@@ -524,7 +495,7 @@ export default function FulfillmentApp({
                       returnFocusRef={exportButtonRef}
                       onClose={closeExportMenu}
                       loadedCount={displayedOrders.length}
-                      showCodes={!isDmxStripeDropId(selectedDropId)}
+                      showCodes={selectedProducts.some(product => product.claimCodes !== 'none')}
                     /> : null}
                   </div>
                 </div>

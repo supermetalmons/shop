@@ -25,7 +25,8 @@ const JOB = '123e4567-e89b-42d3-a456-426614174000';
 
 test('DMX physical fulfillment has a native descriptor and stays limited to the testnet admin', () => {
   assert.deepEqual(fulfillmentProductForDrop(DMX_STRIPE_DROP_ID), {dropId: DMX_STRIPE_DROP_ID,
-    displayName: 'Divination Machina X', kind: 'dmx', testnet: true, buyerNotifications: true});
+    displayName: 'Divination Machina X', kind: 'dmx', testnet: true, buyerNotifications: true,
+    includeInAllDrops: true, shipStation: null, claimCodes: 'none'});
   assert.equal(isSupportedFulfillmentDrop(DMX_STRIPE_DROP_ID), true);
   for (const wallet of STAFF_WALLET_ADDRESSES) assert.equal(listAllowedFulfillmentDropIds(wallet, [DMX_STRIPE_DROP_ID]).includes(DMX_STRIPE_DROP_ID),
     FULFILLMENT_ADMIN_WALLET_ADDRESSES.includes(wallet));

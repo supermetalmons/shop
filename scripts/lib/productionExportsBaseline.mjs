@@ -50,6 +50,7 @@ const productionExportBaseline = [
   ["shared/ethereum/relicImages.ts","exports","parseRelicImagesScope","tooling","scripts/ethereum-metadata/relicImages.ts"],
   ["shared/ethereum/relicImages.ts","exports","relicImageSha256","tooling","scripts/ethereum-metadata/relicImages.ts"],
   ["shared/ethereum/revealDeployment.ts","exports","ETHEREUM_REVEAL_CATALOG_VERSION","tooling","scripts/shared/ethereum111kLocalReveal.ts"],
+  ["shared/ethereum/revealMediaPreflight.ts","exports","requireRevealHtmlHeaderExposure","tooling","scripts/shared/ethereum111kReplacementPublicVerification.ts"],
   ["shared/packStatus.ts","exports","buildPackStatusBreakdown","tooling","scripts/ops/rebuildPackStatus.ts"],
   ["shared/packStatus.ts","exports","buildPackStatusCountersFromRebuildInputs","tooling","scripts/ops/rebuildPackStatus.ts"],
   ["shared/packStatus.ts","exports","deliveryOrderBoxAssetIds","tooling","scripts/ops/rebuildPackStatus.ts"],

@@ -1,8 +1,11 @@
+import type { FulfillmentClaimCodes } from '../../shared/fulfillmentProducts';
 import type { FulfillmentOrder, FulfillmentOrderBox, FulfillmentOrderCardClaim } from '../types';
 
 export function fulfillmentBoxSecretCode(
   box: Pick<FulfillmentOrderBox, 'receiptClaimCode' | 'claimCode'>,
+  format: FulfillmentClaimCodes,
 ): string {
+  if (format === 'none') return '';
   const receiptClaimCode = String(box.receiptClaimCode || '').trim();
   if (receiptClaimCode) return receiptClaimCode;
   return String(box.claimCode || '').trim();
@@ -14,7 +17,9 @@ export function isUsedReceiptClaimStatus(status: string | undefined): boolean {
 
 export function fulfillmentCardClaimSecretCode(
   claim: Pick<FulfillmentOrderCardClaim, 'receiptClaimCode'>,
+  format: FulfillmentClaimCodes,
 ): string {
+  if (format !== 'solana') return '';
   return String(claim.receiptClaimCode || '').trim();
 }
 

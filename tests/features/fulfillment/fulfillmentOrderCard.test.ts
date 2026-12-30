@@ -2,6 +2,7 @@ import { mockMethod } from '../../helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { createElement } from 'react';
+import { fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts.ts';
 import { FRONTEND_DROPS } from '../../../src/config/deployment.ts';
 import { figureMetadataCacheKey, loadFigureMetadata } from '../../../src/lib/figureMetadata.ts';
 import type { FulfillmentOrder } from '../../../src/types.ts';
@@ -161,6 +162,19 @@ for (const dropId of [cardDrop.dropId, '111k_devnet']) {
     assert.equal(current.address.full, full);
   });
 }
+
+test('disabled 111K codes hide the code and PNG button while retaining crate details', t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
+  const product = fulfillmentProductForDrop('111k_devnet');
+  assert.ok(product);
+  t.mock.property(product, 'claimCodes', 'none');
+  const current = order({ dropId: product.dropId, source: 'ethereum',
+    boxes: [{ boxId: 1, claimCode: 'ABCDEF123456', dudeIds: [111112, 111113] }] });
+  const view = render(createElement(FulfillmentOrderCard, props({ order: current, drop: undefined })));
+  assert.ok(view.getByText('Crate #1 · 2 artworks'));
+  assert.equal(view.queryByText('ABCDEF123456'), null);
+  assert.equal(view.queryByRole('button', { name: 'Download code PNG' }), null);
+});
 
 test('Ethereum test orders display their 31 artwork contents and keep external shipping actions unavailable', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));

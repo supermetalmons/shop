@@ -11,6 +11,7 @@ import {
 } from '../src/profileWrites.ts';
 import { setFulfillmentAddress } from '../src/fulfillmentAddressStore.ts';
 import type { FulfillmentStoreContext } from '../src/profileWriteCommerce.ts';
+import { requireShipStationDrop } from '../src/shipstation/common.ts';
 import { claimShipStationRateRefresh } from '../src/shipstation/rateStore.ts';
 import { recordPurchaseFailure } from '../src/shipstation/purchaseStore.ts';
 import { createProfileAddressId } from '../../../../shared/profileD1.ts';
@@ -154,6 +155,19 @@ for (const dropId of ['111k_devnet', 'divination_machina_x_testnet', 'mi_note_ca
     }
   });
 }
+
+test('ShipStation normalizes drop IDs and checks support and wallet access before Ethereum test restrictions', () => {
+  assert.equal(requireShipStationDrop(' MI_NOTE_CARDS_DEVNET ', ADMIN), 'mi_note_cards_devnet');
+  assert.equal(requireShipStationDrop(' MI_NOTE_CARDS ', OWNER), 'mi_note_cards');
+  assert.equal(requireShipStationDrop(' DIVINATION_MACHINA_X ', OWNER), 'divination_machina_x');
+  for (const value of [' 111K_DEVNET ', ' DIVINATION_MACHINA_X_TESTNET ']) {
+    assert.throws(() => requireShipStationDrop(value, OWNER), { status: 403, code: 'permission-denied' });
+    assert.throws(() => requireShipStationDrop(value, ADMIN), { status: 409, code: 'failed-precondition' });
+  }
+  for (const value of ['unknown', ' constructor ', '__proto__']) {
+    assert.throws(() => requireShipStationDrop(value, OWNER), { status: 400, code: 'invalid-argument' });
+  }
+});
 
 test('Ethereum ShipStation operations remain disabled for the designated admin before accessing data', async () => {
   for (const [path, originalBody] of ETHEREUM_SHIPSTATION_REQUESTS) {

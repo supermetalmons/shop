@@ -14,8 +14,7 @@ import {
   buildFulfillmentSecretCodeExportEntry,
   buildFulfillmentSecretCodeExportEntries,
   countFulfillmentSecretCodeExportEntries,
-  exportableBoxSecretCode,
-  exportableCardClaimSecretCode,
+  fulfillmentCodeTargets,
   type FulfillmentExportFilenameKind,
 } from '../lib/fulfillmentExports';
 import type { FulfillmentOrderVisibilityFilter } from '../lib/fulfillmentOrderVisibility';
@@ -27,9 +26,9 @@ import {
 } from './exportFiles';
 import { collectFulfillmentFigureMetadataTargets, mergeFigureMetadataRecords } from './figureMetadata';
 import { loadAllFulfillmentOrders } from './orderPages';
-import { fulfillmentOrderKey } from './orders';
+import { ethereumPreviewScope, fulfillmentOrderKey } from './orders';
 import { loadEthereumFulfillmentPreview } from './EthereumFulfillmentCard';
-import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
+import { fulfillmentProductForDrop } from '../../shared/fulfillmentProducts';
 import { raceWithSignal } from '../../shared/raceWithSignal';
 
 const defaultFulfillmentExportDependencies = {
@@ -64,11 +63,6 @@ type ExportProgress =
   | { stage: 'reading'; count: number }
   | { stage: 'zip'; count: number; percent: number }
   | { stage: 'part'; count: number; part: number; first: number; last: number; save: () => void };
-
-function ethereumPreviewScope(order: FulfillmentOrder) {
-  const transaction = order.ethereumTransaction;
-  return transaction ? `${transaction.chainId}:${transaction.hash}` : fulfillmentOrderKey(order);
-}
 
 export function useFulfillmentExports({
   displayedOrders,
@@ -139,17 +133,9 @@ export function useFulfillmentExports({
   }
 
   async function downloadSecretCodePng(order: FulfillmentOrder, target: FulfillmentSecretCodeDownloadTarget) {
-    if (isDmxStripeDropId(order.dropId)) return;
-    let figureIds: number[];
-    if (target.kind === 'box') {
-      const box = order.boxes[target.index];
-      if (!box || !exportableBoxSecretCode(box)) return;
-      figureIds = box.dudeIds;
-    } else {
-      const claim = order.cardClaims[target.index];
-      if (!claim || !exportableCardClaimSecretCode(claim)) return;
-      figureIds = [claim.figureId];
-    }
+    const code = fulfillmentCodeTargets(order).find(item => item.kind === target.kind && item.index === target.index);
+    if (!code) return;
+    const figureIds = code.kind === 'box' ? code.box.dudeIds : [code.claim.figureId];
 
     await runExport({ stage: 'png' }, async (signal) => {
       const drop = dropById.get(order.dropId);
@@ -161,8 +147,8 @@ export function useFulfillmentExports({
         ? buildFulfillmentSecretCodeExportEntry({ order, boxIndex: target.index, options })
         : buildFulfillmentCardClaimSecretCodeExportEntry({ order, cardClaimIndex: target.index, options });
       if (!entry) throw new Error('Secret code unavailable');
-      if (order.dropId === '111k_devnet' && entry.boxId) {
-        const src = await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId, ethereumPreviewScope(order), signal);
+      if (code.format === 'crate_receipt') {
+        const src = await loadEthereumFulfillmentPreview(code.format, code.box.boxId, ethereumPreviewScope(order), signal);
         if (signal.aborted || !isCurrentScope()) return;
         entry.previewImages = [{ src }];
       }
@@ -175,10 +161,7 @@ export function useFulfillmentExports({
     const entries = orders.flatMap(order => {
       const drop = dropById.get(order.dropId);
       if (!drop) return [];
-      const figureIds = [
-        ...order.boxes.flatMap(box => exportableBoxSecretCode(box) ? box.dudeIds : []),
-        ...order.cardClaims.filter(exportableCardClaimSecretCode).map(claim => claim.figureId),
-      ];
+      const figureIds = fulfillmentCodeTargets(order).flatMap(code => code.kind === 'box' ? code.box.dudeIds : [code.claim.figureId]);
       return [{ drop, figureIds }];
     });
     return collectFulfillmentFigureMetadataTargets({ entries, figureMetadataByKey });
@@ -196,14 +179,18 @@ export function useFulfillmentExports({
     const options = await codeOptions(targets, signal);
     signal.throwIfAborted();
     const entries = buildFulfillmentSecretCodeExportEntries(orders, options);
-    const ethereumEntries = entries.filter(entry => entry.orderId.startsWith('111k_devnet:') && entry.boxId);
+    const scopes = new Map(orders.filter(order => fulfillmentProductForDrop(order.dropId)?.claimCodes === 'crate_receipt')
+      .map(order => [fulfillmentOrderKey(order), ethereumPreviewScope(order)]));
+    const ethereumEntries = entries.flatMap(entry => {
+      const scope = scopes.get(entry.orderId);
+      return scope && entry.boxId ? [{ entry, scope, boxId: entry.boxId }] : [];
+    });
     const preparationPercent = ethereumEntries.length ? 20 : 0;
     if (ethereumEntries.length) {
-      const scopes = new Map(orders.map(order => [fulfillmentOrderKey(order), ethereumPreviewScope(order)]));
       let loaded = 0;
       for (let index = 0; index < ethereumEntries.length; index += 4) {
-        const results = await Promise.allSettled(ethereumEntries.slice(index, index + 4).map(async entry => {
-          const src = await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId!, scopes.get(entry.orderId), signal);
+        const results = await Promise.allSettled(ethereumEntries.slice(index, index + 4).map(async ({ entry, scope, boxId }) => {
+          const src = await loadEthereumFulfillmentPreview('crate_receipt', boxId, scope, signal);
           entry.previewImages = [{ src }];
           report(++loaded / ethereumEntries.length * preparationPercent);
         }));
