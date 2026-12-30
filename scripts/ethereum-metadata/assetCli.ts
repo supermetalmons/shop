@@ -65,7 +65,12 @@ async function main(): Promise<void> {
     return;
   }
   if (options.command === 'archive') {
-    console.log(JSON.stringify(await archiveCatalogs(resolve(import.meta.dirname, '../../releases'), options)));
+    const releases = resolve(import.meta.dirname, '../../releases');
+    if (options.check && !options.catalogVersion) {
+      const { verifyCutoffArchives } = await import('./catalogUpdate.ts');
+      await verifyCutoffArchives(releases);
+    }
+    console.log(JSON.stringify(await archiveCatalogs(releases, options)));
     return;
   }
   if (options.command === 'export-history') {

@@ -1,20 +1,18 @@
 const replayInputs = ['original-input.json', 'preflight.json', 'source.json.gz'] as const;
-const archive = [...replayInputs, 'manifest.json.gz', 'collection-blocks.json', 'verification.json'] as const;
-const withExport = [...archive, 'supplied-input.json'] as const;
+const archive = ['preflight.json', 'source.json.gz', 'manifest.json.gz', 'collection-blocks.json', 'verification.json'] as const;
 
 export const catalogArchiveFixtures = {
   '111k-catalog-v11': archive,
   '111k-catalog-v14': archive,
-  '111k-catalog-v15': withExport,
-  '111k-catalog-v22': withExport,
-  '111k-catalog-v23': withExport,
+  '111k-catalog-v15': archive,
+  '111k-catalog-v22': archive,
+  '111k-catalog-v23': archive,
 } as const;
 
 const files = {
   ...catalogArchiveFixtures,
-  '111k-catalog-v6': ['predecessor-source.json', 'source.json'],
-  '111k-catalog-v7': ['batch.json', 'predecessor-source.json', 'source.json'],
-  '111k-catalog-v9': ['original-input.json', 'source-normalization.json', 'source.json.gz'],
+  '111k-catalog-v6': ['predecessor-source.json'],
+  '111k-catalog-v9': ['source.json.gz', 'source-normalization.json'],
   '111k-catalog-v10': [
     'collection-blocks.json', 'definition.json', 'mainnet-mixed-20261117.journal.json', 'manifest.json.gz',
     'original-input.json', 'owner-supplement.json', 'predecessor-collection-blocks.json',

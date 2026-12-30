@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { parseAssetCliArgs } from '../../../../scripts/ethereum-metadata/assetCli.ts';
 import { archiveCatalogs, catalogArchivePath, readCatalogArchive } from '../../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { buildMixedReleasePackage } from '../../../../scripts/ethereum-metadata/mixedReleasePackage.ts';
@@ -18,6 +18,7 @@ import { revealCatalogPackageHash } from '../../../../shared/ethereum/revealCata
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import { mixedAllocationCounts, mixedAllocationHash } from '../../../../shared/ethereum/revealMixedAllocation.ts';
+import { historicalCatalogInputs, type ArchiveVersion } from '../../../helpers/catalogArchiveInputs.ts';
 import { mockMethod } from '../../../helpers/mockMethod.ts';
 
 const version = '111k-v10';
@@ -82,7 +83,7 @@ test('legacy root checks use the recorded input digest and never infer a missing
   await assert.rejects(check, /Catalog preflight checksum mismatch/);
 });
 
-type ArchiveVersion = keyof typeof catalogArchiveFixtures extends `111k-catalog-v${infer V extends number}` ? V : never;
+const exportsByRevision = new Map<ArchiveVersion, { original: Buffer; supplied?: Buffer }>();
 
 async function packageFixture(t: TestContext, revision: ArchiveVersion = 23) {
   const root = await mkdtemp(join(tmpdir(), 'catalog-package-'));
@@ -94,6 +95,14 @@ async function packageFixture(t: TestContext, revision: ArchiveVersion = 23) {
   for (const name of catalogArchiveFixtures[archive]) {
     await copyFile(releaseInput(archive, name), file(name));
   }
+  let inputs = exportsByRevision.get(revision);
+  if (!inputs) {
+    const { original, supplied } = historicalCatalogInputs(revision, (await readCatalogArchive(file('source.json.gz'))).toString('utf8'));
+    inputs = { original: zstdCompressSync(original), supplied: supplied ? zstdCompressSync(supplied) : undefined };
+    exportsByRevision.set(revision, inputs);
+  }
+  await writeFile(file('original-input.json'), zstdDecompressSync(inputs.original));
+  if (inputs.supplied) await writeFile(file('supplied-input.json'), zstdDecompressSync(inputs.supplied));
   const check = () => archiveCatalogs(root, { check: true });
   return { file, check };
 }

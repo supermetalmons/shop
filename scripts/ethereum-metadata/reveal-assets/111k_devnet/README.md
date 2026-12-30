@@ -184,9 +184,10 @@ locks the selected version and stages compressed files under `releases/.cache/`.
 After an interruption, rerun the same archive command to remove abandoned
 temporary files and finish the conversion. Keep original exports, complete inputs
 and verification evidence unchanged. The read-only check runs during
-`npm run check`. It checks generated archives from v9 onward and mixed batches
-from v5 onward. For v5 through v9, each batch contains its own compressed
-source and manifest. The original historical files stay in place.
+`npm run check`. It checks generated archives from v9 onward, mixed batches
+from v5 onward, and the original v6 and v7 cutoff bundles. For v5 through v9,
+each mixed batch contains its own compressed source and manifest. The original
+historical files stay in place.
 
 Every packaged release requires matching preflight and verification records,
 including the release, deployment, package, registry and scheduler identities.

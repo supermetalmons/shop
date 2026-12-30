@@ -37,7 +37,7 @@ test('v5 family inspection uses the source archived with v6 and honors an explic
   assert.deepEqual(explicit.catalog, predecessor);
   assert.equal(explicit.ordinaryCount, 1);
   assert.deepEqual(await inspect(), explicit);
-  await assert.rejects(inspect('--predecessor-source', releaseInput('111k-catalog-v6', 'source.json')), /checksum|does not match|differs/i);
+  await assert.rejects(inspect('--predecessor-source', releaseInput('111k-catalog-v9', 'source.json.gz')), /checksum|does not match|differs/i);
 });
 
 test('v18 painting replay restores the published source order and rejects edits to the added block', async t => {

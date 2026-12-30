@@ -1,6 +1,8 @@
+import { lstatSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { computeRevealCatalogDescriptor } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { computeRevealCatalogDescriptor, sameRevealCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { getRevealCatalogDescriptor } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import { validateRevealCatalogUpdateBatch } from '../../shared/ethereum/revealCatalogUpdate.ts';
 import type { EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../shared/ethereum/revealMaintenance.ts';
 import { withEthereumRevealMaintenance } from '../shared/ethereumRevealMaintenance.ts';
@@ -51,6 +53,21 @@ export async function readRevealCatalogUpdateBundle(directory: string) {
     throw new Error('Frozen target manifest does not reproduce from its source.');
   }
   return { batch, source, predecessorSource };
+}
+
+export async function verifyCutoffArchives(releases: string) {
+  for (const version of [6, 7]) {
+    const directory = join(releases, '111k-catalog-v' + version);
+    const source = join(directory, 'source.json');
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Expected a regular uncompressed cutoff source: ' + source);
+    }
+    const { batch } = await readRevealCatalogUpdateBundle(directory);
+    if (!sameRevealCatalog(getRevealCatalogDescriptor('111k-v' + (version - 1)), batch.predecessor.descriptor) ||
+      !sameRevealCatalog(getRevealCatalogDescriptor('111k-v' + version), batch.target.descriptor)) {
+      throw new Error('Cutoff archive differs from the installed catalog history: ' + directory);
+    }
+  }
 }
 
 export function publicCatalogUpdateResult(result: EthereumRevealCatalogUpdateResult) {

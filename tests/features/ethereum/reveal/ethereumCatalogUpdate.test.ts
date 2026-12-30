@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempDisposableSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { buildRevealAssetCatalog } from '../../../../scripts/ethereum-metadata/assetImport.ts';
 import { ordinaryRevealCatalogSource } from '../../../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
 import { catalogUpdateMain } from '../../../../scripts/ethereum-metadata/catalogUpdateCli.ts';
+import { verifyCutoffArchives } from '../../../../scripts/ethereum-metadata/catalogUpdate.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { validateRevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { revealCatalogUpdateHash, validateRevealCatalogUpdateBatch, type RevealCatalogUpdateBatch } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
@@ -109,10 +114,43 @@ test('current v10 catalog and retained v5 through v9 ancestors are pinned and im
   assert.equal(getRevealCatalog('111k-v999'), undefined);
 });
 
+function cutoffFixture(releases: string) {
+  const directory = join(releases, '111k-catalog-v6');
+  mkdirSync(directory);
+  const frozen = batch();
+  writeFileSync(join(directory, 'batch.json'), JSON.stringify(frozen));
+  writeFileSync(join(directory, 'predecessor-source.json'), JSON.stringify(sample()));
+  return { directory, frozen };
+}
+
 test('catalog history accepts only read-only commands and reports aggregate evidence', async () => {
   for (const command of ['prepare', 'apply', 'promote', 'eligible-eggs', 'cancel']) {
     await assert.rejects(catalogUpdateMain([command, '--bundle', 'unused']), /Usage/);
   }
-  const value = await catalogUpdateMain(['verify', '--bundle', 'releases/111k-catalog-v7']);
-  assert.deepEqual(Object.keys(value).sort(), ['artworks', 'batchId', 'batchSha256', 'verified']);
+  using releases = mkdtempDisposableSync(join(tmpdir(), 'catalog-history-'));
+  const { directory, frozen } = cutoffFixture(releases.path);
+  writeFileSync(join(directory, 'source.json'), JSON.stringify(nextSource()));
+  const verify = () => catalogUpdateMain(['verify', '--bundle', directory]);
+  assert.deepEqual(await verify(), {
+    verified: true, batchId: frozen.batchId, batchSha256: frozen.batchSha256, artworks: frozen.mappings.length,
+  });
+  await assert.rejects(verifyCutoffArchives(releases.path), /differs from the installed catalog history/);
+  writeFileSync(join(directory, 'source.json'), JSON.stringify(nextSource()) + '\n');
+  await assert.rejects(verify, /Frozen catalog source checksum mismatch/);
+});
+
+test('cutoff replay requires a regular source.json even when a gzip bundle verifies', async () => {
+  using releases = mkdtempDisposableSync(join(tmpdir(), 'catalog-history-'));
+  const { directory } = cutoffFixture(releases.path);
+  const source = join(directory, 'source.json');
+  const bytes = JSON.stringify(nextSource());
+  const missing = { message: 'Expected a regular uncompressed cutoff source: ' + source };
+  writeFileSync(source + '.gz', gzipSync(bytes));
+  assert.partialDeepStrictEqual(await catalogUpdateMain(['verify', '--bundle', directory]), { verified: true });
+  await assert.rejects(verifyCutoffArchives(releases.path), missing);
+
+  unlinkSync(source + '.gz');
+  writeFileSync(join(releases.path, 'original.json'), bytes);
+  symlinkSync(join(releases.path, 'original.json'), source);
+  await assert.rejects(verifyCutoffArchives(releases.path), missing);
 });

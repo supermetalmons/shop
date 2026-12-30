@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readCatalogOriginal } from '../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { runCheckoutGit } from '../../../scripts/shared/checkoutGit.ts';
-import { releaseInputs } from '../../../scripts/shared/workerReleaseInputs.ts';
+import { catalogArchiveFixtures, releaseInputs } from '../../../scripts/shared/workerReleaseInputs.ts';
 import { checkReleaseImports, snapshotReleaseSource } from '../../../scripts/shared/workerReleaseSource.mjs';
 
 function write(root: string, path: string, value = path) {
@@ -41,6 +41,10 @@ test('paired snapshots isolate release history while retaining catalog fixtures 
     'public/releases/111k-catalog-v123/source.json',
   ];
   const evidence = ['releases/111k-catalog-v10/preflight/evidence.json', 'releases/111k-catalog-v123/source.json',
+    'releases/111k-catalog-v6/source.json', 'releases/111k-catalog-v7/batch.json', 'releases/111k-catalog-v7/source.json',
+    'releases/111k-catalog-v7/predecessor-source.json', 'releases/111k-catalog-v9/original-input.json',
+    ...Object.keys(catalogArchiveFixtures).flatMap(archive =>
+      ['original-input.json', 'supplied-input.json'].map(name => `releases/${archive}/${name}`)),
     'releases/111k-catalog-v18/supplied-input.json',
     'releases/111k-catalog-v123/source.json.gz', 'releases/111k-catalog-v123/manifest.json.gz', 'releases/unrelated/deployment.json'];
   for (const path of [...required, ...evidence]) write(root, path);

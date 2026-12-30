@@ -17,7 +17,7 @@ import {
 import { prepareMixedPackage, previewMixedPackage } from '../../scripts/ethereum-metadata/stageMixedRelease.ts';
 import { runMixedRelease } from '../../scripts/ethereum-metadata/mixedReleaseRun.ts';
 import { openMixedRun, parseMixedRun } from '../../scripts/ethereum-metadata/mixedReleaseRunJournal.ts';
-import { ordinaryRevealCatalogSource } from '../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
+import { ordinaryRevealCatalogSource, type ArtworkSource } from '../../scripts/ethereum-metadata/ownerHatchingCatalog.ts';
 import { archiveCatalogs, readCatalogArchive } from '../../scripts/ethereum-metadata/catalogArchive.ts';
 import { updateReleaseIndex } from '../../scripts/generateReleaseIndex.ts';
 import { discoverMixedArtifacts } from '../../scripts/shared/ethereumMixedReleaseArtifacts.ts';
@@ -33,6 +33,7 @@ import { mixedAllocationCounts, mixedAllocationHash, mixedReleaseBlockData, mixe
 import { ethereumNetwork } from '../../shared/ethereum/network.ts';
 import type { EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
 import { scheduledJobGroups } from '../../shared/scheduledJobs.ts';
+import { formatCatalogRows } from '../helpers/catalogArchiveInputs.ts';
 
 const { definition: installed, targetCatalog } = getInstalledMixedAllocation('mainnet-toy-wife-machine-v18-20261224');
 const v18Input = releaseInput('111k-catalog-v18', 'original-input.json');
@@ -786,7 +787,9 @@ test('verified archive replay can rebuild a missing installed version but reject
 });
 
 test('historical source files remain immutable and each v5–9 batch has both verified archives', async t => {
-  const previous = releaseInput('111k-catalog-v9', 'source.json.gz');
+  const previous = await readCatalogArchive(releaseInput('111k-catalog-v9', 'source.json.gz'));
+  const source: ArtworkSource = JSON.parse(previous.toString());
+  const entries = Object.entries(source);
   for (const version of [5, 6, 7, 8, 9]) {
     const root = await temporaryRoot(t);
     const releases = join(root, 'releases');
@@ -800,12 +803,12 @@ test('historical source files remain immutable and each v5–9 batch has both ve
       : '111k-catalog-v' + version + (version === 9 ? '/source.json.gz' : '/source.json');
     const original = join(releases, relative);
     const input = join(root, 'input.json');
-    if (version === 8) {
-      const rows = Object.entries(JSON.parse((await readCatalogArchive(previous)).toString()))
-        .filter(([path]) => Number(/^paintings\/([0-9]+)\.png$/.exec(path)?.[1] ?? 0) <= targetCatalog.categories.paintings.count)
-        .map(([path, items]) => '  ' + JSON.stringify(path) + ': [' + (items as unknown[]).map(item => JSON.stringify(item)).join(', ') + ']');
+    if (version >= 6 && version <= 8) {
+      const rows = entries.filter(([path]) =>
+        Number(/^paintings\/([0-9]+)\.png$/.exec(path)?.[1] ?? 0) <= targetCatalog.categories.paintings.count);
+      const bytes = formatCatalogRows(rows.map(([path, items]) => [path, version < 8 ? items.slice(0, 2) : items]));
       await mkdir(archive);
-      await writeFile(original, '{\n' + rows.join(',\n') + '\n}\n');
+      await writeFile(original, bytes);
     } else await cp(join('releases', relative), original);
     const before = sha256(await readFile(original));
     const normalizedSource = (await readCatalogArchive(original)).toString();

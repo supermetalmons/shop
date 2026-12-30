@@ -62,6 +62,13 @@ The runner includes the release index and numbered
 evidence stays in the checkout and changes to it do not invalidate the build.
 Adding undeclared evidence to the build copy fails verification.
 
+Archive tests rebuild historical exports in temporary directories using
+[compressed catalog sources and public metadata](../../tests/helpers/catalogArchiveInputs.ts).
+The original checksums still apply. Keep raw exports out of the paired
+snapshot when the tests can reproduce them. Run `npm run check:catalog-archives`
+in the full checkout to verify the published files, including the v6 and v7
+cutoff bundles.
+
 Both builds, their tests and the D1 checks use that copy. The storefront
 build leaves the checkout's `dist/` untouched. The runner checks for interrupted 111k imports
 in the checkout without copying recovery journals. Only the browser scanner

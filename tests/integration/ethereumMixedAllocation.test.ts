@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { sha256 } from '../../scripts/ethereum-metadata/catalog.ts';
 import { readCatalogArchive } from '../../scripts/ethereum-metadata/catalogArchive.ts';
+import { releaseInput } from '../../scripts/shared/workerReleaseInputs.ts';
 import { buildMixedAllocation, prepareMixedRelease, readPreparedMixedRelease, type MixedReleasePolicy } from '../../scripts/ethereum-metadata/mixedAllocation.ts';
 import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixedAllocation.ts';
 import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
@@ -15,6 +16,7 @@ import { encodeRevealCatalog } from '../../scripts/ethereum-metadata/revealCatal
 import { buildRevealCollectionBlocks } from '../../scripts/ethereum-metadata/collectionBlocks.ts';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, revealCatalogAssetId, revealCatalogAssetOrdinal, type RevealAssetCatalogDescriptor } from '../../shared/ethereum/revealAssetCatalog.ts';
 import catalogHistory from '../../shared/ethereum/revealCatalogHistory.json';
+import { historicalCatalogInputs } from '../helpers/catalogArchiveInputs.ts';
 import { mixedAllocationFixtureSource } from '../helpers/ethereumMixedAllocationSource.ts';
 
 const source = await mixedAllocationFixtureSource();
@@ -92,7 +94,7 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   t.after(() => rm(root, { recursive: true, force: true }));
   const assets = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
   const release = 'releases/111k-catalog-v10';
-  const v9source = 'releases/111k-catalog-v9/source.json.gz';
+  const v9source = releaseInput('111k-catalog-v9', 'source.json.gz');
   for (const path of ['package.json', 'scripts/ethereum-metadata', 'scripts/shared', 'shared',
     release, v9source, 'releases/111k-relic-images-2026-11-11/preflight.json']) {
     await cp(resolve(path), join(root, path), { recursive: true });
@@ -394,8 +396,10 @@ test('mixed preflight validates canonical metadata size and media on the holder 
 });
 
 test('v9 preparation and frozen verification require standalone owner artworks and relics', async t => {
-  const predecessorSource = (await readCatalogArchive('releases/111k-catalog-v9/source.json.gz')).toString('utf8');
-  const withRelics = await readFile(resolve('releases/111k-catalog-v9/original-input.json'), 'utf8');
+  const predecessorSource = (await readCatalogArchive(releaseInput('111k-catalog-v9', 'source.json.gz'))).toString('utf8');
+  const { original: withRelics } = historicalCatalogInputs(9, predecessorSource);
+  const normalization = JSON.parse(await readFile(releaseInput('111k-catalog-v9', 'source-normalization.json'), 'utf8'));
+  assert.equal(sha256(withRelics), normalization.originalSha256);
   const drowee = ownerSupplement.batches.find(batch => batch.id === 'drowee-2026-11-13')!;
   const additions = Object.fromEntries(drowee.artworks.map(art => [
     `animated/${art.assetId}.png`, [art.width, art.height, art.collectionBlock],
