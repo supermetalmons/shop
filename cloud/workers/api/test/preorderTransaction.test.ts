@@ -12,7 +12,7 @@ import {
   type Connection,
   type VersionedTransactionResponse,
 } from '@solana/web3.js';
-import { decodePreorderAssetAccount } from '../../../../shared/preorderAssetAccount.ts';
+import { decodePreorderAssetAccount } from '../../../../scripts/shared/preorderAssetAccount.ts';
 import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS } from '../../../../shared/preorders.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import {

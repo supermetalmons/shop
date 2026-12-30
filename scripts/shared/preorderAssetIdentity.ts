@@ -1,12 +1,20 @@
-import type { DeploymentRegistryDrop } from './deploymentRegistry.js';
-import { normalizeDropBase, type SolanaCluster } from './deploymentCore.js';
-import { resolveDropInventoryManifest } from './dropInventoryManifest.js';
-import { resolveDropMaxFigureId } from './dropFigureIds.js';
-import { isPreorderCardId, preorderMetadataUri, type PreorderAsset, type PreorderConfig } from './preorders.js';
+import type { DeploymentRegistryDrop } from '../../shared/deploymentRegistry.ts';
+import { normalizeDropBase, type SolanaCluster } from '../../shared/deploymentCore.ts';
+import { resolveDropInventoryManifest } from '../../shared/dropInventoryManifest.ts';
+import { resolveDropMaxFigureId } from '../../shared/dropFigureIds.ts';
+import { isPreorderCardId, preorderMetadataUri, type PreorderAsset, type PreorderConfig } from '../../shared/preorders.ts';
 
 type PublicPreorderDrop = Pick<DeploymentRegistryDrop,
   'dropId' | 'dropFamily' | 'solanaCluster' | 'collectionMint' | 'metadataBase' | 'metadataPathFormat' |
   'figureNamePrefix' | 'maxSupply' | 'itemsPerBox' | 'operationsConfig' | 'inventoryManifest'>;
+
+export function preorderIdFromMetadataUri(config: PreorderConfig, uri: string): number | null {
+  if (!uri.startsWith(config.metadataBase)) return null;
+  const suffix = uri.slice(config.metadataBase.length);
+  if (!/^[1-9]\d*\.json$/.test(suffix)) return null;
+  const id = Number(suffix.slice(0, -5));
+  return isPreorderCardId(id) ? id : null;
+}
 
 export function preorderCardMetadata(args: {
   config: PreorderConfig;

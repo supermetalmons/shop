@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEPLOYMENT_DROPS } from '../../../shared/deploymentRegistry.ts';
-import { getPreorderConfig, preorderMetadataUri } from '../../../shared/preorders.ts';
 import { miNoteDropFixture } from '../../helpers/miNoteDropFixture.ts';
 
 const drop = miNoteDropFixture();
@@ -11,7 +10,6 @@ const { resolveAppRoute } = await import('../../../src/routes.ts');
 const { FRONTEND_DROPS } = await import('../../../src/config/deployment.ts');
 const { normalizeBoxDisplayImage, normalizeCertificateDisplayImage, normalizeFigureDisplayImage,
   resolveDropContent } = await import('../../../src/lib/dropContent.ts');
-const preorder = getPreorderConfig(drop.dropId)!;
 
 function asset(uri: string) {
   return {
@@ -40,11 +38,11 @@ test('registered Mi Note drops use their own mainnet and devnet configurations',
   }
 });
 
-test('a shared Mi Note collection distinguishes unchanged preorders, cards, packs, and receipts', () => {
-  assert.equal(transformShopInventoryItem(asset(preorderMetadataUri(preorder, 1)), 'devnet')?.kind, 'preorder');
+test('the Mi Note collection identifies cards, packs and receipts by canonical metadata', () => {
   for (const [file, kind, name, idField, id] of [
     ['b628', 'box', 'Pack #628', 'boxId', '628'],
     ['b704', 'box', 'Pack #704', 'boxId', '704'],
+    ['f1', 'dude', 'Card #1', 'dudeId', 1],
     ['f1401', 'dude', 'Card #1401', 'dudeId', 1401],
     ['f1430', 'dude', 'Card #1430', 'dudeId', 1430],
     ['rb704', 'certificate', 'Pack #704 Receipt', 'boxId', '704'],
@@ -59,11 +57,8 @@ test('a shared Mi Note collection distinguishes unchanged preorders, cards, pack
   }
 });
 
-test('shared-collection regular metadata never admits malformed preorder or noncanonical drop URIs', () => {
-  for (const suffix of ['0.json', '01.json', '1401.json', '1431.json', 'f1.json', 'b1.json', 'rb1.json', 'rf1.json',
-    '1.json?x=1', '1.json#x', '../1.json']) {
-    assert.equal(transformShopInventoryItem(asset(`${preorder.metadataBase}${suffix}`), 'devnet'), null, suffix);
-  }
+test('Mi Note inventory rejects noncanonical metadata and the wrong network', () => {
+  assert.equal(transformShopInventoryItem(asset('https://cdn.lil.org/nft/mi_note_cards/preorder/json/1.json'), 'devnet'), null);
   for (const suffix of ['b0.json', 'b01.json', 'b705.json', 'rb705.json', 'f1431.json', 'rf1431.json',
     'b1.json?x=1', 'f1.json#x', 'B1.json', 'f1.0.json', '../f1.json', 'f9007199254740992.json']) {
     assert.equal(transformShopInventoryItem(asset(`${drop.metadataBase}/${suffix}`), 'devnet'), null, suffix);
@@ -71,7 +66,6 @@ test('shared-collection regular metadata never admits malformed preorder or nonc
   assert.equal(transformShopInventoryItem(asset('https://example.com/b1.json'), 'devnet'), null);
   assert.equal(transformShopInventoryItem(asset(`${drop.metadataBase}/b1.json`), 'mainnet-beta'), null);
   assert.equal(transformShopInventoryItem(asset(`${drop.metadataBase}/b1.json`)), null);
-  assert.equal(transformShopInventoryItem({ ...asset(preorderMetadataUri(preorder, 1)), interface: 'V1_NFT' }, 'devnet'), null);
 });
 
 test('pending opens from operations config B resolve to the logical drop and mint config A is rejected', () => {

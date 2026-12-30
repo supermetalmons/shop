@@ -5,8 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PublicKey } from '@solana/web3.js';
 import { DEPLOYMENT_DROPS, type DeploymentRegistryDrop } from '../../shared/deploymentRegistry.ts';
-import { dasAssetKind } from '../../shared/dasAsset.ts';
-import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS, preorderMetadataUri } from '../../shared/preorders.ts';
+import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS } from '../../shared/preorders.ts';
 import { canDeliverItemKind } from '../../shared/shipping.ts';
 import { setupFrontendDom } from '../helpers/frontendDom.ts';
 import { miNoteDropFixture } from '../helpers/miNoteDropFixture.ts';
@@ -51,7 +50,6 @@ const { resolveFrontendDropByPath } = await import('../../src/lib/dropConfig.ts'
 const { getFrontendDrop } = await import('../../src/config/deployment.ts');
 const { getApiDrop } = await import('../../cloud/workers/api/src/dropConfig.ts');
 const { transformShopInventoryItem } = await import('../../shared/shopDomain.ts');
-const { resolveClaimedPreorderAsset } = await import('../../shared/preorderAssetIdentity.ts');
 const { useShopDrop } = await import('../../src/shop/useShopDrop.ts');
 const { shouldFetchMintProgress } = await import('../../src/hooks/useMintProgress.ts');
 const { ShopPurchaseSection } = await import('../../src/shop/ui/ShopPurchaseSection.tsx');
@@ -132,27 +130,16 @@ for (const [label, wallet] of [
   });
 }
 
-test('registering mainnet preserves original preorders and rejects shipping them', () => {
-  const owner = new PublicKey(new Uint8Array(32).fill(72)).toBase58();
-  const address = new PublicKey(new Uint8Array(32).fill(73)).toBase58();
-  const original = { address, collection: preorder.collection, name: 'Preorder #1', uri: preorderMetadataUri(preorder, 1) };
-  const asset = {
-    id: address,
-    interface: 'MplCoreAsset',
-    burnt: false,
-    ownership: { owner },
-    grouping: [{ group_key: 'collection', group_value: preorder.collection }],
-    content: { json_uri: original.uri, metadata: { name: original.name } },
-  };
-  const item = transformShopInventoryItem(asset, 'mainnet-beta');
-  assert.equal(item?.kind, 'preorder');
-  assert.equal(item?.preorderId, 1);
-  assert.equal(item?.dropId, mainnetDrop.dropId);
-  assert.equal(canDeliverItemKind(mainnetDrop.dropFamily, item!.kind), false);
-  assert.deepEqual(resolveClaimedPreorderAsset({
-    config: preorder, cluster: 'mainnet-beta', claim: { id: 1, address }, actual: original, publicDrop: mainnetDrop,
-  }), { kind: 'preorder', id: 1 });
-  assert.equal(dasAssetKind(asset, { metadataNameMode: 'string-only' }), null);
-  assert.equal(preorder.enabled, true);
-  assert.equal(preorder.checkoutEnabled, false);
+test('early and pack-issued Mi Note cards are equally deliverable', () => {
+  for (const id of [5, 1430]) {
+    const item = transformShopInventoryItem({
+      id: `asset-${id}`, interface: 'MplCoreAsset', burnt: false,
+      grouping: [{ group_key: 'collection', group_value: mainnetDrop.collectionMint }],
+      content: { json_uri: `${mainnetDrop.metadataBase}/f${id}.json` },
+    }, 'mainnet-beta');
+    assert.equal(item?.kind, 'dude');
+    assert.equal(item?.dudeId, id);
+    assert.equal(item?.dropId, mainnetDrop.dropId);
+    assert.equal(canDeliverItemKind(mainnetDrop.dropFamily, item!.kind), true);
+  }
 });

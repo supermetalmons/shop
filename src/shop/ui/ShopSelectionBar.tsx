@@ -14,7 +14,6 @@ type ShopSelectionBarProps = Pick<ShopInventorySelection,
   | 'canViewSelected'
   | 'canOpenSelected'
   | 'canShipSelected'
-  | 'hasPreorderSelected'
   | 'selectedBox'
 > & {
   clearSelection: () => void;
@@ -154,18 +153,6 @@ function ViewButton({ onClick, disabled }: { onClick: () => void; disabled?: boo
   );
 }
 
-function PreorderSelectionBar({ canViewSelected, handleViewSelectedItem, viewDisabled, ...panel }: SelectionPanelProps & Pick<ShopSelectionBarProps, 'canViewSelected' | 'handleViewSelectedItem' | 'viewDisabled'>) {
-  return (
-    <SelectionPanel {...panel}>
-      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} disabled={viewDisabled} />}
-      <button type="button" className="selection-panel__ship" disabled>
-        <FaPlane aria-hidden="true" focusable="false" size={16} />
-        <span>Soon</span>
-      </button>
-    </SelectionPanel>
-  );
-}
-
 export function ShopSelectionBar({
   selectedCount,
   selectedPreview,
@@ -173,7 +160,6 @@ export function ShopSelectionBar({
   canViewSelected,
   canOpenSelected,
   canShipSelected,
-  hasPreorderSelected,
   selectedBox,
   clearSelection,
   handleViewSelectedItem,
@@ -187,7 +173,6 @@ export function ShopSelectionBar({
   openActionLabelForDropId,
 }: ShopSelectionBarProps) {
   const panel = { selectedCount, selectedPreview, selectedOverflow, clearSelection };
-  if (hasPreorderSelected) return <PreorderSelectionBar {...panel} canViewSelected={canViewSelected} handleViewSelectedItem={handleViewSelectedItem} viewDisabled={viewDisabled} />;
   return (
     <SelectionPanel {...panel}>
       {canViewSelected && <ViewButton onClick={handleViewSelectedItem} disabled={viewDisabled} />}

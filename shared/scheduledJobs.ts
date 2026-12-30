@@ -13,7 +13,6 @@ export const scheduledJobGroups = Object.freeze({
   shippedNotifications: 'commerce',
   receiptClaims: 'commerce',
   receiptClaimNotifications: 'commerce',
-  preorders: 'commerce',
   ethereum: 'commerce',
   dmxRedemptions: 'commerce',
   passkeyMints: 'commerce',

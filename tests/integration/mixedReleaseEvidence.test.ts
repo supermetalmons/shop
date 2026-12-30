@@ -273,14 +273,14 @@ test('the original schedule and proof survive new job lists and acknowledged off
   const { verify, input, dependencies } = fixture(mainnet, root);
   const observation = await verify();
   assert.deepEqual(observation.schedule, scheduledJobGroups);
-  const schedule = { ops: 'independent', ethereumReveal: 'independent', retiredJob: 'independent', orders: 'commerce' };
-  const checkpoint = { ...observation, schedule, jobCount: 4 };
+  const schedule = { ...observation.schedule, preorders: 'commerce' };
+  const checkpoint = { ...observation, schedule, jobCount: observation.jobCount + 1 };
   const frozen = JSON.stringify(checkpoint, null, 2) + '\n';
   const path = input.journal + '.verified.json';
   await writeFile(path, frozen, { mode: 0o600 });
   const observed = verifiedObservation.parse(JSON.parse(await readFile(path, 'utf8')));
   assert.throws(() => verifiedObservation.parse({ ...checkpoint, readyListMatched: undefined }), /readyListMatched/);
-  for (const change of [{ jobCount: 3 }, { commercePaused: true }, { schedule: { ...schedule, ethereumReveal: 'commerce' } }]) {
+  for (const change of [{ jobCount: observation.jobCount }, { commercePaused: true }, { schedule: { ...schedule, ethereumReveal: 'commerce' } }]) {
     assert.throws(() => verifiedObservation.parse({ ...checkpoint, ...change }), /Scheduler job count/);
   }
   await saveReleaseProof(input.journal, mainnet.batchId, input.expectedRevision, observed, dependencies.proofQuery);

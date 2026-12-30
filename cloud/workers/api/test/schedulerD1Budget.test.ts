@@ -71,7 +71,7 @@ test('idle scheduler consolidates Commerce reads while preserving recovery and 1
       event: 'stripe_fulfillment_reconciliation_completed', candidates: 0, enqueued: 0, failed: 0,
     }]);
     const paged = jobs.filter(entry => entry.stopReason === 'drained');
-    assert.equal(paged.length, 7);
+    assert.equal(paged.length, 6);
     assert.ok(paged.every(entry => entry.inspected === 0 && entry.hasMore === false));
     assert.equal(scans.length, 1);
     assert.equal(scans[0].address, contract);
@@ -83,6 +83,7 @@ test('idle scheduler consolidates Commerce reads while preserving recovery and 1
     const updated = ops.prepare('SELECT deployment_id FROM ethereum_reveal_deployments WHERE updated_at_ms > 1 ORDER BY deployment_id').all();
     assert.deepEqual(updated.map(row => row.deployment_id), watched);
     const statements = calls.flatMap(call => call.statements);
+    assert.ok(statements.every(sql => !sql.includes('commerce_preorder_')));
     assert.equal(statements.filter(sql => sql.includes('FROM passkey_nfc_claims')).length, 2);
     assert.ok(statements.some(sql => sql.includes('FROM passkey_transfer_intents') && sql.includes('reconcile_at_ms')));
     assert.ok(statements.some(sql => sql.includes('FROM ethereum_reveal_deployments')));

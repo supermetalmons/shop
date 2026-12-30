@@ -746,12 +746,6 @@ button.clear-card-reveal-overlay__retry:focus-visible {
     var(--receipt-return-outline-color, var(--receipt-outline-color));
 }
 
-.receipt-viewer-overlay--preorder img.receipt-viewer-overlay__image {
-  width: auto;
-  height: auto;
-  border-radius: var(--interactive-card-radius);
-}
-
 .receipt-viewer-overlay__controls {
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(14px, 3.2svh, 34px));

@@ -5,8 +5,8 @@ import { Keypair } from '@solana/web3.js';
 import miNoteCatalog from '../../../../mi_note_cards.json';
 import { getPreorderConfig, PREORDER_CONFIGS } from '../../../../shared/preorders.ts';
 import { PREORDER_CARD_IDS } from '../../../../shared/preorderCardIds.generated.ts';
-import { handlePreorderRequest, reconcilePendingPreorders } from '../src/preorders.ts';
-import { PreorderStore, listPreorderInventoryAssets, listRecentPreorderInventoryAssets, publicPreorder } from '../src/preorderStore.ts';
+import { handlePreorderRequest } from '../src/preorders.ts';
+import { PreorderStore, publicPreorder } from '../src/preorderStore.ts';
 import { MiNoteAuthError } from '../src/miNoteAuth.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { loadMiNoteEligibility } from '../src/miNoteEligibility.ts';
@@ -167,7 +167,7 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
     assert.deepEqual(h.counts(), { prepares: 1, authorizations: 0, sends: 0 });
   });
 
-  test(`${preorderId} unsigned reservations expire normally after checkout closes`, async t => {
+  test(`${preorderId} a status request expires unsigned reservations after checkout closes`, async t => {
     const h = harness();
     t.after(() => h.database.close());
     const config = getPreorderConfig(preorderId)!;
@@ -176,16 +176,18 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
     Object.assign(config, { checkoutEnabled: false });
     h.time(order.expiresAtMs);
     const unexpected = t.mock.fn(async () => { assert.fail('Unsigned expiry must not sign or broadcast.'); });
-    assert.partialDeepStrictEqual(await reconcilePendingPreorders(h.env, new AbortController().signal, {
-      ...h.deps, prepare: unexpected, authorize: unexpected, blockhashValid: unexpected, probe: unexpected, send: unexpected,
-    }), { attempted: 1, completed: 1, deferred: 0, skipped: 0, failed: 0 });
+    const result = await h.call('status', { preorderId, orderId: order.orderId }, {
+      prepare: unexpected, authorize: unexpected, blockhashValid: unexpected, probe: unexpected, send: unexpected,
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.order.status, 'expired');
     assert.equal(unexpected.mock.callCount(), 0);
     assert.equal((await h.store.get(order.orderId))!.status, 'expired');
     assert.deepEqual(await h.store.claims(config.cluster, config.collection), []);
     assert.equal((await h.call('status', { preorderId, orderId: order.orderId })).body.order.status, 'expired');
   });
 
-  test(`${preorderId} closed checkout preserves submitted retries, recovery, and purchased inventory`, async t => {
+  test(`${preorderId} closed checkout preserves submitted retries, recovery and permanent claims`, async t => {
     const h = harness();
     t.after(() => h.database.close());
     const config = getPreorderConfig(preorderId)!;
@@ -208,17 +210,17 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
     const recoveries = await h.call('status', { preorderId, includeRecoveries: true });
     assert.equal(recoveries.status, 200);
     assert.deepEqual(recoveries.body.recoveries.map((order: { orderId: string }) => order.orderId), [orderId]);
-    assert.deepEqual((await listPreorderInventoryAssets(h.db, BUYER)).map(asset => asset.id), [1]);
+    assert.deepEqual(recoveries.body.recoveries[0].assets, prepared.body.order.assets);
     h.outcome('finalized');
-    h.time(20_000);
-    assert.partialDeepStrictEqual(await reconcilePendingPreorders(h.env, new AbortController().signal, h.deps),
-      { attempted: 1, completed: 1, deferred: 0, skipped: 0, failed: 0 });
+    const finalized = await h.call('status', { preorderId, orderId });
+    assert.equal(finalized.status, 200);
+    assert.equal(finalized.body.order.status, 'succeeded');
     const succeeded = (await h.store.get(orderId))!;
     const terminalRetry = await h.call('submit', { preorderId, orderId, transactionBase64: 'different-request-bytes' });
     assert.equal(terminalRetry.status, 200);
     assert.equal(terminalRetry.body.order.status, 'succeeded');
     assert.deepEqual(await h.store.get(orderId), succeeded);
-    assert.deepEqual((await listPreorderInventoryAssets(h.db, BUYER)).map(asset => asset.id), [1]);
+    assert.deepEqual(succeeded.assets, prepared.body.order.assets);
     assert.deepEqual((await h.store.claims(config.cluster, config.collection)).map(claim => claim.status), ['preordered']);
     const availability = await h.call('availability', { preorderId });
     assert.equal(availability.body.items.find((item: { id: number }) => item.id === 1).status, 'preordered');
@@ -1092,109 +1094,22 @@ test('the first broadcast precedes recovery probes and survives a failed probe',
   assert.equal(h.counts().prepares, 1);
 });
 
-test('status polling and scheduled recovery broadcast persisted submissions after a crash', async () => {
-  for (const recovery of ['status', 'scheduled']) {
-    const h = harness();
-    const prepared = await h.prepare();
-    const order = (await h.store.get(prepared.body.order.orderId))!;
-    await h.store.submit(order, { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
-    h.time(3000);
-    assert.equal(h.counts().sends, 0);
-    if (recovery === 'status') {
-      const result = await h.call('status', { preorderId: config.preorderId, orderId: order.orderId });
-      assert.equal(result.body.order.status, 'submitted');
-    } else {
-      await reconcilePendingPreorders(h.env, new AbortController().signal, h.deps);
-    }
-    assert.equal(h.counts().sends, 1);
-    assert.equal((await h.store.get(order.orderId))!.signedTransaction, 'fully-signed');
-    assert.equal(h.counts().prepares, 1);
-    assert.equal(h.counts().authorizations, 0);
-  }
-});
-
-test('scheduled recovery drains expired disabled reservations before processing other collections', async (t) => {
-  const h = harness();
-  t.after(() => { Object.assign(config, { enabled: true }); h.database.close(); });
-  const prepared = await h.prepare([1]);
-  const template = (await h.store.get(prepared.body.order.orderId))!;
-  for (let id = 2; id <= 20; id += 1) {
-    await h.store.reserve({ ...template, orderId: crypto.randomUUID(), requestId: crypto.randomUUID(),
-      buyer: `buyer-${id}`, cardIds: [id], assets: [{ id, address: `asset-${id}` }] });
-  }
-  const mainnet = getPreorderConfig('mi_note_cards')!;
-  const active = await h.store.reserve({ ...template, orderId: crypto.randomUUID(), requestId: crypto.randomUUID(),
-    preorderId: mainnet.preorderId, cluster: mainnet.cluster, collection: mainnet.collection });
-  const submitted = await h.store.submit(active, { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
-  await h.store.defer(submitted, 120_000);
-  h.time(200_000);
-  h.outcome('finalized');
-  Object.assign(config, { enabled: false });
-
-  assert.deepEqual(await reconcilePendingPreorders(h.env, new AbortController().signal, h.deps), {
-    attempted: 20, completed: 20, deferred: 0, skipped: 0, failed: 0,
-    inspected: 20, pages: 3, stopReason: 'item-limit', hasMore: true, oldestDueAgeMs: 65_000,
-  });
-  assert.deepEqual(await h.store.claims(config.cluster, config.collection), []);
-  assert.equal(h.database.prepare("SELECT COUNT(*) AS count FROM commerce_preorder_orders WHERE status = 'expired'").get()!.count, 20);
-  assert.equal((await h.store.get(active.orderId))!.status, 'submitted');
-  assert.partialDeepStrictEqual(await reconcilePendingPreorders(h.env, new AbortController().signal, h.deps), { attempted: 1, completed: 1, deferred: 0, skipped: 0, failed: 0 });
-  assert.equal((await h.store.get(active.orderId))!.status, 'succeeded');
-});
-
-test('preorder due pages use the indexed timestamp and order ID cursor', async (t) => {
+test('an explicit status request broadcasts a persisted submission after a crash', async t => {
   const h = harness();
   t.after(() => h.database.close());
-  const prepared = await h.prepare([1]);
-  const template = (await h.store.get(prepared.body.order.orderId))!;
-  const orders = [template];
-  for (let id = 2; id <= 4; id += 1) {
-    orders.push(await h.store.reserve({ ...template, orderId: crypto.randomUUID(), requestId: crypto.randomUUID(),
-      buyer: `buyer-${id}`, cardIds: [id], assets: [{ id, address: `asset-${id}` }] }));
-  }
-  const sorted = orders.map((order) => order.orderId).sort();
-  const dueAtMs = template.expiresAtMs;
-  const first = await h.store.due(dueAtMs, 2);
-  assert.deepEqual(first.candidates.map(({ order, nextCheckAtMs }) => [order.orderId, nextCheckAtMs]),
-    sorted.slice(0, 2).map((orderId) => [orderId, dueAtMs]));
-  assert.equal(first.hasMore, true);
-  const prepare = h.db.prepare.bind(h.db);
-  let sql = '';
-  t.mock.method(h.db, 'prepare', (query: string) => { sql = query; return prepare(query); });
-  const next = await h.store.due(dueAtMs, 2, { nextCheckAtMs: dueAtMs, orderId: sorted[1] });
-  assert.deepEqual(next.candidates.map(({ order }) => order.orderId), sorted.slice(2));
-  assert.equal(next.hasMore, false);
-  const plan = JSON.stringify(h.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(dueAtMs, dueAtMs, sorted[1], 3));
-  assert.match(plan, /SEARCH commerce_preorder_orders USING INDEX commerce_preorder_reconciliation/);
-  assert.doesNotMatch(plan, /TEMP B-TREE/);
+  const prepared = await h.prepare();
+  const order = (await h.store.get(prepared.body.order.orderId))!;
+  await h.store.submit(order, { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
+  h.time(3000);
+  assert.equal(h.counts().sends, 0);
+  const result = await h.call('status', { preorderId: config.preorderId, orderId: order.orderId });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.order.status, 'submitted');
+  assert.equal((await h.store.get(order.orderId))!.signedTransaction, 'fully-signed');
+  assert.deepEqual(h.counts(), { prepares: 1, authorizations: 0, sends: 1 });
 });
 
-test('preorder reconciliation fixes its due cutoff before processing multiple pages', async (t) => {
-  const h = harness();
-  t.after(() => h.database.close());
-  const prepared = await h.prepare([1]);
-  const template = (await h.store.get(prepared.body.order.orderId))!;
-  const orders = [template];
-  for (let id = 2; id <= 10; id += 1) {
-    orders.push(await h.store.reserve({ ...template, orderId: crypto.randomUUID(), requestId: crypto.randomUUID(),
-      buyer: `buyer-${id}`, cardIds: [id], assets: [{ id, address: `asset-${id}` }],
-      expiresAtMs: template.expiresAtMs + (id === 10 ? 1 : 0) }));
-  }
-  const future = orders[9];
-  h.time(template.expiresAtMs);
-  const finish = PreorderStore.prototype.finish;
-  t.mock.method(PreorderStore.prototype, 'finish', async function (this: PreorderStore, ...args: Parameters<typeof finish>) {
-    h.time(template.expiresAtMs + 1000);
-    return finish.apply(this, args);
-  });
-  const result = await reconcilePendingPreorders(h.env, new AbortController().signal, h.deps);
-  assert.equal(result.completed, 9);
-  assert.equal(result.pages, 2);
-  assert.equal(result.hasMore, false);
-  assert.equal((await h.store.get(future.orderId))!.status, 'prepared');
-});
-
-test('scheduled recovery keeps disabled submitted reservations after their original expiry', async (t) => {
+test('status on a disabled collection preserves submitted reservations after their original expiry', async (t) => {
   const h = harness();
   t.after(() => { Object.assign(config, { enabled: true }); h.database.close(); });
   const prepared = await h.prepare();
@@ -1203,116 +1118,14 @@ test('scheduled recovery keeps disabled submitted reservations after their origi
   h.time(200_000);
   Object.assign(config, { enabled: false });
   const unexpected = t.mock.fn(async () => { assert.fail('Disabled collections must not perform on-chain work.'); });
-  await assert.rejects(reconcilePendingPreorders(h.env, new AbortController().signal, {
-    ...h.deps, probe: unexpected, send: unexpected, blockhashValid: unexpected,
-  }), AggregateError);
+  const result = await h.call('status', { preorderId: config.preorderId, orderId: submitted.orderId }, {
+    probe: unexpected, send: unexpected, blockhashValid: unexpected,
+  });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error.code, 'failed-precondition');
   assert.equal(unexpected.mock.callCount(), 0);
   assert.equal((await h.store.get(submitted.orderId))!.status, 'submitted');
   assert.equal((await h.store.claims(config.cluster, config.collection))[0]?.orderId, submitted.orderId);
-});
-
-test('cancelled scheduled recovery still discovers due orders before checking cancellation', async (t) => {
-  const h = harness();
-  t.after(() => h.database.close());
-  const cancellation = new Error('cancelled');
-  const due = PreorderStore.prototype.due;
-  const queries: number[] = [];
-  const summaries: unknown[] = [];
-  t.mock.method(PreorderStore.prototype, 'due', async function (this: PreorderStore, nowMs: number) {
-    queries.push(nowMs);
-    return due.call(this, nowMs);
-  });
-  const options = { ...h.deps, onResult: (result: unknown) => { summaries.push(result); } };
-  assert.partialDeepStrictEqual(await reconcilePendingPreorders(h.env, AbortSignal.abort(cancellation), options),
-    { attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 });
-  const prepared = await h.prepare();
-  const dueAtMs = (await h.store.get(prepared.body.order.orderId))!.expiresAtMs;
-  h.time(dueAtMs);
-  await assert.rejects(reconcilePendingPreorders(h.env, AbortSignal.abort(cancellation), options),
-    (error: unknown) => error === cancellation);
-  assert.deepEqual(queries, [1000, dueAtMs]);
-  assert.equal(summaries.length, 2);
-  assert.partialDeepStrictEqual(summaries, [
-    { attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
-    { attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
-  ]);
-});
-
-for (const discovery of ['empty', 'candidate', 'failure'] as const) {
-  test(`preorder recovery awaits initial ${discovery} discovery after cancellation`, async (t) => {
-    const h = harness();
-    const discoveryGate = gate();
-    t.after(() => { discoveryGate.resolve(); h.database.close(); });
-    if (discovery === 'candidate') {
-      const prepared = await h.prepare();
-      h.time((await h.store.get(prepared.body.order.orderId))!.expiresAtMs);
-    }
-    const controller = new AbortController();
-    const cancellation = new Error('cancelled during discovery');
-    const queryFailure = new Error('discovery failed');
-    const due = PreorderStore.prototype.due;
-    t.mock.method(PreorderStore.prototype, 'due', async function (this: PreorderStore, ...args: Parameters<typeof due>) {
-      const page = await due.apply(this, args);
-      await discoveryGate.enter();
-      if (discovery === 'failure') throw queryFailure;
-      return page;
-    });
-    const pass = reconcilePendingPreorders(h.env, controller.signal, h.deps);
-    let settled = false;
-    void pass.then(() => { settled = true; }, () => { settled = true; });
-    await discoveryGate.started;
-    controller.abort(cancellation);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(settled, false);
-    discoveryGate.resolve();
-    if (discovery === 'empty') assert.equal((await pass).attempted, 0);
-    else await assert.rejects(pass, (error: unknown) => error === (discovery === 'failure' ? queryFailure : cancellation));
-    assert.equal(h.counts().sends, 0);
-  });
-}
-
-test('scheduled recovery awaits failed-order deferral without replacing the processing failure', async (t) => {
-  const h = harness();
-  const deferral = gate();
-  t.after(() => { deferral.resolve(); h.database.close(); });
-  const firstPrepared = await h.prepare([1]);
-  const first = await h.store.submit((await h.store.get(firstPrepared.body.order.orderId))!,
-    { transactionBase64: 'first-signed', signature: 'first-signature' }, 2000);
-  h.wallet(OTHER);
-  const secondPrepared = await h.prepare([2]);
-  const second = await h.store.submit((await h.store.get(secondPrepared.body.order.orderId))!,
-    { transactionBase64: 'second-signed', signature: 'second-signature' }, 2000);
-  const failure = new Error('probe failed');
-  const probes: string[] = [];
-  const summaries: unknown[] = [];
-  t.mock.method(PreorderStore.prototype, 'due', async () => ({
-    candidates: [first, second].map((order) => ({ order, nextCheckAtMs: 2000 })), hasMore: false,
-  }));
-  t.mock.method(PreorderStore.prototype, 'defer', async (order: typeof first) => {
-    assert.equal(order.orderId, first.orderId);
-    await deferral.enter();
-    throw new Error('deferral failed');
-  });
-  const pass = reconcilePendingPreorders(h.env, new AbortController().signal, {
-    ...h.deps,
-    probe: async ({ signature }) => {
-      probes.push(signature);
-      if (signature === first.signature) throw failure;
-      return { status: 'finalized', slot: 550 };
-    },
-    onResult: (result) => { summaries.push(result); },
-  });
-  const rejected = assert.rejects(pass, (error: unknown) => error instanceof AggregateError &&
-    error.message === 'Preorder reconciliation failed.' && error.errors.length === 1 && error.errors[0] === failure);
-  await deferral.started;
-  assert.deepEqual(probes, [first.signature]);
-  assert.deepEqual(summaries, []);
-  deferral.resolve();
-  await rejected;
-  assert.deepEqual(probes, [first.signature, second.signature]);
-  assert.equal((await h.store.get(second.orderId))!.status, 'succeeded');
-  assert.equal(summaries.length, 1);
-  assert.partialDeepStrictEqual(summaries, [{ attempted: 2, completed: 1, deferred: 0, skipped: 0, failed: 1 }]);
 });
 
 test('an uncertain first broadcast retains its transaction for status retry', async () => {
@@ -1329,7 +1142,7 @@ test('an uncertain first broadcast retains its transaction for status retry', as
   assert.deepEqual(h.counts(), { prepares: 1, authorizations: 1, sends: 1 });
 });
 
-for (const cardIds of [[1398, 1399, 1400], [1400, 1409, 1410], [1411, 1412, 1413], [1414, 1415, 1416], [1417, 1418, 1419], [1420, 1425, 1430]]) test(`finalized success consumes cards ${cardIds.join(', ')} and exposes recent assets for verified inventory recovery`, async () => {
+for (const cardIds of [[1398, 1399, 1400], [1400, 1409, 1410], [1411, 1412, 1413], [1414, 1415, 1416], [1417, 1418, 1419], [1420, 1425, 1430]]) test(`finalized success consumes cards ${cardIds.join(', ')} and preserves the original assets`, async () => {
   const h = harness();
   const prepared = await h.prepare(cardIds);
   assert.equal(prepared.status, 200);
@@ -1346,7 +1159,7 @@ for (const cardIds of [[1398, 1399, 1400], [1400, 1409, 1410], [1411, 1412, 1413
   assert.equal((await h.prepare([cardIds[0]])).status, 409);
   assert.throws(() => h.database.exec('DELETE FROM commerce_preorder_claims'), /permanent/);
   assert.throws(() => h.database.exec('DELETE FROM commerce_preorder_orders'), /permanent/);
-  assert.deepEqual((await listPreorderInventoryAssets(h.db, BUYER)).map((asset) => asset.id), cardIds);
+  assert.deepEqual(result.body.order.assets, prepared.body.order.assets);
 });
 
 test('finalized failure or expiry releases claims but retains transaction history', async () => {
@@ -1735,47 +1548,3 @@ for (const preorderId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     });
   }
 }
-
-test('bounded preorder inventory candidates prioritize requested older assets without losing confirmation evidence', async context => {
-  let recentReads = 0;
-  let requestedReads = 0;
-  const h = harness({ observeCall(call) {
-    if (call.method !== 'all') return;
-    if (call.sql.includes('ORDER BY preorder.created_at_ms DESC LIMIT 15')) recentReads += 1;
-    if (call.sql.includes('json_each(?) AS expected')) requestedReads += 1;
-  } });
-  context.after(() => h.database.close());
-  const orders = [];
-  for (let id = 1; id <= 17; id += 1) {
-    h.time(1000 + id);
-    const prepared = await h.prepare([id]);
-    const submitted = await h.store.submit((await h.store.get(prepared.body.order.orderId))!,
-      { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1000 + id);
-    orders.push(await h.store.confirm(submitted, 500 + id, 1000 + id));
-  }
-  const recent = await listPreorderInventoryAssets(h.db, BUYER);
-  assert.equal(recent.length, 15);
-  assert.equal(recent.some((asset) => asset.id === 1), false);
-  const requested = await listPreorderInventoryAssets(h.db, BUYER, [orders[0].assets[0].address]);
-  assert.equal(requested.length, 15);
-  assert.deepEqual(requested[0], { ...orders[0].assets[0], preorderId: config.preorderId, status: 'submitted', confirmedSlot: 501 });
-  const batches = [
-    [orders[0].assets[0].address, orders[16].assets[0].address, orders[0].assets[0].address],
-    [orders[1].assets[0].address],
-  ];
-  const expectedBatches = await Promise.all(batches.map(addresses => listPreorderInventoryAssets(h.db, BUYER, addresses)));
-  recentReads = 0;
-  requestedReads = 0;
-  const recentAssets = listRecentPreorderInventoryAssets(h.db, BUYER);
-  const sharedBatches = await Promise.all(batches.map(addresses => listPreorderInventoryAssets(h.db, BUYER, addresses, recentAssets)));
-  assert.deepEqual(sharedBatches, expectedBatches);
-  assert.equal(recentReads, 1);
-  assert.equal(requestedReads, batches.length);
-  for (const assets of sharedBatches) {
-    assert.equal(assets.length, 15);
-    assert.equal(new Set(assets.map(asset => asset.address)).size, 15);
-  }
-  assert.deepEqual(await listPreorderInventoryAssets(h.db, OTHER, [orders[0].assets[0].address]), []);
-  await h.store.finish(orders[0], 'failed', 2000);
-  assert.equal((await listPreorderInventoryAssets(h.db, BUYER, [orders[0].assets[0].address])).some((asset) => asset.id === 1), false);
-});

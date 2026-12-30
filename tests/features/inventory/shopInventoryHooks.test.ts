@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { installBrowserLocks } from '../../helpers/browserLocks.ts';
-import test, { after, afterEach, beforeEach } from 'node:test';
-
-beforeEach(context => { if ('after' in context) installBrowserLocks(context); });
+import test, { after, afterEach } from 'node:test';
 import { createElement, type PropsWithChildren } from 'react';
 import { PublicKey } from '@solana/web3.js';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
@@ -89,63 +86,6 @@ test('an ordinary wallet on a devnet route refreshes minted assets and recovers 
   assert.deepEqual(reloaded.result.current.inventory, []);
   assert.ok(calls.some(call => call.path.endsWith('/inventory') && call.body.includeDevnet !== true));
   assert.ok(calls.some(call => call.path.endsWith('/pending-open-boxes') && call.body.includeDevnet !== true));
-});
-
-test('converted preorder recovery follows devnet visibility and ignores stale cached Preorder tiles', async t => {
-  const { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } = await import('../../../src/lib/preorderRecovery.ts');
-  const walletKey = new PublicKey(new Uint8Array(32).fill(36));
-  const owner = walletKey.toBase58();
-  const asset = new PublicKey(new Uint8Array(32).fill(37)).toBase58();
-  await upsertPreorderRecovery({ orderId: 'converted-filter', preorderId: 'mi_note_cards_devnet', buyer: owner,
-    ethereumAddress: null, cardIds: [1], assets: [{ id: 1, address: asset }], status: 'succeeded',
-    expiresAtMs: 1, signature: '1111111111111111111111111111111111111111111111111111111111111111', confirmedSlot: 200 });
-  await resolvePreorderInventoryAssets(owner, [asset], [], undefined, undefined,
-    [{ id: asset, slot: 250, owned: true, kind: 'dude', visible: false }]);
-  const stale: InventoryItem = { id: asset, dropId: 'mi_note_cards_devnet', name: 'Preorder #1', kind: 'preorder', preorderId: 1 };
-  const card: InventoryItem = { id: asset, dropId: 'mi_note_cards_devnet', name: 'card 1', kind: 'dude', dudeId: 1 };
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  clients.push(client);
-  for (const includeDevnet of [false, true]) {
-    client.setQueryData(['inventory', owner, includeDevnet], includeDevnet ? [] : [stale]);
-    client.setQueryData(['pendingOpenBoxes', owner, includeDevnet], []);
-  }
-  const requests: import('../../../shared/shopApi.ts').ShopInventoryRequest[] = [];
-  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
-    const request = JSON.parse(String(init?.body));
-    requests.push(request);
-    assert.equal(request.supportsConvertedPreorders, true);
-    assert.equal(request.includeDevnet, true);
-    assert.deepEqual(request.expectedAssetIds, { devnet: [asset] });
-    return Response.json({ ok: true, items: [card], resolvedPreorderAssetIds: [asset],
-      preorderAssetResolutions: [{ id: asset, slot: 251, owned: true, kind: 'dude', visible: true }] });
-  });
-  const wallet = {
-    autoConnect: false, wallets: [], wallet: null, publicKey: walletKey,
-    connecting: false, connected: true, disconnecting: false,
-    select: () => undefined, connect: async () => undefined, disconnect: async () => undefined,
-    sendTransaction: async () => '', signTransaction: undefined, signAllTransactions: undefined,
-    signMessage: undefined, signIn: undefined,
-  };
-  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client },
-    createElement(WalletContext.Provider, { value: wallet }, children));
-  const seenKinds: string[][] = [];
-  const { result, rerender } = renderHook((includeDevnet: boolean) => {
-    const queries = useShopInventoryQueries(owner, includeDevnet, false);
-    seenKinds.push(queries.inventory.map(item => item.kind));
-    return queries;
-  }, { initialProps: false, wrapper });
-  assert.equal(result.current.inventory.length, 0);
-  assert.equal(requests.length, 0);
-  rerender(true);
-  await waitFor(() => assert.equal(result.current.inventory[0]?.kind, 'dude'));
-  await act(async () => { client.setQueryData(['inventory', owner, true], [stale]); });
-  await waitFor(() => assert.equal(result.current.inventory[0]?.kind, 'dude'));
-  assert.ok(requests.length >= 2);
-  rerender(false);
-  assert.equal(result.current.inventory.length, 0);
-  assert.ok(seenKinds.every(kinds => !kinds.includes('preorder')));
-  assert.deepEqual(listPreorderRecoveries(owner)[0].convertedAssetIds, [asset]);
-  assert.deepEqual(listPreorderRecoveries(owner)[0].ownedResolvedAssetIds, [asset]);
 });
 
 afterEach(() => {
@@ -240,53 +180,11 @@ function useInventoryHarness({ options, views, viewOptions, selectionOptions }: 
   return { source, view, selection, state };
 }
 
-test('a single preorder can be viewed while its Soon button keeps shipping disabled', () => {
-  const preorder: InventoryItem = {
-    id: 'preorder-1', dropId: 'mi_note_cards_devnet', name: 'Preorder #1', kind: 'preorder',
-    preorderId: 1, image: 'https://cdn.lil.org/nft/mi_note_cards/preorder/v1/1.webp',
-  };
-  const otherPreorder = { ...preorder, id: 'preorder-2', preorderId: 2, name: 'Preorder #2' };
-  const options = sourceOptions({ inventory: [preorder, otherPreorder, box('regular')] });
-  const { result } = renderHook(() => useInventoryHarness({ options }));
-  assert.ok(result.current.view.inventoryItems.some((item) => item.id === preorder.id && item.image === preorder.image));
-  act(() => result.current.selection.toggleSelected(preorder.id));
-  assert.equal(result.current.selection.selectedCount, 1);
-  assert.equal(result.current.selection.hasPreorderSelected, true);
-  assert.equal(result.current.selection.canShipSelected, false);
-  assert.equal(result.current.selection.canOpenSelected, false);
-  assert.equal(result.current.selection.canViewSelected, true);
-  assert.equal(result.current.selection.selectedViewableItem?.id, preorder.id);
-  assert.equal(result.current.selection.canShowAdminIrlRedeem, false);
-  let viewed = 0;
-  const barProps = {
-    ...result.current.selection,
-    clearSelection: () => {}, handleViewSelectedItem: () => { viewed += 1; }, handleOpenSelectedBox: () => {},
-    handleOpenShip: () => { throw new Error('Preorder shipping must stay disabled'); },
-    startOpenLoading: null, openActionProgressForDropId: () => 'Opening', openActionLabelForDropId: () => 'Open',
-  };
-  const bar = render(createElement(ShopSelectionBar, barProps));
-  const soon = bar.getByRole('button', { name: 'Soon' }) as HTMLButtonElement;
-  assert.equal(soon.disabled, true);
-  assert.ok(soon.querySelector('svg'));
-  assert.equal(soon.hasAttribute('aria-describedby'), false);
-  assert.equal(bar.getAllByText('Soon').length, 1);
-  assert.equal(bar.queryByRole('button', { name: 'Send' }), null);
-  fireEvent.click(soon);
-  fireEvent.click(bar.getByRole('button', { name: 'View' }));
-  assert.equal(viewed, 1);
-  for (const ids of [[preorder.id, otherPreorder.id], [preorder.id, 'regular']]) {
-    act(() => result.current.state.replaceSelection(ids));
-    assert.equal(result.current.selection.canShipSelected, false);
-    assert.equal(result.current.selection.canViewSelected, false);
-    bar.rerender(createElement(ShopSelectionBar, { ...barProps, ...result.current.selection }));
-    assert.equal(bar.queryByRole('button', { name: 'View' }), null);
-  }
-});
-
 for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
   test(`${dropId} offers View only for a valid card in the bottom selection panel`, () => {
     const inventory: InventoryItem[] = [box('mi-pack', dropId, '704'),
       { id: 'mi-card', dropId, name: 'Card 1430', kind: 'dude', dudeId: 1430 },
+      { id: 'mi-early', dropId, name: 'Card 5', kind: 'dude', dudeId: 5 },
       { id: 'invalid-card', dropId, name: 'Invalid card', kind: 'dude', dudeId: 1431, image: 'https://example.com/card.webp' }];
     const { result } = renderHook(() => useInventoryHarness({ options: sourceOptions({ inventory }) }));
     let viewed = 0;
@@ -300,11 +198,14 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     assert.equal(panel.queryByRole('button', { name: 'View' }), null);
     const initialViewableItem = result.current.selection.selectedViewableItem;
     assert.equal(initialViewableItem, null);
-    act(() => result.current.state.replaceSelection(['mi-card']));
-    panel.rerender(createElement(ShopSelectionBar, props()));
-    fireEvent.click(panel.getByRole('button', { name: 'View' }));
-    assert.equal(result.current.selection.selectedViewableItem?.id, 'mi-card');
-    assert.equal(viewed, 1);
+    for (const id of ['mi-card', 'mi-early']) {
+      act(() => result.current.state.replaceSelection([id]));
+      panel.rerender(createElement(ShopSelectionBar, props()));
+      fireEvent.click(panel.getByRole('button', { name: 'View' }));
+      assert.equal(result.current.selection.selectedViewableItem?.id, id);
+      assert.ok(panel.getByRole('button', { name: 'Send' }));
+    }
+    assert.equal(viewed, 2);
     for (const ids of [['mi-card', 'mi-pack'], ['invalid-card']]) {
       act(() => result.current.state.replaceSelection(ids));
       panel.rerender(createElement(ShopSelectionBar, props()));
@@ -600,7 +501,6 @@ test('family ordering keeps Mi Note packs and cards first and moves Little Swag 
     { ...box('mi-card', 'mi_note_cards'), kind: 'dude' },
     box('mi-pack', 'mi_note_cards_devnet'),
     { ...box('other-card'), kind: 'dude' },
-    { ...box('mi-preorder', 'mi_note_cards'), kind: 'preorder' },
     { ...box('swag-receipt', 'little_swag_boxes'), kind: 'certificate' },
     { ...box('other-receipt'), kind: 'certificate' },
     { ...box('mi-receipt', 'mi_note_cards'), kind: 'certificate' },
@@ -611,7 +511,7 @@ test('family ordering keeps Mi Note packs and cards first and moves Little Swag 
   ] });
   const { result } = renderHook(useInventoryHarness, { initialProps: { options } });
   assert.deepEqual(result.current.view.inventoryItems.map(item => item.id), [
-    'mi-pack', 'mi-card', 'pending-other', 'pending-swag', 'other-box', 'swag-box', 'other-card', 'swag-figure', 'mi-preorder',
+    'mi-pack', 'mi-card', 'pending-other', 'pending-swag', 'other-box', 'swag-box', 'other-card', 'swag-figure',
   ]);
   assert.deepEqual(result.current.view.receiptItems.map(item => item.id), ['mi-receipt', 'other-receipt', 'swag-receipt']);
 });
@@ -939,133 +839,14 @@ test('inventory query composition keeps owner and devnet caches separate without
   assert.equal(network.mock.callCount(), 0);
 });
 
-test('confirmed preorder overlay survives reloads outside the cache and never crosses viewer or wallet scope', async (t) => {
-  const { upsertPreorderRecovery } = await import('../../../src/lib/preorderRecovery.ts');
-  const walletKey = new PublicKey(new Uint8Array(32).fill(12));
-  const owner = walletKey.toBase58();
-  const assetAddress = new PublicKey(new Uint8Array(32).fill(13)).toBase58();
-  const order = {
-    orderId: 'overlay-order', preorderId: 'mi_note_cards', buyer: owner,
-    ethereumAddress: '0x0000000000000000000000000000000000000001', cardIds: [1],
-    assets: [{ id: 1, address: assetAddress }], status: 'submitted' as const, expiresAtMs: 1,
-    signature: '1111111111111111111111111111111111111111111111111111111111111111', confirmedSlot: 10,
-  };
-  await upsertPreorderRecovery(order);
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  clients.push(client);
-  for (const keyOwner of [owner, 'viewed-owner']) {
-    client.setQueryData(['inventory', keyOwner, false], []);
-    client.setQueryData(['pendingOpenBoxes', keyOwner, false], []);
-  }
-  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, items: [] }));
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
-  t.after(() => {
-    if (visibility) Object.defineProperty(document, 'visibilityState', visibility);
-    else Reflect.deleteProperty(document, 'visibilityState');
-  });
-  const wallet = {
-    autoConnect: false, wallets: [], wallet: null, publicKey: walletKey,
-    connecting: false, connected: true, disconnecting: false,
-    select: () => undefined, connect: async () => undefined, disconnect: async () => undefined,
-    sendTransaction: async () => '', signTransaction: undefined, signAllTransactions: undefined,
-    signMessage: undefined, signIn: undefined,
-  };
-  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client },
-    createElement(WalletContext.Provider, { value: wallet }, children));
-  const hook = ({ owner, isViewerMode }: { owner: string; isViewerMode: boolean }) => useShopInventoryQueries(owner, false, isViewerMode);
-  const first = renderHook(hook, { initialProps: { owner, isViewerMode: false }, wrapper });
-  assert.deepEqual(first.result.current.inventory.map(item => item.id), [assetAddress]);
-  await act(async () => { await client.getQueryCache().find({ queryKey: ['inventory', owner, false] })?.promise; });
-  assert.equal(fetchMock.mock.callCount(), 1);
-  assert.deepEqual(client.getQueryData(['inventory', owner, false]), []);
-  const beforeHidden = fetchMock.mock.callCount();
-  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
-  await act(async () => { t.mock.timers.tick(3_000); });
-  assert.equal(fetchMock.mock.callCount(), beforeHidden);
-  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
-  await act(async () => { document.dispatchEvent(new dom.window.Event('visibilitychange')); });
-  assert.ok(fetchMock.mock.callCount() > beforeHidden);
-  first.unmount();
-  const reloaded = renderHook(hook, { initialProps: { owner, isViewerMode: false }, wrapper });
-  assert.deepEqual(reloaded.result.current.inventory.map(item => item.id), [assetAddress]);
-  reloaded.rerender({ owner, isViewerMode: true });
-  assert.deepEqual(reloaded.result.current.inventory, []);
-  reloaded.rerender({ owner: 'viewed-owner', isViewerMode: false });
-  assert.deepEqual(reloaded.result.current.inventory, []);
-  reloaded.rerender({ owner, isViewerMode: false });
-  await act(async () => { await upsertPreorderRecovery({ ...order, status: 'failed' }); });
-  assert.deepEqual(reloaded.result.current.inventory, []);
-  act(() => client.setQueryData(['inventory', owner, false], [{ id: assetAddress, dropId: order.preorderId, name: 'Preorder #1', kind: 'preorder', preorderId: 1 }]));
-  await waitFor(() => assert.deepEqual(reloaded.result.current.inventory, []));
-});
-
-test('a restored disconnected owner retires finalized absence without consuming ordinary wallet hints', async (t) => {
-  const { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } = await import('../../../src/lib/preorderRecovery.ts');
-  const { registerRecentExpectedInventoryAssets, prepareRecentExpectedInventoryAssets } = await import('../../../src/lib/recentExpectedInventoryAssets.ts');
-  const owner = new PublicKey(new Uint8Array(32).fill(16)).toBase58();
-  const assetAddress = new PublicKey(new Uint8Array(32).fill(17)).toBase58();
-  const ordinaryAsset = new PublicKey(new Uint8Array(32).fill(18)).toBase58();
-  await upsertPreorderRecovery({
-    orderId: 'disconnected-handoff-order', preorderId: 'mi_note_cards', buyer: owner,
-    ethereumAddress: null, cardIds: [1], assets: [{ id: 1, address: assetAddress }], status: 'succeeded',
-    expiresAtMs: 1, signature: '1111111111111111111111111111111111111111111111111111111111111111', confirmedSlot: 200,
-  });
-  await resolvePreorderInventoryAssets(owner, [assetAddress], [assetAddress], undefined, undefined,
-    [{ id: assetAddress, slot: 240, owned: true }]);
-  registerRecentExpectedInventoryAssets(owner, 'mainnet-beta', [ordinaryAsset]);
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } } });
-  clients.push(client);
-  client.setQueryData(['inventory', owner, false], []);
-  client.setQueryData(['pendingOpenBoxes', owner, false], []);
-  const response = Promise.withResolvers<Response>();
-  const bodies: import('../../../shared/shopApi.ts').ShopInventoryRequest[] = [];
-  t.mock.method(globalThis, 'fetch', (_input: unknown, init?: RequestInit) => {
-    bodies.push(JSON.parse(String(init?.body)));
-    return response.promise;
-  });
-  const wallet = {
-    autoConnect: false, wallets: [], wallet: null, publicKey: null,
-    connecting: false, connected: false, disconnecting: false,
-    select: () => undefined, connect: async () => undefined, disconnect: async () => undefined,
-    sendTransaction: async () => '', signTransaction: undefined, signAllTransactions: undefined,
-    signMessage: undefined, signIn: undefined,
-  };
-  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client },
-    createElement(WalletContext.Provider, { value: wallet }, children));
-  const { result } = renderHook(() => useShopInventoryQueries(owner, false, false), { wrapper });
-  assert.deepEqual(result.current.inventory.map(item => item.id), [assetAddress]);
-  await waitFor(() => assert.equal(bodies.length, 1));
-  assert.deepEqual(bodies[0], {
-    owner, includePreorderResolutions: true, includePreorderResolutionSlots: true, supportsConvertedPreorders: true,
-    expectedAssetIds: { 'mainnet-beta': [assetAddress] }, preorderMinContextSlots: { [assetAddress]: 240 },
-  });
-  await act(async () => { response.resolve(Response.json({ ok: true, items: [], resolvedPreorderAssetIds: [assetAddress],
-    preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: false }] })); });
-  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
-  assert.equal(result.current.inventory.length, 0);
-  const recovery = listPreorderRecoveries(owner)[0];
-  assert.deepEqual(recovery.resolvedAssetIds, [assetAddress]);
-  assert.deepEqual(recovery.ownedResolvedAssetIds, []);
-  assert.equal(recovery.inventoryResolutionSlots?.[assetAddress], 250);
-  assert.deepEqual(prepareRecentExpectedInventoryAssets(owner, false).expectedAssetIds, { 'mainnet-beta': [ordinaryAsset] });
-});
-
-test('preorder proofs follow restored owners while ordinary hints require their connected wallet and viewer mode opts out', async (t) => {
-  const { upsertPreorderRecovery } = await import('../../../src/lib/preorderRecovery.ts');
+test('ordinary mint hints require the matching connected wallet and viewer mode opts out', async t => {
   const { registerRecentExpectedInventoryAssets } = await import('../../../src/lib/recentExpectedInventoryAssets.ts');
   const keys = [19, 20].map(value => new PublicKey(new Uint8Array(32).fill(value)));
   const owners = keys.map(key => key.toBase58());
-  const preorders = [21, 22].map(value => new PublicKey(new Uint8Array(32).fill(value)).toBase58());
   const ordinary = [23, 24].map(value => new PublicKey(new Uint8Array(32).fill(value)).toBase58());
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } } });
   clients.push(client);
   for (const [index, owner] of owners.entries()) {
-    await upsertPreorderRecovery({
-      orderId: `restored-owner-${index}`, preorderId: 'mi_note_cards', buyer: owner,
-      ethereumAddress: null, cardIds: [index + 1], assets: [{ id: index + 1, address: preorders[index] }], status: 'succeeded',
-      expiresAtMs: 1, signature: '1111111111111111111111111111111111111111111111111111111111111111', confirmedSlot: 200,
-    });
     registerRecentExpectedInventoryAssets(owner, 'mainnet-beta', [ordinary[index]]);
     client.setQueryData(['inventory', owner, false], []);
     client.setQueryData(['pendingOpenBoxes', owner, false], []);
@@ -1088,79 +869,24 @@ test('preorder proofs follow restored owners while ordinary hints require their 
   const initial = { owner: owners[0], isViewerMode: false };
   const { result, rerender } = renderHook(({ owner, isViewerMode }: typeof initial) =>
     useShopInventoryQueries(owner, false, isViewerMode), { initialProps: initial, wrapper });
-  await waitFor(() => assert.equal(bodies.length, 1));
-  await waitFor(() => assert.equal(client.getQueryState(['inventory', initial.owner, false])?.fetchStatus, 'idle'));
-  assert.deepEqual(bodies.at(-1)?.expectedAssetIds, { 'mainnet-beta': [preorders[0]] });
-  assert.equal(bodies.at(-1)?.includePreorderResolutionSlots, true);
+  async function refresh() {
+    await act(async () => { await result.current.refetchInventory(); });
+    return bodies.at(-1)!;
+  }
+  assert.equal((await refresh()).expectedAssetIds, undefined);
   connectedKey = keys[0];
   rerender({ ...initial });
-  await act(async () => { await result.current.refetchInventory(); });
-  assert.deepEqual(new Set(bodies.at(-1)?.expectedAssetIds?.['mainnet-beta']), new Set([preorders[0], ordinary[0]]));
+  await waitFor(() => assert.deepEqual(bodies.at(-1)?.expectedAssetIds, { 'mainnet-beta': [ordinary[0]] }));
   connectedKey = keys[1];
   rerender({ owner: owners[1], isViewerMode: false });
-  await act(async () => { await result.current.refetchInventory(); });
-  assert.equal(bodies.at(-1)?.owner, owners[1]);
-  assert.deepEqual(new Set(bodies.at(-1)?.expectedAssetIds?.['mainnet-beta']), new Set([preorders[1], ordinary[1]]));
-  assert.deepEqual(result.current.inventory.map(item => item.id), [preorders[1]]);
-  rerender({ owner: owners[0], isViewerMode: true });
-  await act(async () => { await result.current.refetchInventory(); });
-  assert.deepEqual(bodies.at(-1), { owner: owners[0] });
-  assert.equal(result.current.inventory.length, 0);
+  const second = await refresh();
+  assert.equal(second.owner, owners[1]);
+  assert.deepEqual(second.expectedAssetIds, { 'mainnet-beta': [ordinary[1]] });
+  rerender({ owner: owners[1], isViewerMode: true });
+  assert.equal((await refresh()).expectedAssetIds, undefined);
+  rerender({ owner: owners[0], isViewerMode: false });
+  assert.equal((await refresh()).expectedAssetIds, undefined);
   connectedKey = null;
   rerender({ owner: owners[1], isViewerMode: false });
-  await act(async () => { await result.current.refetchInventory(); });
-  assert.equal(bodies.at(-1)?.includePreorderResolutionSlots, true);
-  assert.deepEqual(bodies.at(-1)?.expectedAssetIds, { 'mainnet-beta': [preorders[1]] });
-  assert.deepEqual(result.current.inventory.map(item => item.id), [preorders[1]]);
-});
-
-test('finalized inventory handoff preserves the selected preorder in every rendered snapshot', async (t) => {
-  const { listPreorderRecoveries, upsertPreorderRecovery } = await import('../../../src/lib/preorderRecovery.ts');
-  const walletKey = new PublicKey(new Uint8Array(32).fill(14));
-  const owner = walletKey.toBase58();
-  const assetAddress = new PublicKey(new Uint8Array(32).fill(15)).toBase58();
-  await upsertPreorderRecovery({
-    orderId: 'selected-handoff-order', preorderId: 'mi_note_cards', buyer: owner,
-    ethereumAddress: null, cardIds: [1], assets: [{ id: 1, address: assetAddress }], status: 'succeeded',
-    expiresAtMs: 1, signature: '1111111111111111111111111111111111111111111111111111111111111111', confirmedSlot: 200,
-  });
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  clients.push(client);
-  client.setQueryData(['inventory', owner, false], []);
-  client.setQueryData(['pendingOpenBoxes', owner, false], []);
-  const response = Promise.withResolvers<Response>();
-  t.mock.method(globalThis, 'fetch', () => response.promise);
-  const wallet = {
-    autoConnect: false, wallets: [], wallet: null, publicKey: walletKey,
-    connecting: false, connected: true, disconnecting: false,
-    select: () => undefined, connect: async () => undefined, disconnect: async () => undefined,
-    sendTransaction: async () => '', signTransaction: undefined, signAllTransactions: undefined,
-    signMessage: undefined, signIn: undefined,
-  };
-  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client },
-    createElement(WalletContext.Provider, { value: wallet }, children));
-  const snapshots: Array<{ inventory: string[]; selected: number }> = [];
-  const pendingRevealIds = new Set<string>();
-  const { result } = renderHook(() => {
-    const queries = useShopInventoryQueries(owner, false, false);
-    const state = useShopInventorySelectionState({ owner, connectedWallet: owner });
-    const selection = useShopInventorySelection({
-      ...selectionDefaults, state, owner, connectedWallet: owner, pendingRevealIds,
-      inventoryView: queries.inventory, inventoryIndex: new Map(queries.inventory.map((item) => [item.id, item])),
-    });
-    snapshots.push({ inventory: queries.inventory.map((item) => item.id), selected: selection.selectedCount });
-    return { queries, state, selection };
-  }, { wrapper });
-  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'fetching'));
-  act(() => result.current.state.replaceSelection([assetAddress]));
-  const selectedAt = snapshots.length;
-  response.resolve(Response.json({ ok: true,
-    items: [{ id: assetAddress, dropId: 'mi_note_cards', name: 'Preorder #1', kind: 'preorder', preorderId: 1 }],
-    resolvedPreorderAssetIds: [assetAddress],
-    preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: true }],
-  }));
-  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
-  assert.equal(result.current.selection.selectedCount, 1);
-  assert.ok(snapshots.slice(selectedAt).every((snapshot) => snapshot.inventory.includes(assetAddress) && snapshot.selected === 1));
-  assert.deepEqual(listPreorderRecoveries(owner)[0].resolvedAssetIds, [assetAddress]);
+  assert.equal((await refresh()).expectedAssetIds, undefined);
 });

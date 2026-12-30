@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient, type RefetchOptions } from '@tanstack/react-query';
 import { subscribeBrowserRefreshEvents } from '../lib/browserRefreshEvents';
-import { IncompleteDevnetInventoryError } from '../lib/inventoryQuery';
 import { startWalletPollingWindow, walletPollingActive, type WalletQueryPrefix } from '../lib/walletInventoryPolling';
 
 const IDLE_INTERVAL_MS = 5 * 60_000;
@@ -19,7 +18,6 @@ export function useWalletInventoryQuery<T>({ queryKey, queryFn, activeIntervalMs
   const [family, owner, includeDevnet] = queryKey;
   const client = useQueryClient();
   const prefix = useMemo(() => [family, owner] as const, [family, owner]);
-  const { retry = 3 } = client.defaultQueryOptions({ queryKey });
   const activity = useMemo(() => {
     const cached = client.getQueryState<T>([...prefix, includeDevnet]);
     return { data: cached?.data, invalidated: cached?.isInvalidated ?? false, updates: -1, fast: false };
@@ -28,11 +26,6 @@ export function useWalletInventoryQuery<T>({ queryKey, queryFn, activeIntervalMs
     queryKey,
     enabled: Boolean(owner),
     queryFn,
-    retry: (failures, error) => {
-      if (error instanceof IncompleteDevnetInventoryError) return false;
-      if (typeof retry === 'function') return retry(failures, error);
-      return typeof retry === 'number' ? failures < retry : retry;
-    },
     refetchInterval: ({ state }) => {
       if (state.isInvalidated && !activity.invalidated && state.status !== 'error') {
         startWalletPollingWindow(client, prefix);

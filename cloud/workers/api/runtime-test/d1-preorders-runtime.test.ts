@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import bs58 from 'bs58';
 import { Keypair } from '@solana/web3.js';
-import { listPreorderInventoryAssets, PreorderStore, publicPreorder, type StoredPreorder } from '../src/preorderStore.ts';
+import { PreorderStore, publicPreorder, type StoredPreorder } from '../src/preorderStore.ts';
 import { getPreorderConfig } from '../../../../shared/preorders.ts';
 import { PREORDER_CARD_IDS } from '../../../../shared/preorderCardIds.generated.ts';
 import { recoverPreorder } from '../../../../scripts/ops/recoverPreorder.ts';
@@ -65,9 +65,6 @@ test('real D1 atomically claims preorders, fences submission and safely recovers
     const confirmedEarly = await store.confirm(submittedEarly, 550, 3000);
     assert.equal(confirmedEarly.status, 'submitted');
     assert.equal(confirmedEarly.confirmedSlot, 550);
-    assert.deepEqual(await listPreorderInventoryAssets(db, repeatBuyer, [early.assets[0].address]),
-      [{ ...early.assets[0], preorderId: config.preorderId, status: 'submitted', confirmedSlot: 550 }]);
-    assert.deepEqual(await listPreorderInventoryAssets(db, 'transferred-buyer', [early.assets[0].address]), []);
     assert.equal(await store.active(config.preorderId, repeatBuyer), null);
     const nextOrders = await Promise.allSettled([
       store.reserve(candidate(repeatBuyer, [21])), store.reserve(candidate(repeatBuyer, [22])),
@@ -95,8 +92,7 @@ test('real D1 atomically claims preorders, fences submission and safely recovers
     assert.equal(staleExpiry.confirmedSlot, 550);
     const finalizedEarly = await store.finish(confirmedEarly, 'succeeded', 5000, 560);
     assert.equal(finalizedEarly.confirmedSlot, 560);
-    assert.deepEqual(await listPreorderInventoryAssets(db, 'transferred-buyer', [early.assets[0].address]),
-      [{ ...early.assets[0], preorderId: config.preorderId, status: 'succeeded', confirmedSlot: 560 }]);
+    assert.deepEqual(finalizedEarly.assets, early.assets);
     assert.deepEqual(await store.confirm(submittedEarly, 570, 6000), finalizedEarly);
     await assert.rejects(db.prepare('DELETE FROM commerce_preorder_claims WHERE order_id = ?').bind(early.orderId).run(), /permanent/);
     for (const [index, status] of (['expired', 'failed', 'finalized'] as const).entries()) {

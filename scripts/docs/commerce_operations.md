@@ -13,7 +13,9 @@ changes to recorded migrations or checkpoints. DATA and OPS manifests also
 record table ownership; their existing latest-schema validation is unchanged.
 Adding these local manifests requires no database migration or deployment.
 
-Preorder asset lookup, order JSON, and permanent card claims remain authoritative.
+Commerce retains the preorder asset lookup and order JSON for historical
+checks. Permanent card claims govern pack exclusions. Wallet inventory
+comes from the regular Solana collection queries.
 Notification publication, Stripe lifecycle, pack-status retries, and delivery
 recovery use their dedicated state tables. Parent JSON no longer carries duplicate
 notification, checkout lifecycle, or projection metadata.

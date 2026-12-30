@@ -4,7 +4,6 @@ import { parseNotificationOutboxRow } from '../../shared/notificationOutbox.ts';
 import { LEGACY_NOTIFICATION_FIELDS } from '../shared/frozenCommerceMetadata.ts';
 import { parsePackStatusOutboxRow } from '../../shared/packStatusOutbox.ts';
 import { parseReceiptClaimFailureOutboxRow } from '../../shared/receiptClaimFailureOutbox.ts';
-import { PREORDER_CONFIGS } from '../../shared/preorders.ts';
 import { LEGACY_PACK_STATUS_PROJECTION_FIELDS } from '../shared/packStatusProjectionFields.ts';
 import { STRIPE_CHECKOUT_STATE_FIELDS, parseStripeCheckoutStateRow } from '../../shared/stripeCheckoutState.ts';
 import { assertCanonicalCommerceIdentity } from '../shared/commerceIdentityValidation.ts';
@@ -47,7 +46,6 @@ import {
 } from '../../cloud/workers/api/src/commerceQueries.ts';
 import { renderCommerceQuerySql } from '../shared/commerceQuerySql.ts';
 import { receiptClaimFailureDiscoveryQuery } from '../../cloud/workers/api/src/receiptClaimFailureOutboxStore.ts';
-import { requestedPreorderInventoryQuery } from '../../cloud/workers/api/src/preorderInventoryQueries.ts';
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -565,13 +563,6 @@ export function checkCommerceD1(
   const adminIrlWorkflowStatusPlan = queryPlan(adminIrlRedeemWorkflowStatusQuery(`airf-v1-${'0'.repeat(64)}`));
   requireSearchIndex(adminIrlWorkflowStatusPlan, 'commerce_admin_irl_redeem_workflow_operation');
   requireNoTemporaryBTree(adminIrlWorkflowStatusPlan, 'Admin IRL Workflow status');
-
-  if (PREORDER_CONFIGS.some(config => config.enabled)) {
-    const preorderInventoryPlan = queryPlan(requestedPreorderInventoryQuery('buyer_check', ['asset_check']));
-    requireSearchIndex(preorderInventoryPlan, 'commerce_preorder_asset_lookup_address');
-    requireSearchIndex(preorderInventoryPlan, 'sqlite_autoindex_commerce_preorder_orders_1');
-    requireNoTemporaryBTree(preorderInventoryPlan, 'requested preorder inventory');
-  }
 
   for (const family of ['ready', 'stripe_terminal', 'shipped'] as const) {
     const plan = queryPlan(notificationOutboxDueQuery({ family, dueAtMs: 1, limit: 8 }));

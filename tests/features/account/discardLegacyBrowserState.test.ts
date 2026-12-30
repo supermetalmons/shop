@@ -2,7 +2,6 @@ import { mockMethod } from '../../helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { discardLegacyBrowserState } from '../../../src/lib/discardLegacyBrowserState.ts';
-import { parsePendingPreorder } from '../../../src/lib/preorderPending.ts';
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -31,55 +30,43 @@ const attemptId = '22222222-2222-4222-8222-222222222222';
 const revision = '33333333-3333-4333-8333-333333333333';
 const reservation = `mons.shop.ethereum-checkout-reservation:${checkoutId}:${attemptId}`;
 const pendingKey = 'mons:preorder:v1:devnet:collection:buyer';
-const request = { requestId: 'request', cardIds: [1] };
+const pending = '{"requestId":"request","orderId":"known-order","cardIds":[1],"submittedAttempt":true}';
 
-test('startup discards only retired browser records from both storage areas', context => {
+test('startup discards only retired browser records from both storage areas without reading values', context => {
   const browser = fixture(context);
-  for (const storage of Object.values(browser)) {
-    const retired = [
-      ...[1, 2, 3].map(version => [`mons:preorder-recovery:v${version}:scope`, '{historical bytes}']),
-      [reservation, '{historical bytes}'],
-      [`mons.shop.ethereum-checkout-reservation:${checkoutId}:unknown`, '{historical bytes}'],
-      [pendingKey, JSON.stringify(request)],
-      [`${pendingKey}:null`, JSON.stringify({ ...request, ethereumAddress: null, submittedAttempt: false })],
-    ];
-    const retained = [
-      ['mons:preorder-recovery:v4:scope', '{current bytes}'],
-      [`${reservation}:${revision}`, '{current bytes}'],
-      [`mons.shop.ethereum-checkout-reservation:${checkoutId}:unknown:${revision}`, '{current bytes}'],
-      ['unrelated', '{unrelated bytes}'],
-      [`${pendingKey}:malformed`, '{'],
-      [`${pendingKey}:invalid`, JSON.stringify({ ...request, cardIds: ['1'] })],
-      [`${pendingKey}:invalid-submission`, JSON.stringify({ ...request, submittedAttempt: 0 })],
-      [`${pendingKey}:wallet`, JSON.stringify({ ...request, ethereumAddress: '0x0000000000000000000000000000000000000001' })],
-      [`${pendingKey}:order`, JSON.stringify({ ...request, orderId: 'known-order', ethereumAddress: null })],
-      [`${pendingKey}:submission`, JSON.stringify({ ...request, submittedAttempt: true })],
-    ];
-    for (const [key, value] of [...retired, ...retained]) storage.setItem(key, value);
+  const retired = [
+    ...[1, 2, 3, 4].map(version => `mons:preorder-recovery:v${version}:scope`),
+    reservation,
+    `mons.shop.ethereum-checkout-reservation:${checkoutId}:unknown`,
+    `${pendingKey}:malformed`,
+  ];
+  const retained = [
+    'mons:preorder-recovery:v5:scope',
+    'mons:preorder-recovery:v40:scope',
+    'mons:preorder:v2:scope',
+    'mons:preorder:v10:scope',
+    `${reservation}:${revision}`,
+    `mons.shop.ethereum-checkout-reservation:${checkoutId}:unknown:${revision}`,
+    'unrelated',
+  ].map(key => [key, '{current bytes}']);
+  const reads = Object.values(browser).map(storage => {
+    for (const key of retired) storage.setItem(key, '{');
+    storage.setItem(pendingKey, pending);
+    for (const [key, value] of retained) storage.setItem(key, value);
+    return context.mock.method(storage, 'getItem');
+  });
+  for (let pass = 0; pass < 2; pass++) {
     discardLegacyBrowserState();
-    for (const [key] of retired) assert.equal(storage.getItem(key), null, key);
-    assert.deepEqual([...storage.values], retained);
-    discardLegacyBrowserState();
-    assert.deepEqual([...storage.values], retained);
+    for (const storage of Object.values(browser)) assert.deepEqual([...storage.values], retained);
   }
-});
-
-test('pending reads preserve every current identity and reject identity-less records', () => {
-  for (const value of [request, { ...request, ethereumAddress: null }, { ...request, submittedAttempt: false }]) {
-    assert.equal(parsePendingPreorder(value), null);
-  }
-  for (const value of [
-    { ...request, ethereumAddress: '0x0000000000000000000000000000000000000001' },
-    { ...request, orderId: 'known-order', ethereumAddress: null },
-    { ...request, submittedAttempt: true },
-  ]) assert.deepEqual(parsePendingPreorder(value), value);
+  for (const read of reads) assert.equal(read.mock.callCount(), 0);
 });
 
 test('failed removals do not prevent other retired records from being discarded', context => {
   const browser = fixture(context);
   browser.localStorage.setItem(reservation, '{}');
-  browser.localStorage.setItem(pendingKey, JSON.stringify(request));
-  browser.sessionStorage.setItem(pendingKey, JSON.stringify(request));
+  browser.localStorage.setItem(pendingKey, pending);
+  browser.sessionStorage.setItem(pendingKey, pending);
   const remove = browser.localStorage.removeItem.bind(browser.localStorage);
   mockMethod(context, browser.localStorage, 'removeItem', key => {
     if (key === reservation) throw new Error('Storage unavailable');
@@ -93,22 +80,8 @@ test('failed removals do not prevent other retired records from being discarded'
 
 test('blocked shared storage does not prevent tab storage cleanup', context => {
   const browser = fixture(context);
-  browser.sessionStorage.setItem(pendingKey, JSON.stringify(request));
+  browser.sessionStorage.setItem(pendingKey, pending);
   Object.defineProperty(browser, 'localStorage', { get() { throw new Error('Storage unavailable'); } });
   assert.doesNotThrow(discardLegacyBrowserState);
   assert.equal(browser.sessionStorage.getItem(pendingKey), null);
-});
-
-test('cleanup preserves a current pending request written after the retired value was read', context => {
-  const browser = fixture(context);
-  browser.localStorage.setItem(pendingKey, JSON.stringify(request));
-  const current = JSON.stringify({ ...request, orderId: 'new-order' });
-  const get = browser.localStorage.getItem.bind(browser.localStorage);
-  let reads = 0;
-  mockMethod(context, browser.localStorage, 'getItem', key => {
-    if (key === pendingKey && ++reads === 2) browser.localStorage.setItem(key, current);
-    return get(key);
-  });
-  discardLegacyBrowserState();
-  assert.equal(browser.localStorage.getItem(pendingKey), current);
 });

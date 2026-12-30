@@ -10,6 +10,7 @@ import { build, createServer, normalizePath, resolveConfig } from 'vite';
 import { getBuildInfo } from '../../../src/lib/buildInfo.ts';
 import { normalizeMonsApiOrigin } from '../../../src/lib/monsApiOrigin.ts';
 import { CARD_NFT_2_COMMON_CARD_ID_VALUES } from '../../../shared/cardNft2CommonIds.ts';
+import { preorderRoutes } from '../../../shared/api/preorders.ts';
 import { createViteConfig, rewriteDependencyPublicRpcFallbacks } from '../../../vite.config.ts';
 
 async function buildStorefront(t: TestContext, time: number) {
@@ -80,8 +81,6 @@ test('production storefront builds', async t => {
       id.endsWith('/shared/fulfillmentOrders.ts') || id.endsWith('/shared/addressRequirements.ts') ||
       id.endsWith('/shared/shipstationPackage.ts') || id.endsWith('/shared/shipstationCarriers.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
-    assert.ok(shop.modules.some(id => id.endsWith('/shared/api/preorderRecovery.ts')));
-    assert.ok(!shop.modules.some(id => id.endsWith('/shared/api/preorders.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
     const browserModules = chunks.flatMap(chunk => chunk.moduleIds);
     assert.deepEqual(browserModules.filter(id => id.endsWith('/shared/ethereum/abi.generated.ts') ||
@@ -109,6 +108,14 @@ test('production storefront builds', async t => {
       const module = `/${overlay}.tsx`;
       assert.ok(shop.modules.some(id => id.endsWith(module)), `${overlay} must open without another import`);
       assert.ok(!preview.modules.some(id => id.endsWith(module)));
+    }
+  });
+
+  await t.test('Mi Note preorder APIs and catalog stay out of every storefront chunk', () => {
+    const modules = first.chunks.flatMap(chunk => chunk.moduleIds);
+    assert.deepEqual(modules.filter(id => /\/shared\/(?:api\/)?preorder/i.test(id)), []);
+    for (const { path } of Object.values(preorderRoutes)) {
+      assert.ok(!first.chunks.some(chunk => chunk.code.includes(path)), `${path} must stay out of the storefront`);
     }
   });
 

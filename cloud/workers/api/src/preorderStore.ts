@@ -1,7 +1,6 @@
 import type { PreorderOrder } from '../../../../shared/preorders.js';
 import { isRecord, ProfileReadError } from './dataAccess.js';
 import { executeCommerceD1Batch } from './commerceD1Batch.js';
-import { recentPreorderInventoryQuery, requestedPreorderInventoryQuery } from './preorderInventoryQueries.js';
 
 export type StoredPreorder = PreorderOrder & {
   cluster: string;
@@ -15,8 +14,6 @@ export type StoredPreorder = PreorderOrder & {
   createdAtMs: number;
   revision: number;
 };
-
-export type PreorderDueCandidate = Readonly<{ order: StoredPreorder; nextCheckAtMs: number }>;
 
 type PreorderClaim = { id: number; status: 'reserved' | 'preordered'; orderId: string; buyer: string };
 
@@ -52,55 +49,6 @@ export function publicPreorder(order: StoredPreorder): PreorderOrder {
     assets: order.assets, status: order.status, expiresAtMs: order.expiresAtMs, signature: order.signature,
     confirmedSlot: order.confirmedSlot ?? null,
   };
-}
-
-type PreorderInventoryAsset = PreorderOrder['assets'][number] & {
-  preorderId: string;
-  status: 'submitted' | 'succeeded';
-  confirmedSlot: number | null;
-};
-
-type PreorderInventoryRow = {
-  preorder_id: string;
-  assets_json: string;
-  status: 'submitted' | 'succeeded';
-  confirmed_slot: number | null;
-};
-
-function preorderInventoryAssets(rows: PreorderInventoryRow[]): PreorderInventoryAsset[] {
-  return rows.flatMap((row) => (JSON.parse(row.assets_json) as PreorderOrder['assets'])
-    .map((asset) => ({ ...asset, preorderId: row.preorder_id, status: row.status, confirmedSlot: row.confirmed_slot })));
-}
-
-export async function listRecentPreorderInventoryAssets(db: D1Database, buyer: string): Promise<PreorderInventoryAsset[]> {
-  const query = recentPreorderInventoryQuery(buyer);
-  const result = await db.prepare(query.sql).bind(...query.bindings).all<PreorderInventoryRow>();
-  return preorderInventoryAssets(result.results);
-}
-
-async function listRequestedPreorderInventoryAssets(
-  db: D1Database, buyer: string, expected: readonly string[],
-): Promise<PreorderInventoryAsset[]> {
-  if (!expected.length) return [];
-  const query = requestedPreorderInventoryQuery(buyer, expected);
-  const result = await db.prepare(query.sql).bind(...query.bindings).all<PreorderInventoryRow>();
-  return preorderInventoryAssets(result.results).filter((asset) => expected.includes(asset.address));
-}
-
-export async function listPreorderInventoryAssets(
-  db: D1Database, buyer: string, expectedAddresses: readonly string[] = [],
-  recentAssets?: Promise<readonly PreorderInventoryAsset[]>,
-): Promise<PreorderInventoryAsset[]> {
-  const expected = [...new Set(expectedAddresses)].slice(0, 15);
-  const [recent, requested] = await Promise.all([
-    recentAssets ?? listRecentPreorderInventoryAssets(db, buyer),
-    listRequestedPreorderInventoryAssets(db, buyer, expected),
-  ]);
-  const candidates = new Map<string, PreorderInventoryAsset>();
-  for (const asset of [...requested, ...recent]) {
-    if (!candidates.has(asset.address)) candidates.set(asset.address, asset);
-  }
-  return [...candidates.values()].slice(0, 15);
 }
 
 export class PreorderStore {
@@ -177,21 +125,6 @@ export class PreorderStore {
     return { foreground: foreground ? decodePreorderOrder(foreground) : null,
       orders: page.map(decodePreorderOrder), nextCursor: recoveries.length > 20 && last
       ? Buffer.from(JSON.stringify([Number(last.created_at_ms), String(last.order_id)])).toString('base64url') : null };
-  }
-
-  async due(nowMs: number, limit = 20, startAfter?: { nextCheckAtMs: number; orderId: string }): Promise<{
-    candidates: PreorderDueCandidate[];
-    hasMore: boolean;
-  }> {
-    const result = await this.db.prepare(`SELECT * FROM commerce_preorder_orders
-      WHERE status IN ('prepared', 'submitted') AND next_check_at_ms <= ?
-      ${startAfter ? 'AND (next_check_at_ms, order_id) > (?, ?)' : ''}
-      ORDER BY next_check_at_ms, order_id LIMIT ?`)
-      .bind(nowMs, ...(startAfter ? [startAfter.nextCheckAtMs, startAfter.orderId] : []), limit + 1).all<Record<string, unknown>>();
-    return {
-      candidates: result.results.slice(0, limit).map((row) => ({ order: decode(row)!, nextCheckAtMs: Number(row.next_check_at_ms) })),
-      hasMore: result.results.length > limit,
-    };
   }
 
   async expirePrepared(cluster: string, collection: string, nowMs: number): Promise<void> {

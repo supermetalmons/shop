@@ -128,7 +128,7 @@ test('non-card, invalid, and multiple selections do not prepare CSS card assets'
   for (const selected of [
     null,
     { ...base, kind: 'box' as const },
-    { ...base, kind: 'preorder' as const },
+    { ...base, kind: 'certificate' as const },
     { ...base, dropId: 'clear_cards' },
     { ...base, dropId: 'little_swag_boxes' },
     { ...base, dudeId: undefined },

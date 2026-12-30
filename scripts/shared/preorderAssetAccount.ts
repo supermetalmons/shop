@@ -1,5 +1,5 @@
 import bs58 from 'bs58';
-import { readU32LE } from './byteCodec.ts';
+import { readU32LE } from '../../shared/byteCodec.ts';
 
 export function decodePreorderAssetAccount(data: Uint8Array): {
   owner: string;

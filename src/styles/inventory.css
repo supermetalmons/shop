@@ -237,14 +237,6 @@
   -webkit-touch-callout: none;
 }
 
-.inventory__item--preorder img.inventory__image {
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-  border-radius: var(--interactive-card-radius);
-}
-
 .inventory__item--interactive-card-figure .inventory__image {
   aspect-ratio: var(--interactive-card-aspect);
   width: auto;

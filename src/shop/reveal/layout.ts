@@ -64,7 +64,7 @@ function calcReceiptViewerTargetRect(
   size: ImageViewerSize = 'receipt',
 ): OverlayRect {
   const safeAspectRatio = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
-  const figureSize = size === 'shipment-figure' || size === 'preorder';
+  const figureSize = size === 'shipment-figure';
   const maxWidth =
     figureSize
       ? Math.min(viewportWidth * 0.86, 760)

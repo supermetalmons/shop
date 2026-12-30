@@ -4,9 +4,9 @@ import bs58 from 'bs58';
 import { handlePreorderRequest } from '../../cloud/workers/api/src/preorders.ts';
 import { PreorderStore, publicPreorder } from '../../cloud/workers/api/src/preorderStore.ts';
 import { createCommerceD1Harness } from '../../cloud/workers/api/test/commerceD1Harness.ts';
+import type { ApiRequest } from '../../shared/api/contracts.ts';
 import { preorderRoutes } from '../../shared/api/preorders.ts';
 import { getPreorderConfig, PREORDER_RESERVATION_TTL_MS } from '../../shared/preorders.ts';
-import { createPreorderApi } from '../../src/lib/preorderApi.ts';
 import { workerApiCall } from '../helpers/workerApiCall.ts';
 
 const { preorderId, cluster, collection } = getPreorderConfig('mi_note_cards_devnet')!;
@@ -35,22 +35,26 @@ function fixture(t: TestContext) {
     preparedTransaction: 'fixture', signedTransaction: null, signature: null, revision: 1,
     blockhash: 'fixture', blockhashContextSlot: 1, lastValidBlockHeight: 100,
   });
-  return { api: createPreorderApi({ authenticatedCall }), store, reserve };
+  const status = async (request: ApiRequest<'/preorders/status'>) =>
+    preorderRoutes.status.decode(await authenticatedCall(preorderRoutes.status, request), request);
+  return { status, authenticatedCall, store, reserve };
 }
 
-test('preorder client reads and cancels an existing reservation through the Worker', async t => {
-  const { api, reserve } = fixture(t);
-  assert.deepEqual(await api.status(preorderId), { order: null });
+test('the Worker reports an existing reservation before and after cancellation', async t => {
+  const { status, authenticatedCall, reserve } = fixture(t);
+  assert.deepEqual(await status({ preorderId }), { order: null });
   const order = publicPreorder(await reserve(1));
-  assert.deepEqual(await api.status(preorderId, order.orderId), { order });
+  const request = { preorderId, orderId: order.orderId };
+  assert.deepEqual(await status(request), { order });
   const cancelled = { order: { ...order, status: 'cancelled' } };
-  assert.deepEqual(await api.cancel({ preorderId, orderId: order.orderId }), cancelled);
-  assert.deepEqual(await api.status(preorderId, order.orderId), cancelled);
-  assert.deepEqual(await api.recoveries(preorderId), { order: null, recoveries: [], nextRecoveryCursor: null });
+  const response = await authenticatedCall(preorderRoutes.cancel, request);
+  assert.deepEqual(preorderRoutes.cancel.decode(response, request), cancelled);
+  assert.deepEqual(await status(request), cancelled);
+  assert.deepEqual(await status({ preorderId, includeRecoveries: true }), { order: null, recoveries: [], nextRecoveryCursor: null });
 });
 
-test('preorder client follows the Worker recovery cursor while retaining the active reservation', async t => {
-  const { api, store, reserve } = fixture(t);
+test('the Worker retains the active reservation across recovery pages', async t => {
+  const { status, store, reserve } = fixture(t);
   const recoveries = [];
   for (let id = 1; id <= 21; id++) {
     const submitted = await store.submit(await reserve(id), {
@@ -59,11 +63,12 @@ test('preorder client follows the Worker recovery cursor while retaining the act
     recoveries.push(publicPreorder(await store.confirm(submitted, 500 + id, 1200)));
   }
   const order = publicPreorder(await reserve(22));
-  const first = await api.recoveries(preorderId);
+  const first = await status({ preorderId, includeRecoveries: true });
+  assert.ok(first && 'recoveries' in first);
   assert.deepEqual(first.order, order);
   assert.deepEqual(first.recoveries, recoveries.slice(0, 20));
   assert.ok(first.nextRecoveryCursor);
-  assert.deepEqual(await api.recoveries(preorderId, first.nextRecoveryCursor), {
+  assert.deepEqual(await status({ preorderId, includeRecoveries: true, recoveryCursor: first.nextRecoveryCursor }), {
     order, recoveries: recoveries.slice(20), nextRecoveryCursor: null,
   });
 });

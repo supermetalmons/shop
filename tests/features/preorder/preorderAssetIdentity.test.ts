@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEPLOYMENT_DROPS } from '../../../shared/deploymentRegistry.ts';
 import { getPreorderConfig, preorderMetadataUri } from '../../../shared/preorders.ts';
-import { preorderCardMetadata, resolveClaimedPreorderAsset } from '../../../shared/preorderAssetIdentity.ts';
+import { preorderCardMetadata, resolveClaimedPreorderAsset } from '../../../scripts/shared/preorderAssetIdentity.ts';
 
 const config = getPreorderConfig('mi_note_cards_devnet')!;
 const publicDrop = DEPLOYMENT_DROPS[config.preorderId];

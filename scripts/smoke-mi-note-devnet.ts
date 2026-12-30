@@ -371,11 +371,11 @@ async function loadModules() {
     tsImport('./shared/deploymentRegistry.ts', import.meta.url) as Promise<typeof import('./shared/deploymentRegistry.ts')>,
     tsImport('./shared/miNoteDropManifest.ts', import.meta.url) as Promise<typeof import('./shared/miNoteDropManifest.ts')>,
     tsImport('../src/lib/boxMinter.ts', import.meta.url) as Promise<typeof import('../src/lib/boxMinter.ts')>,
-    tsImport('../shared/preorderAssetAccount.ts', import.meta.url) as Promise<typeof import('../shared/preorderAssetAccount.ts')>,
+    tsImport('./shared/preorderAssetAccount.ts', import.meta.url) as Promise<typeof import('./shared/preorderAssetAccount.ts')>,
     tsImport('../shared/deploymentProjection.ts', import.meta.url) as Promise<typeof import('../shared/deploymentProjection.ts')>,
     tsImport('../cloud/workers/api/src/deliveryReceiptOnchain.ts', import.meta.url) as Promise<typeof import('../cloud/workers/api/src/deliveryReceiptOnchain.ts')>,
     tsImport('./shared/commerceD1Maintenance.ts', import.meta.url) as Promise<typeof import('./shared/commerceD1Maintenance.ts')>,
-    tsImport('../shared/preorderAssetIdentity.ts', import.meta.url) as Promise<typeof import('../shared/preorderAssetIdentity.ts')>,
+    tsImport('./shared/preorderAssetIdentity.ts', import.meta.url) as Promise<typeof import('./shared/preorderAssetIdentity.ts')>,
   ]);
   return { registry, manifest, minter, core, projection, receipts, commerce, preorderIdentity };
 }

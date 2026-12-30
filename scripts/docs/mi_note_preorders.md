@@ -13,51 +13,29 @@ Public metadata uses `/nft/mi_note_cards/json/` on mainnet and `/json/pre/` on
 devnet; the [metadata record](../../releases/mi-note-cards-mainnet/README.md)
 defines filenames and source mappings.
 
-## Existing-order recovery
+## Existing orders
 
-Both configurations in `shared/preorders.ts` have `checkoutEnabled: false`
-while keeping `enabled: true` for inventory recognition and recovery. The API
-rejects new preparations and initial submissions of prepared orders with HTTP
-409, `failed-precondition`, and "Preorders are closed for this collection."
-It does so before preparing or cosigning transactions. Status, cancellation,
-and reconciliation remain available; submitted retries use their stored signed
-transactions, and unsigned reservations expire normally. Existing purchases,
-order history, and permanent card claims remain intact. Closure requires no
-database migration or on-chain changes.
+Both Mi Note configurations in [shared/preorders.ts](../../shared/preorders.ts)
+keep the historical API enabled with `checkoutEnabled: false`.
+The API rejects new preparations and initial submissions with HTTP 409
+(`failed-precondition`) before preparing or cosigning a transaction. A successful
+purchase permanently claims its card ID, even after a transfer or burn.
 
-Signed-in buyers still discover submitted orders without local recovery data.
-While checkout is closed, a successful status check clears unsigned local
-preparations instead of keeping them alive for a checkout that cannot resume.
+The storefront reads existing cards through `POST /inventory`. It makes no
+preorder API calls. Startup discards the old pending markers (v1) and recovery
+records (v1–4) from local and session storage. Browser records cannot add or
+hide cards.
 
-The storefront has no preorder purchase gallery, availability flow, or signing
-UI. Recovery does not require Ethereum verification. The server retains its
-preorder protocol, stored signed transactions, and scheduled reconciliation.
-Submitted transactions retain reservations until finalized success, failure,
-or verified expiry. Confirmed assets appear in inventory while finalization
-continues in the background. A finalized successful card ID remains permanently
-claimed even if its NFT is later transferred or burned.
+The Worker no longer runs a scheduled preorder check. Release monitoring
+expects the same [job list](../../shared/scheduledJobs.ts) as the Worker.
+Deploy the API before using the updated monitor with a live release.
+Previously verified checkpoints retain their recorded schedules.
 
-Each confirmed order has its own recovery record, scoped to its Solana buyer,
-network, collection, and order ID. Recovery continues across shop routes and resumes
-after reloads and while a restored signed-in owner has no wallet connection;
-server discovery restores outstanding confirmations if local storage
-is cleared. Discovery reads the foreground order and recovery page from one database
-snapshot without waiting for foreground RPC
-checks. Foreground submissions are checked every second, background recoveries
-every three seconds while the page is visible, with bounded concurrency and backoff
-after provider errors. Finalization does not repeat the success notification.
-Only a verified failure or expiry reverses the affected order's artwork and inventory
-and displays an error. Slow finalization and RPC timeouts never release card claims
-or undo a confirmed purchase. Historical errors are not replayed after local storage
-has been cleared.
-
-Status, cancellation, and recovery use Solana authentication and remain
-available after Ethereum verification expires or the Ethereum account changes.
-Failed status lookups preserve local markers. A marker indicating a possible
-submission remains until the server resolves its outcome. Recovery rejects late
-results from a previous wallet, collection, or newer order in another tab.
-Unsigned orders created before Ethereum verification was introduced must be
-cancelled or expire. Already-submitted orders keep recovering normally.
+The [preorder API](../../shared/api/preorders.ts) remains available to
+existing clients. Status and cancellation use Solana
+authentication and work after Ethereum verification expires. Order history,
+signed transactions and permanent claims remain in Commerce. Revisit background
+reconciliation before reopening checkout.
 
 For devnet testing only, the authenticated Solana buyer
 `A87Upx1f1whNV5P8xQCK2YUTwE3uMYigjoKJAF3jiNpz` gets the following inventory
@@ -72,54 +50,24 @@ These fixtures remain available through the server ownership endpoints. Other
 wallet combinations and all mainnet requests use real holdings. They do not
 reopen preorder checkout.
 
-Preorder configuration lives in `shared/preorders.ts`; the catalog's
-`clean_card_id` remains the permanent identity. Converted assets appear as normal
-cards. Unconverted assets retain preorder metadata and their existing visibility
-rules. Inventory previews use the hosted catalog assets.
+## Card inventory
 
-The storefront requests `application/x-ndjson` from `POST /inventory` for
-mainnet views. The first line contains mainnet inventory and its slot proofs.
-The second line contains devnet preorders and proofs, including hidden
-conversions. A completed scan survives a later indexing recovery timeout.
-A successful scan always sends this line, even if empty. If the scan fails
-or exceeds the remaining response capacity, the Worker wraps results in
-`{"partial": ...}`. Proofs for requested assets get priority. Within each
-group, absence proofs come first. Visible ownership proofs travel with their
-matching items.
-An incomplete or interrupted stream keeps mainnet and any cached devnet
-preorders that newer proofs have not ruled out. The storefront retries after
-45 seconds while visible. Both lines share one recent-order lookup and the
-total inventory response limits. Explicit devnet views and clients without
-this Accept header receive a single JSON response.
+The [mainnet conversion](../../releases/mi-note-cards/preorder-upgrade/README.md)
+and [devnet conversion](../../releases/mi-note-cards-devnet/README.md) gave
+all 176 mainnet and 22 devnet assets ordinary Mi Note card metadata. The
+original asset addresses and card IDs remain unchanged. Permanent claims
+exclude those IDs from pack allocation even after a transfer or burn.
 
-Optimistic inventory entries use the actual asset addresses and remain separate
-from cached inventory. Owned assets stay visible and recoverable until both a
-finalized account read and the collection index confirm them. Finalized reads can
-remove transferred or burned assets immediately. Stale indexer results cannot
-restore them without a newer finalized ownership check. Recovery records retain
-each account read's slot and reject older or conflicting same-slot evidence. Older
-successful orders without a stored mint slot retain indexed items; direct account
-recovery can still add verified owned assets. Finalized receipts apply even while
-local order status is catching up, including when the owner is signed out. Unsupported browser storage versions are
-discarded. Current-format recovery records retain their ownership evidence; no
-legacy importer runs. Tab-local fallback records incorporate newer shared
-ownership evidence and terminal outcomes while keeping their writes isolated.
-Inventory is installed before its
-overlay is retired, preserving selections. Preorder and ordinary mint recovery
-share the bounded lookup budget; unresolved preorders do not depend on a fixed TTL.
+`POST /inventory` returns one JSON response for the requested wallet.
+Mainnet views query mainnet only. Explicit devnet views also include devnet.
+The collection and canonical metadata URI identify cards, packs and receipts.
+All cards use the same viewer, delivery rules and redemption flow.
 
-Apply all checked-in migrations and release the API before the frontend, following
-[the Cloudflare deployment runbook](cloudflare_deployment.md). Fresh databases use
-[Commerce bootstrap](commerce_operations.md#initialize-an-empty-database).
-The existing `COSIGNER_SECRET` must match the collection authority; no additional signing secret is required.
-Preorder expiry atomically releases an unsigned reservation's claims when its
-order expires. Availability is a read-only view that ignores expired unsigned
-reservations in enabled collections. Preparation and scheduled reconciliation
-expire stored reservations and release their claims.
-Both existing collections remain enabled for recognition and recovery, with
-checkout disabled separately. Preparation, broadcasting, blockhash validation,
-and reconciliation verify the RPC genesis
-hash against the configured devnet or mainnet cluster.
+Inventory reads use the Solana asset index and the ordinary recent-mint
+hints. They do not consult order history. The API ignores retired inventory
+options from already-open storefront tabs. Deploy the API before the storefront.
+
+## Manual order recovery
 
 If an old submitted preorder stays unresolved after the RPC prunes its history,
 use the recovery command with a trusted archive for that order's devnet or
@@ -140,8 +88,8 @@ window. Missing history, RPC errors, or an uncertain outcome preserve the
 reservation. Successful purchases keep their permanent card claims. The command
 does not sign or broadcast transactions, and has no force-unlock option. If a
 database write is interrupted, rerun the same command to finish claim cleanup.
-Normal status polling does not invalidate verified recovery; a change to the
-submission or its confirmation evidence still blocks an outdated recovery write.
+On-demand status checks leave recovery valid unless the submission or its
+confirmation evidence changes. The command rejects outdated recovery writes.
 
 ## Ethereum ownership and catalog
 
@@ -183,7 +131,7 @@ sessions, preserving the usual Origin and CSRF checks. Challenges are single-use
 expire after five minutes, and bind the wallet, origin, collection, nonce, and
 expiration. A valid `personal_sign` signature establishes a one-hour session sent
 through `X-Mi-Note-Session`; Ops D1 stores only its secret's hash. These endpoints
-remain server interfaces and are not used by the recovery-only storefront.
+remain available to API clients. The storefront does not use them.
 The Worker reuses these concurrent ownership lookups:
 
 - Alchemy NFT API v3 on Ethereum Mainnet queries Mi Note 2 contract

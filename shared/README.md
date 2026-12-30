@@ -99,8 +99,8 @@ and offchain order hash before treating a row as legacy.
 
 Exercise new endpoints with a local Worker response in
 [`tests/integration/`](../tests/integration/). Both release checks run these
-tests. The preorder availability, preparation and submission routes remain
-available to the Worker. The storefront only uses status and cancellation.
+tests. The Worker retains the [Mi Note preorder protocol](api/preorders.ts)
+for existing API clients. Keep all five routes out of the storefront bundle.
 
 ### Ethereum API contracts
 

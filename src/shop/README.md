@@ -41,7 +41,7 @@ For provider codes `-32000` and `-32003`, only a complete, recognized rejection 
 
 The production HTML prioritizes the entry script and the current drop’s preview image and mint panel. NFC links preload the card page instead. As soon as React mounts, the shop, wallet, guest validation and any Ethereum product runtime start in parallel. The preview stays inert until the live controls are ready. `ShopLayout` cancels touches that began on the preview before they can activate the live controls. Changing the product, selection, quantity or price during a pointer or Space press requires a fresh press.
 
-The preorder generator compacts consecutive card IDs into ranges. Vite stores differences between successive common card IDs in production builds. Both preserve the original IDs and order. The production build test reserves at least 20 KiB of the shop's 470,000-byte gzipped JavaScript budget and checks that minting, wallet controls and reveal overlays stay available at startup.
+Vite stores differences between successive common card IDs in production builds, preserving the original IDs and order. The production build test reserves at least 20 KiB of the shop's 470,000-byte gzipped JavaScript budget and checks that minting, wallet controls and reveal overlays stay available at startup.
 
 [`ShopForms`](../components/ShopForms.tsx) starts loading the claim, transfer or shipping form when its button receives focus or a pointer enters it. Opening the dialog shares that download and offers a retry on failure. A direct `/claim` visit starts loading the form alongside the shop. The standalone checkout imports `DeliveryForm` directly.
 
@@ -97,7 +97,7 @@ orders outside the active poll.
 Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for shop presentation and lifecycle resets. Claim links and suspended WIP backgrounds display Home while retaining their original URLs. Keep the shop and wallet provider mounted across shop routes so recovery continues.
 
 - `account`: sign-in, profile viewing, and shipment recovery/readiness.
-- `purchase`: mint queries, discounts, Solana/Stripe purchase actions, and existing Mi Note preorder recovery.
+- `purchase`: mint queries, discounts, and Solana/Stripe purchase actions.
 - `inventory`: server queries, optimistic records, persistence, metadata, and selection.
 - `reveal`: frozen snapshots, request/session guards, assets, animations, and viewers.
 - `commerce`: delivery/claim coordination and receipt transfer/redemption.
@@ -105,25 +105,15 @@ Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for sho
 
 Compose purchase queries before Stripe recovery, then resolve the account owner before subscribing to inventory. Keep each query single-instance. Subscribe to the shared figure metadata snapshot once per app root. Inventory, shipment, reveal, and fulfillment targets retain their metadata requests while needed; the shared service owns request deduplication and the single retry timer. Release targets on cleanup, and preserve the public metadata cache across wallet changes.
 
-Keep `useShopPreorderRecovery` mounted across shop routes so both mainnet and devnet orders can recover for the connected or authenticated owner. [Preorder recovery](../hooks/usePreorderRecovery.ts) and [background reconciliation](../lib/preorderReconciliation.ts) share the first page for each collection. Returning to the tab refreshes history even during a slow order check. A submission without an order ID can keep checking the first page without restarting pagination or shortening the retry delay for later pages. With no pending work or retries, recovery waits for focus, visibility or storage events without running a timer.
+The [inventory query](../lib/inventoryQuery.ts) loads one JSON result for the selected networks. Every Mi Note card uses the same inventory, viewing and shipping paths. Startup discards retired checkout markers and recovery records.
 
-History keeps its own retry deadline if another tab saves an order ID during an outage. If a response detects the new submission before the browser sends its storage event, both share one status check. Replacing a submission invalidates any outstanding first page and requests a fresh one.
+Visible Solana wallets refresh idle inventory and pending boxes every five minutes and immediately on focus. Actions, invalidations and changes to completed results restore the 45-second inventory or 20-second pending-box cadence for two minutes. Each wallet and query type retains its own deadline across mainnet and devnet routes. The two routes keep separate inventory caches. Unresolved mint hints, pending boxes and failed reads keep their respective fast cadence.
 
-Another tab can save and clear a submission while a history request is in flight. If the storage events arrive first, recovery discards the stale lookup. If history restores the submission first, the delayed removal clears it only when the order ID matches and both memory and storage still hold the restored marker. Recovery then checks history again. A newer submission stays intact even if it uses the same cards.
+The [inventory query](../hooks/useInventory.ts) owns one refresh schedule. Call `watchInventoryChanges()` in an effect and return its cleanup while waiting for local mints or revealed figures. The first watcher requests an immediate refresh. React Query checks every three seconds while the page is visible until the last watcher leaves. An open reveal suspends the local mint and figure checks.
 
-Recovery shares in-flight status requests for the same buyer, collection and order. When another tab clears a known order, a status check already in progress can still settle it. An unconfirmed response leaves the marker cleared until a fresh check verifies the submission.
+Reconnecting a restored owner immediately retries outstanding mint hints. A confirmed mint waits for the inventory refresh. If Stripe recovery replaces that request, the mint waits for the replacement.
 
-When a submission has no order ID, a background retry can save the ID immediately if the cards and any recorded Ethereum address match. If history reports a different active submission, recovery resolves the saved order first. It then saves the reported submission before checking its status by ID. An empty or `prepared` response preserves the submission marker across retries and reloads.
-
-Settled orders invalidate the buyer’s inventory across both network views, sharing any active read. Each update groups newly failed and expired orders by wallet, cancels stale reads, removes the affected assets from both caches and refreshes once per wallet. Status suspension gates failure notifications without blocking recovery or inventory rollback.
-
-Visible Solana wallets refresh idle inventory and pending boxes every five minutes and immediately on focus. Actions, invalidations and changes to completed results restore the 45-second inventory or 20-second pending-box cadence for two minutes. Each wallet and query type retains its own deadline across mainnet and devnet routes. The two routes keep separate inventory caches. Preorder rollback restarts fast inventory polling even after a failed read. Unresolved mint hints, pending boxes and failed reads keep their respective fast cadence.
-
-The [inventory query](../hooks/useInventory.ts) owns one refresh schedule. Call `watchInventoryChanges()` in an effect and return its cleanup while waiting for local mints, revealed figures or preorder ownership. The first watcher requests an immediate refresh. React Query checks every three seconds while the page is visible until the last watcher leaves. An open reveal suspends the local mint and figure checks while preorder recovery continues.
-
-Reconnecting a restored owner immediately retries outstanding mint hints. A confirmed mainnet mint waits for fresh, validated mainnet inventory while the same request continues loading optional devnet preorders. If Stripe recovery or preorder rollback replaces that request, the mint waits for the replacement's mainnet preview. Explicit devnet requests and legacy JSON responses wait for the complete inventory.
-
-Stripe recovery cancels earlier reads and shares requests started when the wallet mounts. Recovery ends when the wallet's active inventory fetch succeeds, including a validated mainnet result with incomplete optional devnet data. Cache writes, previews and cancellations leave recovery pending. A failed read retries after five seconds unless a new read starts first. Each recovery starts two minutes of fast polling for inventory and pending boxes.
+Stripe recovery cancels earlier reads and shares requests started when the wallet mounts. Recovery ends when the wallet's active inventory fetch succeeds. Manual cache writes and cancellations leave recovery pending. A failed read retries after five seconds unless a new read starts first. Each recovery starts two minutes of fast polling for inventory and pending boxes.
 
 Inventory source state precedes reveal; inventory presentation consumes reveal's frozen views afterward. Viewer commands take explicit items. Mint actions capture the displayed inventory snapshot, while receipt ownership checks and claim recovery use raw inventory.
 
@@ -141,7 +131,7 @@ Mints and pack openings share a warning for unresolved submissions. It includes 
 
 The shop remembers watched DMX purchases for the current Ethereum wallet session. The vending machine shows verified failures beside Close. A newer receipt that contradicts a provisional failure clears the error immediately, even when another tab holds the journal lock. The machine waits for the saved receipt before revealing cards.
 
-Wallet purchase notices and failed preorders wait until the vending reveal closes and the notification slot is free. A provisional failure needs a fresh receipt check after dismissal. Finalized DMX failures are acknowledged after a full visible interval. Only the latest retry message waits behind payment warnings. Opening a reveal clears retry instructions.
+Wallet purchase notices wait until the vending reveal closes and the notification slot is free. A provisional failure needs a fresh receipt check after dismissal. Finalized DMX failures are acknowledged after a full visible interval. Only the latest retry message waits behind payment warnings. Opening a reveal clears retry instructions.
 
 | Stage | Rule |
 | --- | --- |

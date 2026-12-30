@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { IncompleteDevnetInventoryError } from '../lib/inventoryQuery';
 import type { OwnerRecoveryKey } from '../lib/profileClientLifecycle';
 import { invalidateWalletQuery } from '../lib/walletInventoryPolling';
 import { inventoryQueryKeyPrefix } from './useInventory';
@@ -49,8 +48,7 @@ export function useStripeCheckoutInventoryRecovery({ recoveredProfile, owner }: 
         if (query.queryKey[0] !== 'inventory' || query.queryKey[1] !== buyer || !query.isActive()) return;
 
         if (action.type === 'fetch') clearTimeout(retry);
-        const mainnetOnly = action.type === 'error' && action.error instanceof IncompleteDevnetInventoryError;
-        if (mainnetOnly || (action.type === 'success' && !action.manual)) {
+        if (action.type === 'success' && !action.manual) {
           stop();
           setCompleted({ owner: buyer, key });
         } else if (action.type === 'error') {

@@ -16,7 +16,7 @@ export function orderInventoryGroups(...groups: (readonly InventoryItem[])[]): I
       if (order === 'packs_first' && item.kind === 'box') packs.push(item);
       else if (order === 'packs_first' && item.kind === 'dude') figures.push(item);
       else if (order === 'packs_first' && item.kind === 'certificate') receipts.push(item);
-      else if (order === 'last' && item.kind !== 'preorder') trailing.push(item);
+      else if (order === 'last') trailing.push(item);
       else remaining.push(item);
     }
     for (const item of trailing) remaining.push(item);

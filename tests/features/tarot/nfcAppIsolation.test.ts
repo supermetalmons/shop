@@ -230,7 +230,6 @@ test('a Stripe confirmation waits for both the transfer dialog and the receipt v
     const path = new URL(String(input), window.location.origin).pathname;
     if (path === '/inventory') return Response.json({ ok: true, items: [receipt] });
     if (path === '/pending-open-boxes') return Response.json({ ok: true, items: [] });
-    if (path === '/api/preorders/status') return Response.json({ order: null, recoveries: [], nextRecoveryCursor: null });
     if (path === '/api/auth/anonymous/session') return Response.json({ subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 });
     if (path === '/api/profile/shipment-presence') {
       await presence.promise;
@@ -409,7 +408,6 @@ test('NFC hides the staff menu and closes it when entering from another page', a
       subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
       refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000,
     });
-    if (path === '/api/preorders/status') return Response.json({ order: null, recoveries: [], nextRecoveryCursor: null });
     assert.fail(`Unexpected request: ${path}`);
   });
   const page = fixture(t);
@@ -470,7 +468,6 @@ function saleFixture(t: TestContext) {
     if (path === dmxSalePaths(1).config) return state.mainnet();
     if (path === '/api/auth/dmx/session' || path === '/api/auth/anonymous/session') return Response.json({subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
       refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
-    if (path === '/api/preorders/status') return Response.json({order: null, recoveries: [], nextRecoveryCursor: null});
     if (path === '/api/checkout/dmx/history') return Response.json({orders: [], nextCursor: null});
     if (path === '/api/checkout/session') return Response.json({id: 'cs_live_dmx', url: 'https://checkout.stripe.com/c/pay/cs_live_dmx', livemode: true});
     if (path === '/api/checkout/dmx/orders') return Response.json({orders: []});
@@ -524,7 +521,6 @@ test('DMX navigation preserves older shipment pages while mainnet hides testnet 
       historyRequests.push(shipmentsPage);
       return Response.json(shipmentsPage.cursor ? olderPage : firstPage);
     }
-    if (path === '/api/preorders/status') return Response.json({order: null, recoveries: [], nextRecoveryCursor: null});
     assert.fail(`Unexpected request: ${path}`);
   });
   window.history.replaceState(null, '', '/divination_machina_x');

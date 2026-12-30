@@ -37,7 +37,7 @@ test('scheduler observation accepts the Worker logs and preserves report order a
   assert.equal(result.workerVersionId, versionId); assert.equal(result.exceptionCount, 0);
   assert.deepEqual(result.jobs.map(row => row.job), [
     'notifications', 'ops', 'packStatus', 'stripe', 'stripeNotifications', 'shippedNotifications', 'receiptClaims',
-    'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ethereumReveal',
+    'receiptClaimNotifications', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ethereumReveal',
   ]);
   assert.deepEqual(result.jobs.map(row => row.completed), scheduledJobs.map((_, i) => i + 1));
 });

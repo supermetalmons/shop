@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { type AccountInfo, type Connection, PublicKey, SolanaJSONRPCError } from '@solana/web3.js';
 import {
-  getPreorderConfig, preorderIdFromMetadataUri, type PreorderAsset, type PreorderConfig,
+  getPreorderConfig, type PreorderAsset, type PreorderConfig,
 } from '../../shared/preorders.ts';
 import { isBase58Bytes } from '../../shared/solanaRpcProxy.ts';
 import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
@@ -11,8 +11,8 @@ import { MPL_CORE_PROGRAM_ADDRESS } from '../../shared/solanaProgramAddresses.ts
 import { DEPLOYMENT_DROPS, type DeploymentRegistryDrop } from '../../shared/deploymentRegistry.ts';
 import { normalizeDropBase } from '../../shared/deploymentCore.ts';
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds.ts';
-import { resolveClaimedPreorderAsset } from '../../shared/preorderAssetIdentity.ts';
-import { decodePreorderAssetAccount } from '../../shared/preorderAssetAccount.ts';
+import { preorderIdFromMetadataUri, resolveClaimedPreorderAsset } from './preorderAssetIdentity.ts';
+import { decodePreorderAssetAccount } from './preorderAssetAccount.ts';
 import { queryRemoteCommerceD1, sqlString, type CommerceAuthorityQuery } from './commerceD1Maintenance.ts';
 import { createScriptSolanaConnection } from './solanaRpcEnvironment.ts';
 

@@ -191,7 +191,6 @@ test('111k routes independently of Solana deployments and preserves its URL', ()
   assert.equal(route.ethereum?.dropId, '111k_devnet');
   assert.equal(route.path, '/111k_devnet');
   assert.equal(route.drop, null);
-  assert.equal('preorderId' in route, false);
   assert.equal(route.replacementHref, null);
   assert.equal(resolveAppRoute({ pathname: '/' }).ethereum, undefined);
 });

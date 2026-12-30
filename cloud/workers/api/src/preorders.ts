@@ -1,10 +1,7 @@
 import { z } from 'zod';
 import type { ApiResult } from '../../../../shared/api/contracts.js';
 import { preorderRoutes } from '../../../../shared/api/preorders.js';
-import { drainReconciliationCandidates } from './reconciliationPass.js';
-import {
-  reportReconciliationFailure, reconciliationLogger, type ReconciliationOptions, type ReconciliationResult,
-} from './reconciliationResult.js';
+import { reconciliationLogger } from './reconciliationResult.js';
 import {
   getPreorderConfig, isPreorderCardId, PREORDER_RESERVATION_TTL_MS,
   type PreorderConfig, type PreorderRecoveryResponse,
@@ -20,7 +17,7 @@ import { apiErrorBody, httpStatusForApiErrorCode, jsonResponse } from './httpRes
 import { MiNoteAuthError, verifyMiNoteSession } from './miNoteAuth.js';
 import { assertMiNoteEligibility, loadMiNoteEligibility } from './miNoteEligibility.js';
 import type { WorkerDependencies } from './publicRouteSupport.js';
-import { PreorderStore, publicPreorder, type PreorderDueCandidate, type StoredPreorder } from './preorderStore.js';
+import { PreorderStore, publicPreorder, type StoredPreorder } from './preorderStore.js';
 import {
   authorizePreorderTransaction, isPreorderBlockhashValid, preparePreorderTransaction,
   probePreorderTransaction, sendPreorderTransaction,
@@ -386,48 +383,4 @@ export async function handlePreorderRequest(
   });
   await Promise.all(deferred);
   return result;
-}
-
-export async function reconcilePendingPreorders(
-  env: Env,
-  signal: AbortSignal,
-  overrides: Partial<PreorderDependencies> & ReconciliationOptions = {},
-): Promise<ReconciliationResult> {
-  const dependencies = { ...defaults, ...overrides };
-  const store = new PreorderStore(env.COMMERCE_DB);
-  const dueAtMs = dependencies.nowMs();
-  return drainReconciliationCandidates<PreorderDueCandidate>({
-    signal,
-    checkAbortedBeforeLoad: false,
-    cancellationMode: 'throw',
-    onResult: overrides.onResult,
-    paging: {
-      inspectionLimit: 20,
-      budgetMs: null,
-      loadPage: (startAfter, limit) => store.due(dueAtMs, limit, startAfter
-        ? { nextCheckAtMs: startAfter.nextCheckAtMs, orderId: startAfter.order.orderId } : undefined),
-      candidateKey: ({ order }) => order.orderId,
-      probeBacklog: async () => {
-        const { candidates: [oldest] } = await store.due(dueAtMs, 1);
-        return { hasMore: Boolean(oldest), oldestDueAgeMs: oldest ? Math.max(0, dependencies.nowMs() - oldest.nextCheckAtMs) : null };
-      },
-    },
-    failureMessage: 'Preorder reconciliation failed.',
-    processCandidate: async ({ order }) => {
-      try {
-        const current = await reconcileOrder(order, store, env, dependencies, signal, { rebroadcast: true });
-        const outcome = current.status === 'prepared' || current.status === 'submitted' ? 'deferred'
-          : current.status === 'failed' ? 'failed' : 'completed';
-        if (outcome === 'failed') {
-          reportReconciliationFailure('preorders', { preorderId: order.preorderId, orderId: order.orderId },
-            undefined, 'preorder-failed');
-        }
-        return outcome;
-      } catch (error) {
-        if (order.status === 'submitted') await store.defer(order, dependencies.nowMs()).catch(() => undefined);
-        throw error;
-      }
-    },
-    onFailure: ({ order }, error) => reportReconciliationFailure('preorders', { preorderId: order.preorderId, orderId: order.orderId }, error),
-  });
 }

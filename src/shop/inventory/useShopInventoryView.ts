@@ -235,14 +235,12 @@ export function useShopInventoryView({
   const inventoryItems = useMemo(() => {
     const boxes: typeof visibleInventory = [];
     const dudes: typeof visibleInventory = [];
-    const preorders: typeof visibleInventory = [];
     visibleInventory.forEach((item) => {
       if (pendingRevealIds.has(item.id)) return;
       if (item.kind === 'box') boxes.push(item);
       else if (item.kind === 'dude') dudes.push(item);
-      else if (item.kind === 'preorder') preorders.push(item);
     });
-    return orderInventoryGroups(pendingRevealItems, localMintedItems, boxes, dudes, preorders);
+    return orderInventoryGroups(pendingRevealItems, localMintedItems, boxes, dudes);
   }, [visibleInventory, pendingRevealIds, pendingRevealItems, localMintedItems]);
 
   const inventoryIndex = useMemo(() => new Map(inventoryItems.map((item) => [item.id, item])), [inventoryItems]);

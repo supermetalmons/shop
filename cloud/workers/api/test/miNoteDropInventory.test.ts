@@ -2,66 +2,42 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.ts';
-import { getPreorderConfig, preorderMetadataUri } from '../../../../shared/preorders.ts';
+import type { ShopInventoryResponse } from '../../../../shared/shopApi.ts';
 import { PENDING_OPEN_BOX_DISCRIMINATOR } from '../../../../shared/pendingOpenCodec.ts';
-import { miNoteDropFixture } from '../../../../tests/helpers/miNoteDropFixture.ts';
-import { createCommerceD1Harness } from './commerceD1Harness.ts';
-import type { ProviderFetch } from '../src/publicRouteSupport.ts';
+import { defaultDependencies, type ProviderFetch } from '../src/publicRouteSupport.ts';
+import { handlePost } from '../src/shopInventory.ts';
 
-const drop = miNoteDropFixture();
-DEPLOYMENT_DROPS[drop.dropId] = drop;
-const { handlePost } = await import('../src/shopInventory.ts');
-const { defaultDependencies } = await import('../src/publicRouteSupport.ts');
-const preorder = getPreorderConfig(drop.dropId)!;
+const drop = DEPLOYMENT_DROPS.mi_note_cards_devnet;
 const key = (seed: number) => new PublicKey(new Uint8Array(32).fill(seed));
 const owner = key(41).toBase58();
 const pack = key(42);
-const preorderAsset = key(43).toBase58();
-const ordinary = [
-  { id: pack.toBase58(), interface: 'MplCoreAsset', burnt: false, ownership: { owner },
-    grouping: [{ group_key: 'collection', group_value: drop.collectionMint }],
-    content: { json_uri: `${drop.metadataBase}/b704.json` } },
-  { id: key(44).toBase58(), interface: 'MplCoreAsset', burnt: false, ownership: { owner },
-    grouping: [{ group_key: 'collection', group_value: drop.collectionMint }],
-    content: { json_uri: `${drop.metadataBase}/f1430.json` } },
-];
-const preserved = {
-  id: preorderAsset, interface: 'MplCoreAsset', burnt: false, ownership: { owner },
-  grouping: [{ group_key: 'collection', group_value: drop.collectionMint }],
-  content: { json_uri: preorderMetadataUri(preorder, 1) },
-};
-const mainnet = {
-  ...ordinary[0], id: key(45).toBase58(),
-  grouping: [{ group_key: 'collection', group_value: DEPLOYMENT_DROPS.card_nft_2.collectionMint }],
-  content: { json_uri: `${DEPLOYMENT_DROPS.card_nft_2.metadataBase}/b1.json` },
-};
+const mainnetDrop = DEPLOYMENT_DROPS.mi_note_cards;
+const asset = (id: string, collection: typeof drop, path: string) => ({
+  id, interface: 'MplCoreAsset', burnt: false, ownership: { owner },
+  grouping: [{ group_key: 'collection', group_value: collection.collectionMint }],
+  content: { json_uri: `${collection.metadataBase}/${path}.json` },
+});
+const mainnetCard = asset(key(45).toBase58(), mainnetDrop, 'f5');
+const devnetCards = [asset(key(43).toBase58(), drop, 'f1'), asset(key(44).toBase58(), drop, 'f1430')];
+const api = { HELIUS_API_KEY: 'fixture-key', PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) } };
 
-async function requestInventory(includeDevnet: boolean, providerFetch: ProviderFetch, extra: Record<string, unknown> = {}) {
-  const commerce = createCommerceD1Harness();
-  try {
-    const request = new Request('https://api.mons.shop/inventory', {
-      method: 'POST', headers: { Origin: 'https://mons.shop', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ owner, includeDevnet, ...extra }),
-    });
-    return await handlePost(request, {
-      HELIUS_API_KEY: 'fixture-key', COMMERCE_DB: commerce.db,
-      PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) },
-    }, '/inventory', {
-      ...defaultDependencies, providerFetch, log: () => {}, sleep: async () => {}, randomUint32: () => 0,
-    }, { upstreamCalls: 0, providerDurationMs: 0, expectedAssetIds: 0, expectedAssetRecoveryFailures: 0, expectedAssetResolved: 0 });
-  } finally {
-    commerce.database.close();
-  }
+function requestInventory(includeDevnet: boolean, providerFetch: ProviderFetch, extra: Record<string, unknown> = {}) {
+  const request = new Request('https://api.mons.shop/inventory', {
+    method: 'POST', headers: { Origin: 'https://mons.shop', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, includeDevnet, ...extra }),
+  });
+  return handlePost(request, api, '/inventory', {
+    ...defaultDependencies, providerFetch, log: () => {}, sleep: async () => {}, randomUint32: () => 0,
+  }, { upstreamCalls: 0, providerDurationMs: 0, expectedAssetIds: 0, expectedAssetRecoveryFailures: 0, expectedAssetResolved: 0 });
 }
 
 function provider(failDevnet = false): ProviderFetch {
   return async (input, init) => {
     const body = JSON.parse(String(init?.body));
-    if (failDevnet && new URL(String(input)).hostname === 'devnet.helius-rpc.com') return new Response('', { status: 503 });
-    if (body.method === 'getAssetBatch') return Response.json({ jsonrpc: '2.0', id: body.id, result: ordinary });
     assert.equal(body.method, 'searchAssets');
     const devnet = new URL(String(input)).hostname === 'devnet.helius-rpc.com';
-    const items = body.params.cursor ? [] : (devnet ? [preserved, ...ordinary] : [mainnet])
+    if (failDevnet && devnet) return new Response('', { status: 503 });
+    const items = body.params.cursor ? [] : (devnet ? [asset(pack.toBase58(), drop, 'b704'), ...devnetCards] : [mainnetCard])
       .filter(asset => !body.params.grouping || asset.grouping[0].group_value === body.params.grouping[1]);
     return Response.json({ jsonrpc: '2.0', id: body.id, result: {
       limit: body.params.limit, items, ...(items.length ? { cursor: 'next' } : {}),
@@ -69,36 +45,38 @@ function provider(failDevnet = false): ProviderFetch {
   };
 }
 
-test('public requests retain preorders while filtering regular assets from their shared devnet collection', async () => {
-  const { response } = await requestInventory(false, provider(), {
-    includePreorderResolutions: true, expectedAssetIds: { devnet: [pack.toBase58()] },
-  });
+test('mainnet uses one wallet scan for Mi Note cards even with legacy devnet hints', async () => {
+  const calls: string[] = [];
+  const load = provider();
+  const { response } = await requestInventory(false, async (input, init) => {
+    calls.push(new URL(String(input)).hostname);
+    return load(input, init);
+  }, { includePreorderResolutions: true, expectedAssetIds: { devnet: [pack.toBase58()] } });
   assert.equal(response.status, 200);
-  const body = await response.json() as { items: { id: string; kind: string }[] };
-  assert.deepEqual(new Set(body.items.map(item => item.id)), new Set([mainnet.id, preserved.id]));
-  assert.equal(body.items.find(item => item.id === preorderAsset)?.kind, 'preorder');
+  const body = await response.json() as ShopInventoryResponse;
+  assert.deepEqual(body.items.map(item => [item.id, item.kind, item.dudeId]), [[mainnetCard.id, 'dude', 5]]);
+  assert.deepEqual(calls, ['mainnet.helius-rpc.com', 'mainnet.helius-rpc.com']);
 });
 
-test('explicit devnet requests include the pack and high-ID card alongside unchanged preorders', async () => {
+test('converted Mi Note assets use the same inventory shape as regular cards on both networks', async () => {
   const { response } = await requestInventory(true, provider());
   assert.equal(response.status, 200);
-  const body = await response.json() as { items: { id: string; kind: string; name: string; dudeId?: number }[] };
-  assert.deepEqual(new Set(body.items.map(item => item.id)), new Set([mainnet.id, preserved.id, ...ordinary.map(item => item.id)]));
+  const body = await response.json() as ShopInventoryResponse;
+  assert.deepEqual(body.items.map(item => [item.id, item.dropId, item.kind, item.dudeId]), [
+    [mainnetCard.id, mainnetDrop.dropId, 'dude', 5],
+    [pack.toBase58(), drop.dropId, 'box', undefined],
+    [devnetCards[0].id, drop.dropId, 'dude', 1],
+    [devnetCards[1].id, drop.dropId, 'dude', 1430],
+  ]);
   assert.equal(body.items.find(item => item.id === pack.toBase58())?.name, 'Pack #704');
-  assert.equal(body.items.find(item => item.id === ordinary[1].id)?.dudeId, 1430);
 });
 
-test('a registered Mi Note devnet outage remains optional for public inventory and required for explicit devnet requests', async () => {
-  const publicResult = await requestInventory(false, provider(true));
-  assert.equal(publicResult.response.status, 200);
-  assert.deepEqual((await publicResult.response.json() as { items: { id: string }[] }).items.map(item => item.id), [mainnet.id]);
-  const explicitResult = await requestInventory(true, provider(true));
-  assert.equal(explicitResult.response.status, 502);
+test('a devnet outage only affects requests that include devnet', async () => {
+  assert.equal((await requestInventory(false, provider(true))).response.status, 200);
+  assert.equal((await requestInventory(true, provider(true))).response.status, 502);
 });
 
-test('pending-open API resolves operations config B for any requested devnet owner', async (t) => {
-  const commerce = createCommerceD1Harness();
-  t.after(() => commerce.database.close());
+test('pending-open API resolves operations config B for any requested devnet owner', async () => {
   const program = new PublicKey(drop.boxMinterProgramId);
   const pending = PublicKey.findProgramAddressSync([Buffer.from('open'), pack.toBuffer()], program)[0];
   const count = Buffer.alloc(4); count.writeUInt32LE(2);
@@ -112,10 +90,7 @@ test('pending-open API resolves operations config B for any requested devnet own
     const { response } = await handlePost(new Request('https://api.mons.shop/pending-open-boxes', {
       method: 'POST', headers: { Origin: 'https://mons.shop', 'Content-Type': 'application/json' },
       body: JSON.stringify({ owner, includeDevnet }),
-    }), {
-      HELIUS_API_KEY: 'fixture-key', COMMERCE_DB: commerce.db,
-      PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) },
-    }, '/pending-open-boxes', {
+    }), api, '/pending-open-boxes', {
       ...defaultDependencies, log: () => {},
       providerFetch: async (_input, init) => {
         const body = JSON.parse(String(init?.body));

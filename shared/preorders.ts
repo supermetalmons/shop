@@ -17,7 +17,6 @@ export type PreorderConfig = Readonly<{
   checkoutEnabled: boolean;
   unitPriceLamports: number;
   metadataBase: string;
-  imageBase: string;
   maxItems: number;
 }>;
 
@@ -25,7 +24,6 @@ const defaults = {
   authority: 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx',
   unitPriceLamports: 250_000_000,
   metadataBase: 'https://cdn.lil.org/nft/mi_note_cards/preorder/json/',
-  imageBase: 'https://cdn.lil.org/nft/mi_note_cards/preorder/v1/',
   maxItems: 3,
 } as const;
 
@@ -59,19 +57,6 @@ export function isPreorderCardId(value: unknown): value is number {
 export function preorderMetadataUri(config: PreorderConfig, id: number): string {
   if (!isPreorderCardId(id)) throw new Error('Invalid preorder card ID.');
   return `${config.metadataBase}${id}.json`;
-}
-
-export function preorderImageUrl(config: PreorderConfig, id: number): string {
-  if (!isPreorderCardId(id)) throw new Error('Invalid preorder card ID.');
-  return `${config.imageBase}${id}.webp`;
-}
-
-export function preorderIdFromMetadataUri(config: PreorderConfig, uri: string): number | null {
-  if (!uri.startsWith(config.metadataBase)) return null;
-  const suffix = uri.slice(config.metadataBase.length);
-  if (!/^[1-9]\d*\.json$/.test(suffix)) return null;
-  const id = Number(suffix.slice(0, -5));
-  return isPreorderCardId(id) ? id : null;
 }
 
 export type PreorderAsset = { id: number; address: string };

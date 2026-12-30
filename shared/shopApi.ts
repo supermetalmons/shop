@@ -4,7 +4,6 @@ import {
 } from './boxMinterProtocol.ts';
 import type { PackStatusBreakdown, PackStatusBreakdownItem } from './contracts.ts';
 import { isBase58Bytes } from './solanaRpcProxy.ts';
-import { getPreorderConfig, isPreorderCardId } from './preorders.ts';
 
 type ShopApiBaseRequest = {
   owner: string;
@@ -20,10 +19,6 @@ export type ShopExpectedAssetIds = {
 
 export type ShopInventoryRequest = ShopApiBaseRequest & {
   expectedAssetIds?: ShopExpectedAssetIds;
-  includePreorderResolutions?: boolean;
-  includePreorderResolutionSlots?: true;
-  supportsConvertedPreorders?: true;
-  preorderMinContextSlots?: Record<string, number>;
 };
 
 export type ShopPendingOpenBoxesRequest = ShopApiBaseRequest & {
@@ -39,7 +34,7 @@ export const SHOP_INVENTORY_NAME_MAX_UTF8_BYTES = 256;
 export const SHOP_INVENTORY_RAW_IMAGE_MAX_UTF8_BYTES = 512;
 export const SHOP_INVENTORY_BOX_ID_MAX_UTF8_BYTES = 64;
 export const SHOP_API_MAX_RESPONSE_ITEMS = 6000;
-export const SHOP_INVENTORY_STREAM_TYPE = 'application/x-ndjson';
+
 export const MAX_INVENTORY_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
 const SHOP_PENDING_OPEN_MIN_DUDE_ASSET_IDS = BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX;
 export const SHOP_PENDING_OPEN_MAX_DUDE_ASSET_IDS = BOX_MINTER_MAX_ITEMS_PER_BOX;
@@ -71,11 +66,10 @@ export type ShopInventoryItem = {
   id: string;
   dropId: string;
   name: string;
-  kind: 'box' | 'dude' | 'certificate' | 'preorder';
+  kind: 'box' | 'dude' | 'certificate';
   rawImage?: string;
   boxId?: string;
   dudeId?: number;
-  preorderId?: number;
 };
 
 export type ShopPendingOpenBox = {
@@ -92,14 +86,7 @@ export type ShopPendingOpenBox = {
 export type ShopInventoryResponse = {
   ok: true;
   items: ShopInventoryItem[];
-  resolvedPreorderAssetIds?: string[];
-  preorderAssetResolutions?: ShopPreorderAssetResolution[];
 };
-
-export type ShopPreorderAssetResolution = { id: string; slot: number; owned: boolean } & (
-  | { kind?: never; visible?: never }
-  | { kind: 'dude'; visible: boolean }
-);
 
 export type ShopPendingOpenBoxesResponse = {
   ok: true;
@@ -166,19 +153,8 @@ function isExactShopExpectedAssetIds(
 }
 
 export function isExactShopInventoryRequest(value: unknown): value is ShopInventoryRequest {
-  if (!isRecord(value) || !isExactShopApiBaseRequest(value, ['expectedAssetIds', 'includePreorderResolutions', 'includePreorderResolutionSlots', 'supportsConvertedPreorders', 'preorderMinContextSlots']) ||
-    value.includePreorderResolutions !== undefined && typeof value.includePreorderResolutions !== 'boolean' ||
-    value.includePreorderResolutionSlots !== undefined && (value.includePreorderResolutionSlots !== true || value.includePreorderResolutions !== true) ||
-    value.supportsConvertedPreorders !== undefined && (value.supportsConvertedPreorders !== true || value.includePreorderResolutionSlots !== true)) return false;
-  if (value.expectedAssetIds !== undefined && !isExactShopExpectedAssetIds(value.expectedAssetIds,
-    value.includeDevnet === true || value.includePreorderResolutions === true)) return false;
-  if (value.preorderMinContextSlots === undefined) return true;
-  if (value.includePreorderResolutionSlots !== true || !isRecord(value.preorderMinContextSlots)) return false;
-  const entries = Object.entries(value.preorderMinContextSlots);
-  const expected = value.expectedAssetIds as ShopExpectedAssetIds | undefined;
-  const ids = new Set([...(expected?.['mainnet-beta'] ?? []), ...(expected?.devnet ?? [])]);
-  return entries.length <= SHOP_EXPECTED_ASSET_IDS_MAX && entries.every(([id, slot]) =>
-    isBase58Bytes(id, 32) && ids.has(id) && Number.isSafeInteger(slot) && Number(slot) >= 0);
+  return isRecord(value) && isExactShopApiBaseRequest(value, ['expectedAssetIds']) &&
+    (value.expectedAssetIds === undefined || isExactShopExpectedAssetIds(value.expectedAssetIds, value.includeDevnet === true));
 }
 
 export function isExactShopPendingOpenBoxesRequest(value: unknown): value is ShopPendingOpenBoxesRequest {
@@ -197,7 +173,7 @@ function isExactShopInventoryItem(value: unknown): value is ShopInventoryItem {
   if (!isRecord(value) || !hasExactKeys(
     value,
     ['id', 'dropId', 'name', 'kind'],
-    ['rawImage', 'attributes', 'boxId', 'dudeId', 'preorderId'],
+    ['rawImage', 'attributes', 'boxId', 'dudeId'],
   )) return false;
   if (
     typeof value.id !== 'string' ||
@@ -206,7 +182,7 @@ function isExactShopInventoryItem(value: unknown): value is ShopInventoryItem {
     value.dropId.length === 0 ||
     !isShopApiStringWithinUtf8Limit(value.name, SHOP_INVENTORY_NAME_MAX_UTF8_BYTES) ||
     value.name.length === 0 ||
-    (value.kind !== 'box' && value.kind !== 'dude' && value.kind !== 'certificate' && value.kind !== 'preorder')
+    (value.kind !== 'box' && value.kind !== 'dude' && value.kind !== 'certificate')
   ) return false;
   if (
     value.rawImage !== undefined &&
@@ -217,9 +193,6 @@ function isExactShopInventoryItem(value: unknown): value is ShopInventoryItem {
     (!isShopApiStringWithinUtf8Limit(value.boxId, SHOP_INVENTORY_BOX_ID_MAX_UTF8_BYTES) || value.boxId.length === 0)
   ) return false;
   if (value.dudeId !== undefined && (!Number.isSafeInteger(value.dudeId) || Number(value.dudeId) <= 0)) return false;
-  if (value.kind === 'preorder') {
-    if (!getPreorderConfig(value.dropId)?.enabled || !isPreorderCardId(value.preorderId) || value.boxId !== undefined || value.dudeId !== undefined) return false;
-  } else if (value.preorderId !== undefined) return false;
   return value.attributes === undefined ||
     (Array.isArray(value.attributes) && value.attributes.every(isExactLegacyShopApiAttribute));
 }
@@ -303,42 +276,10 @@ function isExactShopPackStatusBreakdown(value: unknown): value is PackStatusBrea
   return new Set(value.items.map((item) => item.key)).size === 3;
 }
 
-export function isExactShopInventoryResponse(
-  value: unknown,
-  request?: Pick<ShopInventoryRequest, 'supportsConvertedPreorders' | 'includeDevnet'>,
-): value is ShopInventoryResponse {
-  if (!(isRecord(value) &&
-    hasExactKeys(value, ['ok', 'items'], ['resolvedPreorderAssetIds', 'preorderAssetResolutions']) &&
-    value.ok === true &&
-    Array.isArray(value.items) &&
-    value.items.length <= SHOP_API_MAX_RESPONSE_ITEMS &&
-    value.items.every(isExactShopInventoryItem) &&
-    (value.resolvedPreorderAssetIds === undefined || Array.isArray(value.resolvedPreorderAssetIds) &&
-      value.resolvedPreorderAssetIds.length <= SHOP_EXPECTED_ASSET_IDS_MAX &&
-      value.resolvedPreorderAssetIds.every((id) => typeof id === 'string' && isBase58Bytes(id, 32)) &&
-      new Set(value.resolvedPreorderAssetIds).size === value.resolvedPreorderAssetIds.length))) return false;
-  if (value.preorderAssetResolutions === undefined) return true;
-  if (!Array.isArray(value.preorderAssetResolutions) || value.preorderAssetResolutions.length > SHOP_EXPECTED_ASSET_IDS_MAX) return false;
-  const resolved = new Set(value.resolvedPreorderAssetIds as string[] | undefined);
-  const seen = new Set<string>();
-  const items = value.items as ShopInventoryItem[];
-  if (value.preorderAssetResolutions.length !== resolved.size) return false;
-  return value.preorderAssetResolutions.every(proof => {
-    if (!isRecord(proof) || typeof proof.id !== 'string' ||
-      !isBase58Bytes(proof.id, 32) || !resolved.has(proof.id) || seen.has(proof.id) ||
-      !Number.isSafeInteger(proof.slot) || Number(proof.slot) < 0 || typeof proof.owned !== 'boolean') return false;
-    seen.add(proof.id);
-    const present = items.filter(item => item.id === proof.id);
-    if (proof.kind === 'dude') {
-      if (!hasExactKeys(proof, ['id', 'slot', 'owned', 'kind', 'visible']) || typeof proof.visible !== 'boolean' ||
-        request && request.supportsConvertedPreorders !== true) return false;
-      if (proof.visible) return proof.owned && present.length === 1 && present[0].kind === 'dude' &&
-        Number.isSafeInteger(present[0].dudeId) && Number(present[0].dudeId) > 0;
-      return present.length === 0 && (!proof.owned || request?.includeDevnet !== true);
-    }
-    if (!hasExactKeys(proof, ['id', 'slot', 'owned'])) return false;
-    return proof.owned ? present.length === 1 && present[0].kind === 'preorder' : present.length === 0;
-  });
+export function isExactShopInventoryResponse(value: unknown): value is ShopInventoryResponse {
+  return isRecord(value) && hasExactKeys(value, ['ok', 'items']) &&
+    value.ok === true && Array.isArray(value.items) &&
+    value.items.length <= SHOP_API_MAX_RESPONSE_ITEMS && value.items.every(isExactShopInventoryItem);
 }
 
 export function isExactShopPendingOpenBoxesResponse(value: unknown): value is ShopPendingOpenBoxesResponse {

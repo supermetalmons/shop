@@ -15,7 +15,6 @@ import { logStripeReconciliationCompletion, reconcileStaleStripeFulfillments } f
 import { reconcilePendingStripeTerminalNotifications } from './stripeCheckout/notificationReconciliation.js';
 import { reconcileReceiptClaimWorkflows } from './stripeReceiptClaimWorkflowDispatch.js';
 import { reconcileReceiptClaimFailureNotifications } from './receiptClaimFailureNotifications.js';
-import { reconcilePendingPreorders } from './preorders.js';
 import { reconcileEthereum111k } from './ethereumReconciliation.js';
 import { reconcileDmxRedemptions } from './dmxRedemptionReconciliation.js';
 import { reconcileEthereumReveals } from './ethereumRevealReconciliation.js';
@@ -149,7 +148,6 @@ const defaultScheduledReconcilers = {
   notifications: reconcilePendingReadyToShipNotifications,
   receiptClaims: reconcileReceiptClaimWorkflows,
   receiptClaimNotifications: reconcileReceiptClaimFailureNotifications,
-  preorders: reconcilePendingPreorders,
   ethereum: reconcileEthereum111k,
   dmxRedemptions: reconcileDmxRedemptions,
   passkeyMints: reconcilePasskeyMints,

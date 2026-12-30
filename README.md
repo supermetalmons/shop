@@ -207,9 +207,9 @@ review the new finding and update its entry explicitly.
 ## Current product state
 
 Mi Note mainnet minting and unpacking are live. Preorder checkout is closed on
-mainnet and devnet; existing assets, submitted-order recovery, and permanent card
-claims remain supported. The `/wip` routes remain available. See
-[Mi Note inventory and recovery](scripts/docs/mi_note_preorders.md).
+mainnet and devnet. All Mi Note cards use the same inventory and shipping
+paths. Permanent card claims remain in Commerce. The `/wip` routes remain available.
+See [Mi Note preorders and inventory](scripts/docs/mi_note_preorders.md).
 
 The active 111K Sepolia configuration and maintenance controls are documented in
 [111K setup](scripts/docs/111k_testnet.md); the

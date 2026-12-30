@@ -4,8 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { createCommerceD1Harness } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import { listPreorderInventoryAssets, PreorderStore, type StoredPreorder } from '../../cloud/workers/api/src/preorderStore.ts';
-import { getPreorderConfig, PREORDER_CONFIGS } from '../../shared/preorders.ts';
+import { PreorderStore, type StoredPreorder } from '../../cloud/workers/api/src/preorderStore.ts';
+import { getPreorderConfig } from '../../shared/preorders.ts';
 import { sqlSchemaFingerprint } from '../../scripts/shared/sqlSchemaFingerprint.ts';
 
 const BOOTSTRAP_CARD_IDS = [
@@ -204,20 +204,6 @@ test('catalog migration rolls back if its seed would omit an existing claim', as
   assert.deepEqual(database.prepare('SELECT type, name, sql FROM sqlite_schema ORDER BY name').all(), before);
   assert.deepEqual(await store.get(order.orderId), stored);
   assert.equal((await store.claims(order.cluster, order.collection))[0]?.id, 1419);
-});
-
-test('recent preorder inventory uses the buyer index without scanning or sorting order history', async (context) => {
-  let query = '';
-  const { database, db } = createCommerceD1Harness({ observeCall(call) {
-    if (call.method === 'all') query = call.sql;
-  } });
-  context.after(() => database.close());
-  assert.deepEqual(await listPreorderInventoryAssets(db, 'buyer'), []);
-  assert.ok(query.includes('commerce_preorder_orders'));
-  const scopes = PREORDER_CONFIGS.filter(config => config.enabled).flatMap(config => [config.preorderId, config.cluster, config.collection]);
-  const plan = database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...scopes, 'buyer').map((row) => String(row.detail)).join('\n');
-  assert.match(plan, /SEARCH (?:preorder|commerce_preorder_orders) USING INDEX commerce_preorder_(?:succeeded|inventory)_buyer/);
-  assert.doesNotMatch(plan, /SCAN (?:preorder|commerce_preorder_orders)(?:\s|$)|TEMP B-TREE/);
 });
 
 test('expiry uses collection and order indexes without scanning permanent claims or history', async (context) => {

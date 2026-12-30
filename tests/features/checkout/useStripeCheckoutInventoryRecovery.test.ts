@@ -7,7 +7,6 @@ const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider, QueryObserver } = await import('@tanstack/react-query');
 const { useStripeCheckoutInventoryRecovery } = await import('../../../src/hooks/useStripeCheckoutInventoryRecovery.ts');
-const { IncompleteDevnetInventoryError } = await import('../../../src/lib/inventoryQuery.ts');
 afterEach(() => cleanup());
 after(() => dom.window.close());
 
@@ -81,20 +80,11 @@ test('a late response for a previous wallet cannot settle the current checkout',
   assert.equal(result.current, false);
 });
 
-test('a missing optional preorder page ends recovery without a retry', async t => {
-  const { inventory, result, tick, warn } = await setup(t);
-  await act(async () => inventory[0].reject(new IncompleteDevnetInventoryError()));
-  assert.equal(result.current, false);
-  await tick(5_000);
-  assert.equal(warn.mock.callCount(), 0);
-  assert.equal(inventory.length, 1);
-});
-
 test('box results and manual inventory writes cannot settle a failed checkout refresh', async t => {
   const { client, inventory, boxes, result, tick } = await setup(t);
   await act(async () => inventory[0].reject(new Error('offline')));
   await act(async () => boxes[0].resolve([]));
-  await act(async () => { client.setQueryData(inventoryKey, ['preview']); });
+  await act(async () => { client.setQueryData(inventoryKey, ['manual update']); });
   assert.equal(result.current, true);
   void client.refetchQueries({ queryKey: inventoryKey });
   await act(async () => inventory[1].resolve([]));

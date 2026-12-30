@@ -35,7 +35,9 @@ const files = {
   'dmx-sale-sepolia-v2': ['verification.json'],
   'dmx-sepolia-v3': ['collection-deployment.json', 'credential-set.json'],
   'mi-note-cards': ['inventory.json'],
+  'mi-note-cards/preorder-upgrade': ['manifest.json'],
   'mi-note-cards-devnet': ['activation.json', 'inventory.json'],
+  'mi-note-cards-devnet/preorder-upgrade': ['manifest.json'],
   'solana-legacy-restoration-2026-12-11': ['completion.json'],
   'solana-legacy-retirement-2026-12-11': ['retirement.json'],
 } as const;

@@ -22,7 +22,6 @@ import { useShopInventoryQueries } from './inventory/useShopInventoryQueries';
 import { useShopInventorySelectionState } from './inventory/useShopInventorySelection';
 import { useShopInventorySource } from './inventory/useShopInventorySource';
 import { shopActionState } from './interaction';
-import { useShopPreorderRecovery } from './purchase/useShopPreorderRecovery';
 import { useEffectiveMintStats, useShopPurchaseState } from './purchase/useShopPurchaseState';
 import { useShopFeedback } from './ui/useShopFeedback';
 import { useShopDrop } from './useShopDrop';
@@ -84,7 +83,7 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
   useEffect(() => {
     if (isNfcPage) account.setSettingsOpen(false);
   }, [isNfcPage, account.setSettingsOpen]);
-  const { owner, localAccountWallet, isViewerMode, isSignedInWallet } = account;
+  const { owner, localAccountWallet, isViewerMode } = account;
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
 
@@ -136,14 +135,6 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     ensureSignedIn: continuation.ensureActionSignedIn, blockViewerModeAction,
   };
 
-  useShopPreorderRecovery({
-    connectedWallet,
-    authenticatedWallet: account.authenticatedWallet,
-    isSignedInWallet,
-    isViewerMode,
-    statusUiSuspended,
-    showRecoveryToast: feedback.showRecoveryToast,
-  });
   const transactions = useWalletTransactions(wallet, showToast);
   const runDeliveryRecovery = useDeliveryRecovery({
     auth,

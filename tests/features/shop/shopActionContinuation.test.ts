@@ -322,11 +322,11 @@ test('readiness timeout releases the intent with one actionable message', async 
   const { result } = renderHook(() => useShopActionContinuation(options({ showToast: (message) => messages.push(message) })));
   let completion!: Promise<string>;
   act(() => {
-    completion = result.current.run({ key: 'purchase', requirement: 'sign-in', ready: () => false, readinessTimeoutMs: 5, readinessError: 'Couldn’t load your preorder. Try again.', execute: () => 'wrong', cancelled: 'cancelled' });
+    completion = result.current.run({ key: 'purchase', requirement: 'sign-in', ready: () => false, readinessTimeoutMs: 5, readinessError: 'Couldn’t load your order. Try again.', execute: () => 'wrong', cancelled: 'cancelled' });
   });
   await waitFor(() => assert.equal(result.current.pendingAction, null));
   assert.equal(await completion, 'cancelled');
-  assert.deepEqual(messages, ['Couldn’t load your preorder. Try again.']);
+  assert.deepEqual(messages, ['Couldn’t load your order. Try again.']);
 });
 
 test('execution errors still reach the initiating action handler', async () => {
@@ -372,7 +372,7 @@ test('pagehide cancels readiness even after the authentication gate has finished
   let completion!: Promise<string>;
   await act(async () => {
     completion = result.current.run({
-      key: 'preorder', requirement: 'sign-in', cancelled: 'cancelled',
+      key: 'purchase', requirement: 'sign-in', cancelled: 'cancelled',
       ready: () => { readinessChecks += 1; return false; },
       execute: () => 'wrong',
     });

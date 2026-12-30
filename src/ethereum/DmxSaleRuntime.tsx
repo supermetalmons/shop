@@ -150,7 +150,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       selectedOverflow={Math.max(0, selectedCards.length - 5)} canViewSelected={selectedCards.length === 1 && Boolean(onViewCard)} canOpenSelected={false}
       viewDisabled={redemptionBlocked || redemption.open}
       canShipSelected={selectedCards.length > 0 && !selectedCards.some(card => redemption.pendingIds.has(card.id))}
-      hasPreorderSelected={false} selectedBox={null} clearSelection={clearSelection}
+      selectedBox={null} clearSelection={clearSelection}
       handleViewSelectedItem={() => {
         if (!redemptionBlocked && !redemption.open && selectedCards.length === 1 && onViewCard?.(selectedCards[0])) clearSelection();
       }} handleOpenSelectedBox={() => {}}

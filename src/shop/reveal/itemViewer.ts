@@ -17,8 +17,7 @@ export type CardViewer =
 export function resolveItemViewer(
   { kind, dropId, dudeId }: Pick<InventoryItem, 'kind' | 'dropId' | 'dudeId'>,
   renderer: DropRevealRenderer,
-): CardViewer | { mode: 'preorder' } | null {
-  if (kind === 'preorder') return { mode: 'preorder' };
+): CardViewer | null {
   if (kind === 'box') return usesClearCard3dRevealFlow(renderer) ? { mode: 'clear-pack', dropId } : null;
   if (kind !== 'dude' || typeof dudeId !== 'number') return null;
   if (usesClearCard3dRevealFlow(renderer) && clearCardModelUrl(dudeId)) {

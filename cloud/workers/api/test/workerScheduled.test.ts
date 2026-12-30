@@ -82,7 +82,6 @@ function commerceReconcilers(calls: string[] = []): Omit<ScheduledReconcilers, '
     shippedNotifications: async () => { calls.push('shippedNotifications'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     receiptClaims: async () => { calls.push('receiptClaims'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     receiptClaimNotifications: async () => { calls.push('receiptClaimNotifications'); return emptyReconciliationResult(); },
-    preorders: async () => { calls.push('preorders'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
     dmxRedemptions: async () => emptyReconciliationResult(),
     passkeyMints: async () => emptyReconciliationResult(),
@@ -120,7 +119,7 @@ test('Ethereum maintenance skips its chain work while every other scheduled job 
     ops: async () => { calls.push('ops'); return emptyReconciliationResult(); },
   });
   assert.deepEqual(calls.sort(), [
-    'notifications', 'ops', 'packStatus', 'preorders', 'receiptClaimNotifications', 'receiptClaims',
+    'notifications', 'ops', 'packStatus', 'receiptClaimNotifications', 'receiptClaims',
     'shippedNotifications', 'stripe', 'stripeNotifications',
   ]);
   assert.equal(commerce.database.prepare('SELECT COUNT(*) AS n FROM ethereum_reconciliation_cursor').get()!.n, 0);
@@ -141,7 +140,6 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
     }; },
     receiptClaims: async () => { calls.push('receiptClaims'); return { ...emptyReconciliationResult(), attempted: 7, completed: 7 }; },
     receiptClaimNotifications: async () => { calls.push('receiptClaimNotifications'); return emptyReconciliationResult(); },
-    preorders: async () => { calls.push('preorders'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
     ops: async () => { calls.push('ops'); return emptyReconciliationResult(); },
     dmxRedemptions: async () => { calls.push('dmxRedemptions'); return emptyReconciliationResult(); },
@@ -150,10 +148,10 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
   });
   assert.deepEqual(calls, [
     'stripe', 'stripeNotifications', 'shippedNotifications', 'packStatus',
-    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ops', 'ethereumReveal',
+    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ops', 'ethereumReveal',
   ]);
   await reconciliation;
-  assert.equal(logs.length, 13);
+  assert.equal(logs.length, calls.length);
   for (const entry of logs) {
     assert.equal(entry.event, 'scheduled_reconciliation_job');
     assert.equal(entry.outcome, 'succeeded');
@@ -170,7 +168,6 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
       inspected: 6, pages: 1, stopReason: 'time-limit', hasMore: true, oldestDueAgeMs: 12_000 },
     receiptClaims: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 7, completed: 7, deferred: 0, skipped: 0, failed: 0 },
     receiptClaimNotifications: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
-    preorders: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ethereum: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     passkeyMints: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     dmxRedemptions: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
@@ -434,7 +431,7 @@ test('OPS cleanup runs while commerce authority is pending', async () => {
   assert.deepEqual(commerceCalls, []);
   authority.resolve({ authority_state: 'd1', revision: 1, documents_revision: 0 });
   await reconciliation;
-  assert.equal(commerceCalls.length, 9);
+  assert.equal(commerceCalls.length, 8);
 });
 
 test('commerce authority failure waits for independent OPS cleanup and retains both failures', async (context) => {

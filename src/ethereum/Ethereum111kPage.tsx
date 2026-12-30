@@ -227,7 +227,7 @@ export default function Ethereum111kPage({
     <ShopSelectionBar selectedCount={selectedItems.length}
       selectedPreview={selectedViews.slice(0, 5).map(item => ({ item, previewImage: item.image }))}
       selectedOverflow={Math.max(0, selectedViews.length - 5)} canViewSelected={selectedItems.length === 1}
-      canOpenSelected={canOpenSelected} canShipSelected={false} hasPreorderSelected={false}
+      canOpenSelected={canOpenSelected} canShipSelected={false}
       selectedBox={canOpenSelected ? selectedViews[0] : null} clearSelection={clear}
       handleViewSelectedItem={() => { if (selectedItems[0] && presentation.openViewer(selectedItems[0], itemRect(selectedItems[0]))) clear(); }}
       handleOpenSelectedBox={() => { if (canOpenSelected && !selectedPending && presentation.openUnpack(selectedItems, itemRect(selectedItems[0]))) clear(); }}

@@ -3,11 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { createCommerceD1Harness } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import {
-  listPreorderInventoryAssets, listRecentPreorderInventoryAssets, PreorderStore,
-  type StoredPreorder,
-} from '../../cloud/workers/api/src/preorderStore.ts';
-import { requestedPreorderInventoryQuery } from '../../cloud/workers/api/src/preorderInventoryQueries.ts';
+import { PreorderStore, type StoredPreorder } from '../../cloud/workers/api/src/preorderStore.ts';
 import { readCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
 import { readCommerceSchemaManifest, selectCommerceSchemaCheckpoint } from '../../scripts/shared/commerceSchemaManifest.ts';
 import { captureD1SchemaObjects } from '../../scripts/shared/d1SchemaManifest.ts';
@@ -112,56 +108,8 @@ test('preorder lookup guards preserve source identity and failed reservations ro
   await store.reserve(reservation(3));
   await store.expirePrepared(config.cluster, config.collection, 10000);
   assert.equal(lookupRows(h.database).length, 2);
-  assert.deepEqual(await listPreorderInventoryAssets(h.db, 'buyer', ['asset-3']), [{
-    id: 1, address: 'asset-1', preorderId: config.preorderId, status: 'succeeded', confirmedSlot: 201,
-  }]);
-});
-
-test('requested inventory preserves transfer, claims, confirmation, scope and candidate limits', async context => {
-  let recentReads = 0;
-  let requestedReads = 0;
-  const h = createCommerceD1Harness({ observeCall(call) {
-    if (call.method !== 'all') return;
-    if (call.sql.includes('ORDER BY preorder.created_at_ms DESC LIMIT 15')) recentReads++;
-    if (call.sql.includes('json_each(?) AS expected')) requestedReads++;
-  } });
-  context.after(() => h.database.close());
-  const store = new PreorderStore(h.db);
-  await confirmed(store, reservation(1, { cardIds: [1, 2, 3], assets: [1, 2, 3].map(id => ({ id, address: `asset-${id}` })) }));
-  for (let id = 4; id <= 20; id++) await confirmed(store, reservation(id));
-  const pending = await confirmed(store, reservation(21), false);
-  const unconfirmed = await store.reserve(reservation(22, { buyer: 'unconfirmed' }));
-  await store.submit(unconfirmed, { signature: 'pending', transactionBase64: 'signed' }, 100);
-  await confirmed(store, reservation(23, { preorderId: 'unconfigured', buyer: 'other' }));
-  await confirmed(store, reservation(24, { collection: 'unconfigured', buyer: 'other' }));
-  await confirmed(store, reservation(25, { cluster: 'mainnet-beta', buyer: 'other' }));
-  const released = await confirmed(store, reservation(26, { buyer: 'released' }), false);
-  await store.finish(released, 'failed', 300);
-  const requested = await listPreorderInventoryAssets(h.db, 'transferred-owner', [
-    'asset-1', 'asset-2', 'asset-3', 'asset-1', 'asset-21', 'asset-22', 'asset-23', 'asset-24', 'asset-25', 'asset-26', 'missing',
-  ]);
-  assert.deepEqual(requested.map(asset => asset.address), ['asset-1', 'asset-2', 'asset-3']);
-  const own = await listPreorderInventoryAssets(h.db, 'buyer', ['asset-1', 'asset-21']);
-  assert.equal(own.length, 15);
-  assert.deepEqual(own.slice(0, 2).map(asset => asset.address), ['asset-1', 'asset-21']);
-  assert.equal(own[1].confirmedSlot, pending.confirmedSlot);
-  assert.equal(own[1].status, 'submitted');
-  const capped = await listPreorderInventoryAssets(h.db, 'transferred-owner', Array.from({ length: 20 }, (_, index) => `asset-${index + 1}`));
-  assert.equal(capped.length, 15);
-  assert.deepEqual(new Set(capped.map(asset => asset.address)), new Set(Array.from({ length: 15 }, (_, index) => `asset-${index + 1}`)));
-  recentReads = 0;
-  requestedReads = 0;
-  const recent = listRecentPreorderInventoryAssets(h.db, 'buyer');
-  await Promise.all([['asset-1'], ['asset-2']].map(addresses => listPreorderInventoryAssets(h.db, 'buyer', addresses, recent)));
-  assert.equal(recentReads, 1);
-  assert.equal(requestedReads, 2);
-  const query = requestedPreorderInventoryQuery('buyer', ['asset-1', 'asset-2']);
-  const plan = h.database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.bindings)
-    .map(row => String(row.detail)).join('\n');
-  assert.match(plan, /SEARCH lookup USING COVERING INDEX commerce_preorder_asset_lookup_address \(asset_address=\?\)/);
-  assert.match(plan, /SEARCH preorder USING INDEX sqlite_autoindex_commerce_preorder_orders_1 \(order_id=\?\)/);
-  assert.match(plan, /SEARCH claim USING INDEX commerce_preorder_claim_order \(order_id=\?\)/);
-  assert.doesNotMatch(plan, /SCAN (?:preorder|lookup)(?:\s|$)|TEMP B-TREE/);
+  assert.equal((await store.get('order-003'))?.status, 'expired');
+  assert.deepEqual((await store.claims(config.cluster, config.collection)).map(claim => claim.id), [1]);
 });
 
 for (const corruption of ['missing', 'mismatched', 'extra'] as const) {

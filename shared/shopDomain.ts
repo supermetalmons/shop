@@ -24,7 +24,6 @@ import { dropPathsFromBase, metadataBasesForDrop, type SolanaCluster } from './d
 import { resolveDropConfigRole } from './dropConfigRoles.ts';
 import { resolveDropMaxFigureId } from './dropFigureIds.ts';
 import { dropAssetReference } from './dropLabels.ts';
-import { PREORDER_CONFIGS, preorderIdFromMetadataUri, preorderImageUrl } from './preorders.ts';
 import {
   SHOP_INVENTORY_BOX_ID_MAX_UTF8_BYTES,
   SHOP_INVENTORY_NAME_MAX_UTF8_BYTES,
@@ -150,20 +149,10 @@ export function listUniqueInventoryCollectionScopes<T extends Pick<InventoryDrop
   return scopes;
 }
 
-function listShopCollectionQueryRuntimes(includeDevnet = false): ShopDropRuntime[] {
-  return listUniqueInventoryCollectionScopes(listShopDropRuntimes(includeDevnet));
-}
-
 export type ShopInventoryCollectionScope = Pick<ShopDropRuntime, 'solanaCluster' | 'collectionMint'>;
 
 export function listShopInventoryCollectionScopes(includeDevnet = false): ShopInventoryCollectionScope[] {
-  return listUniqueInventoryCollectionScopes<ShopInventoryCollectionScope>([
-    ...listShopCollectionQueryRuntimes(includeDevnet),
-    ...PREORDER_CONFIGS.filter((config) => config.enabled).map((config) => ({
-      solanaCluster: config.cluster,
-      collectionMint: config.collection,
-    })),
-  ]);
+  return listUniqueInventoryCollectionScopes(listShopDropRuntimes(includeDevnet));
 }
 
 export function listShopPendingOpenProgramScopes(includeDevnet = false): PendingOpenProgramScope[] {
@@ -217,12 +206,6 @@ export function resolveInventoryAssetDropId(
   return scopedCandidates.length === 1 ? scopedCandidates[0].dropId : null;
 }
 
-function resolveShopAssetDropId(asset: DasAsset, cluster?: SolanaCluster): string | null {
-  const collectionMint = uniqueAssetGroupingCollectionMint(asset);
-  if (!collectionMint) return null;
-  return resolveInventoryAssetDropId(asset, collectionDropCandidates(collectionMint, cluster), cluster);
-}
-
 type CanonicalInventoryMetadata = {
   drop: DeploymentRegistryDrop;
   kind: 'box' | 'dude' | 'certificate';
@@ -258,29 +241,18 @@ function canonicalInventoryMetadata(uri: string, collection: string, cluster: So
 export function transformShopInventoryItem(asset: DasAsset, cluster?: SolanaCluster): ShopInventoryItem | null {
   if (dasAssetLooksBurntOrClosed(asset, BURN_POLICY)) return null;
   const collection = uniqueAssetGroupingCollectionMint(asset);
-  if (!cluster && PREORDER_CONFIGS.some((config) => config.enabled && config.collection === collection)) return null;
-  const preorder = PREORDER_CONFIGS.find((config) =>
-    config.enabled && config.cluster === cluster && config.collection === collection);
+  if (!collection) return null;
+  const candidates = collectionDropCandidates(collection, cluster);
+  if (!candidates.length) return null;
   let canonical: CanonicalInventoryMetadata | null = null;
-  if (preorder) {
-    const preorderId = preorderIdFromMetadataUri(preorder, dasAssetMetadataUri(asset));
-    if (preorderId !== null) {
-      if (asset.interface !== 'MplCoreAsset' || asset.burnt !== false || typeof asset.id !== 'string' || !asset.id) return null;
-      return {
-        id: asset.id,
-        dropId: preorder.preorderId,
-        name: `Preorder #${preorderId}`,
-        kind: 'preorder',
-        preorderId,
-        rawImage: preorderImageUrl(preorder, preorderId),
-      };
-    }
-    canonical = canonicalInventoryMetadata(dasAssetMetadataUri(asset), preorder.collection, preorder.cluster);
+  if (candidates.some(drop => DEPLOYMENT_DROPS[drop.dropId]?.dropFamily === 'mi_note_cards')) {
+    if (!cluster) return null;
+    canonical = canonicalInventoryMetadata(dasAssetMetadataUri(asset), collection, cluster);
     if (!canonical) return null;
   }
   const kind = canonical?.kind ?? dasAssetKind(asset, NAME_POLICY);
   if (!kind) return null;
-  const dropId = canonical?.drop.dropId ?? resolveShopAssetDropId(asset, cluster);
+  const dropId = canonical?.drop.dropId ?? resolveInventoryAssetDropId(asset, candidates, cluster);
   if (!dropId || typeof asset.id !== 'string' || !asset.id) return null;
   const boxId = canonical ? canonical.referenceKind === 'box' ? String(canonical.id) : undefined : dasAssetBoxId(asset, NAME_POLICY);
   let dudeId = canonical ? canonical.referenceKind === 'figure' ? canonical.id : undefined : dasAssetDudeId(asset);
@@ -301,8 +273,9 @@ export function transformShopInventoryItem(asset: DasAsset, cluster?: SolanaClus
     boxId,
     SHOP_INVENTORY_BOX_ID_MAX_UTF8_BYTES,
   ) ? boxId : undefined;
+  const metadataName = canonical?.kind === 'dude' ? undefined : dasAssetMetadataName(asset);
   const name = truncateShopApiStringToUtf8Bytes(
-    dasAssetMetadataName(asset) || (canonical
+    metadataName || (canonical
       ? `${dropAssetReference(canonical.drop, canonical.referenceKind, `#${canonical.id}`)}${kind === 'certificate' ? ' Receipt' : ''}`
       : asset.id),
     SHOP_INVENTORY_NAME_MAX_UTF8_BYTES,
@@ -366,7 +339,9 @@ export function resolvePendingOpenDropId(entry: PendingOpenRecordCandidate, asse
   const countMatches = entry.candidateDrops.filter((drop) => drop.itemsPerBox === dudeCount);
   if (countMatches.length === 1) return countMatches[0].dropId;
   if (!asset) return null;
-  const dropId = resolveShopAssetDropId(asset, entry.solanaCluster);
+  const collection = uniqueAssetGroupingCollectionMint(asset);
+  if (!collection) return null;
+  const dropId = resolveInventoryAssetDropId(asset, collectionDropCandidates(collection, entry.solanaCluster), entry.solanaCluster);
   const drop = dropId ? entry.candidateDrops.find((candidate) => candidate.dropId === dropId) : undefined;
   return drop?.itemsPerBox === dudeCount ? dropId : null;
 }

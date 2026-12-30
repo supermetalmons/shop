@@ -1,7 +1,6 @@
 import { ETHEREUM_CHECKOUT_ID } from '../../shared/ethereum/checkoutId.ts';
-import { isRetiredPendingPreorder } from './preorderPending';
 
-const RECOVERY_PREFIXES = ['mons:preorder-recovery:v1:', 'mons:preorder-recovery:v2:', 'mons:preorder-recovery:v3:'];
+const RETIRED_PREORDER_KEY = /^mons:preorder(?:-recovery:v[1-4]|:v1):/;
 const RESERVATION_PREFIX = 'mons.shop.ethereum-checkout-reservation:';
 
 function isRetiredReservationKey(key: string): boolean {
@@ -20,12 +19,7 @@ export function discardLegacyBrowserState(): void {
       for (const key of keys) {
         if (!key) continue;
         try {
-          if (RECOVERY_PREFIXES.some(prefix => key.startsWith(prefix)) || isRetiredReservationKey(key)) {
-            storage.removeItem(key);
-          } else if (key.startsWith('mons:preorder:v1:')) {
-            const value = storage.getItem(key);
-            if (isRetiredPendingPreorder(JSON.parse(value || 'null')) && storage.getItem(key) === value) storage.removeItem(key);
-          }
+          if (RETIRED_PREORDER_KEY.test(key) || isRetiredReservationKey(key)) storage.removeItem(key);
         } catch {}
       }
     } catch {}

@@ -405,15 +405,15 @@ export function useShopReveal(options: ShopRevealOptions) {
   }) => {
     const viewer = resolveItemViewer(item, revealRendererForDropId(item.dropId));
     if (!viewer && source === 'inventory') return false;
-    const preview = sourceElement && (source === 'shipment' || viewer?.mode === 'preorder')
+    const preview = sourceElement && source === 'shipment'
       ? getRenderedImagePreview(sourceElement, item.image)
       : { src: item.image };
-    const opened = viewer && viewer.mode !== 'preorder'
+    const opened = viewer
       ? openCardViewer({ viewer, overlayId: item.id, name: item.name, image: preview.src, originRect, sourceElement })
       : openImageViewer({ ...item, image: preview.src }, originRect, {
           aspectRatio: preview.aspectRatio,
-          size: source === 'shipment' ? 'shipment-figure' : 'preorder',
-          unavailableMessage: source === 'shipment' ? 'Shipment image unavailable' : 'Preorder image unavailable',
+          size: 'shipment-figure',
+          unavailableMessage: 'Shipment image unavailable',
           sourceElement,
         });
     if (opened && source === 'inventory') clearInventorySelection();

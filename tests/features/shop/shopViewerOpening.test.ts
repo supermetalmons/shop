@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import { resolveDropContent } from '../../../src/lib/dropContent.ts';
@@ -13,7 +14,8 @@ import { useDrifCardVisualAssets } from '../../../src/hooks/useDrifCardVisualAss
 
 const { dom, setMediaQueryMatches } = setupFrontendDom();
 Object.defineProperty(globalThis, 'DOMRect', { configurable: true, value: dom.window.DOMRect });
-const { act, cleanup, renderHook } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, renderHook } = await import('@testing-library/react');
+const { ReceiptImageViewerOverlay } = await import('../../../src/shop/reveal/ReceiptImageViewerOverlay.tsx');
 const { useShopReveal } = await import('../../../src/shop/reveal/useShopReveal.ts');
 const { soundPlayer } = await import('../../../src/lib/SoundPlayer.ts');
 mock.method(soundPlayer, 'initializeOnUserInteraction', async () => {});
@@ -364,7 +366,7 @@ test('an image fades in place when resized immediately before dismissal', (t) =>
   }, 'resize');
 });
 
-for (const size of ['receipt', 'shipment', 'shipment-figure', 'preorder'] as const) {
+for (const size of ['receipt', 'shipment', 'shipment-figure'] as const) {
   test(`${size} image preview keeps its source geometry until the frame finishes closing`, (t) => {
     checkViewerDismissal(t, (controller, origin, sourceElement) => {
       assert.equal(controller.openImageViewer(receipt, origin, { size, sourceElement }), true);
@@ -468,4 +470,45 @@ test('image viewers use the loaded artwork aspect ratio for apparel and future d
     assert.ok(Math.abs(height * targetPixelScale * scale - height * sourcePixelScale) < 1e-8);
     act(() => result.current.discardRevealOverlay());
   }
+});
+
+test('the shipment image overlay retains failure fallback and click dismissal without receipt controls', () => {
+  let dismissed = 0;
+  const view = render(createElement(ReceiptImageViewerOverlay, {
+    dropId: receipt.dropId, active: true, closing: false, imageSrc: receipt.image, alt: receipt.name,
+    viewerSize: 'shipment-figure', onDismiss: () => { dismissed += 1; },
+  }));
+  const image = view.getByRole('img', { name: receipt.name });
+  assert.ok(view.getByRole('dialog').classList.contains('receipt-viewer-overlay--shipment-figure'));
+  fireEvent.error(image);
+  assert.equal(image.hidden, true);
+  assert.equal(view.container.querySelector<HTMLElement>('.receipt-viewer-overlay__image--placeholder')?.hidden, false);
+  assert.equal(view.queryByRole('button'), null);
+  assert.equal(view.queryByRole('link'), null);
+  fireEvent.click(view.getByRole('dialog'));
+  assert.equal(dismissed, 1);
+});
+
+test('image previews preserve held presses and dismiss once on a subsequent tap', () => {
+  let dismissed = 0;
+  const view = render(createElement(ReceiptImageViewerOverlay, {
+    dropId: receipt.dropId, active: true, closing: false, imageSrc: receipt.image, alt: receipt.name,
+    onDismiss: () => { dismissed += 1; },
+  }));
+  const image = view.getByRole('img', { name: receipt.name });
+  const pointer = (type: string, timeStamp: number) => {
+    const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 50, clientY: 50 });
+    Object.defineProperties(event, {
+      pointerId: { value: 1 }, pointerType: { value: 'touch' }, isPrimary: { value: true }, timeStamp: { value: timeStamp },
+    });
+    fireEvent(image, event);
+  };
+  pointer('pointerdown', 1000);
+  pointer('pointerup', 3000);
+  fireEvent.click(image, { detail: 1 });
+  assert.equal(dismissed, 0);
+  pointer('pointerdown', 4000);
+  pointer('pointerup', 4100);
+  fireEvent.click(image, { detail: 1 });
+  assert.equal(dismissed, 1);
 });

@@ -11,7 +11,7 @@ type Notice = { message: string; fading?: boolean } & (
   | { kind: 'recovery'; wallet: symbol; acknowledge: () => void } & RecoveryOptions
 );
 
-export type RecoveryToast = ((message: string, acknowledge: () => void, options?: RecoveryOptions) => void) | null;
+type RecoveryToast = ((message: string, acknowledge: () => void, options?: RecoveryOptions) => void) | null;
 
 export type DmxPurchaseNotices = {
   byScope: Map<string, Map<string, { identity: string; notified: boolean }>>;
@@ -121,7 +121,6 @@ export function useShopFeedback(statusUiSuspended: boolean, connectedWallet?: st
   const toast = suspended || stale ? null : notice?.message ?? null;
   const toastVisible = Boolean(toast && !notice?.fading);
   const available = !suspended && !hidden && (!notice || notice.fading);
-  const showRecoveryToast = useRecoveryToast(available ? wallet : null, enqueue);
   const byScope = useMemo<DmxPurchaseNotices['byScope']>(() => new Map(), [ethereum]);
   const show = useRecoveryToast(available && ethereumAddress ? ethereum : null, enqueue);
   const dmxPurchaseNotices = useMemo(() => ({ byScope, show, setVendingOpen, showCheckoutError, showPurchaseError }),
@@ -147,7 +146,7 @@ export function useShopFeedback(statusUiSuspended: boolean, connectedWallet?: st
   }, [stripeBlocked, successHudPhase, pendingSuccess]);
 
   return {
-    toast, toastVisible, showToast, showSubmissionWarning, showRecoveryToast, dmxPurchaseNotices,
+    toast, toastVisible, showToast, showSubmissionWarning, dmxPurchaseNotices,
     setStripeDialogOpen, showStripeStatus, showStripeSuccess, showSuccessHud, successHudPhase, successAnnouncement,
   };
 }

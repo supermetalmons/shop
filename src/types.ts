@@ -48,7 +48,7 @@ export type {
 export { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../shared/contracts';
 export type { ShipStationPackageInput } from '../shared/shipstationPackage';
 
-type AssetKind = 'box' | 'dude' | 'certificate' | 'preorder';
+type AssetKind = 'box' | 'dude' | 'certificate';
 
 export type PreviewVideoSource = {
   src: string;
@@ -71,7 +71,6 @@ export interface InventoryItem {
   attributes?: { trait_type: string; value: string }[];
   boxId?: string;
   dudeId?: number;
-  preorderId?: number;
   assignedDudes?: string[];
   status?: 'minted' | 'opened' | 'delivered' | 'pending';
 }

@@ -25,7 +25,6 @@ type FailureIdentity = {
   sessionId?: string;
   operationId?: string;
   generation?: number;
-  preorderId?: string;
   orderId?: string;
   cleanup?: string;
 };
@@ -34,7 +33,7 @@ const ERROR_CODES = new Set([
   'invalid-argument', 'unauthenticated', 'permission-denied', 'not-found', 'aborted',
   'failed-precondition', 'resource-exhausted', 'deadline-exceeded', 'unavailable', 'internal',
   'manual-review-required', 'invalid-order-identity', 'invalid-notification-data',
-  'notification-outbox-failed', 'projection-failed', 'workflow-failed', 'preorder-failed',
+  'notification-outbox-failed', 'projection-failed', 'workflow-failed',
 ]);
 
 export function emptyReconciliationResult() {
