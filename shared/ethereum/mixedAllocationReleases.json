@@ -582,5 +582,37 @@
         "pool": "quota-1"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-alien-triptych-v26-20261231",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "f734c3ab98ca757cab0348e9663ed69b9d44d719ead0da99811dd33e3ec20c0e",
+    "predecessor": {
+      "catalogVersion": "111k-v25",
+      "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22"
+    },
+    "target": {
+      "catalogVersion": "111k-v26",
+      "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "0f317173e72a3892ae9bd4c84e5eb374f8d3949f50c14ca6a9a3741fd5c6b20d",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "html",
+        "collectionBlock": "Drifella V: Alien Triptych Frame Card",
+        "firstId": 1,
+        "lastId": 555,
+        "ownerCount": 333,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

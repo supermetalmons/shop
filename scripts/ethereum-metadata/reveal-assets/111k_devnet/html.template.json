@@ -1,0 +1,18 @@
+{
+  "name": "{{tokenId}}",
+  "description": "",
+  "image": "https://cdn.lil.org/nft/111k/html/{{assetId}}.png",
+  "attributes": [
+    {
+      "trait_type": "type",
+      "value": "html"
+    }
+  ],
+  "aspectRatio": {
+    "width": 5,
+    "height": 7
+  },
+  "category": "html",
+  "revealStatus": "revealed",
+  "animation_url": "https://cdn.lil.org/nft/111k/html/{{assetId}}.html"
+}

@@ -4,10 +4,10 @@ This runbook covers Mons deployment and maintenance. Share the [mainnet VVV inte
 
 ## Operator setup
 
-The `111k-v25` catalog for new deployments contains 12,707 eggs, 93,659 paintings,
-58 videos, 3,000 3D models, and 1,687 animated artworks. The importer fills the
-111,111-artwork supply from 76,700 available eggs after counting all non-egg
-artworks. The runtime supports bundled catalogs and packages activated in the
+The `111k-v26` catalog for new deployments contains 12,152 eggs, 93,659 paintings,
+58 videos, 3,000 3D models, 1,687 animations, and 555 HTML artworks.
+After counting all non-egg artworks, the importer draws from 76,700 available
+eggs to fill the 111,111 slots. The runtime supports bundled catalogs and packages activated in the
 reveal ledger. Unknown-catalog API requests return `409`, watchdog scans skip them, and
 their alarms stop. Superseded testnet registrations
 retain ownership records that prevent prefix reuse; their reveal ledgers and CDN

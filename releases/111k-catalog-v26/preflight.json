@@ -1,0 +1,77 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-alien-triptych-v26-20261231",
+  "definitionSha256": "a5e9379ebee89f61c6467efe6ca4e2ad7af597c527df249cfa21c396d203f3a6",
+  "packageSha256": "96e678133d0185a0ce2cf1daa3790cf6d68cdacaed6fd46755d8bf9c1ac08aa9",
+  "sourceSha256": "f734c3ab98ca757cab0348e9663ed69b9d44d719ead0da99811dd33e3ec20c0e",
+  "predecessor": {
+    "catalogVersion": "111k-v25",
+    "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22"
+  },
+  "target": {
+    "catalogVersion": "111k-v26",
+    "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153"
+  },
+  "preassignedCount": 333,
+  "totalCount": 555,
+  "ordinaryCount": 0,
+  "readyCount": 333,
+  "futureCount": 222,
+  "originalRevision": 60,
+  "sourceCatalogRevision": 18,
+  "observationUntilMs": 1798673205905,
+  "collectionBlocksFileSha256": "db07941210f0794c42174ae9441e13e513bf201ebea68ca2344bf24f2e20d8b3",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "01367f7274755fd482188d002f59ceca822dcfee4b578acb4991d1f119914741",
+      "families": [
+        "html"
+      ],
+      "rows": 555
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "a5e9379ebee89f61c6467efe6ca4e2ad7af597c527df249cfa21c396d203f3a6",
+    "checkedAt": "2026-12-30T23:00:26.239Z",
+    "traitSources": 555,
+    "mediaObjects": 1110
+  },
+  "applyMedia": {
+    "definitionSha256": "a5e9379ebee89f61c6467efe6ca4e2ad7af597c527df249cfa21c396d203f3a6",
+    "checkedAt": "2026-12-30T23:03:19.274Z",
+    "traitSources": 555,
+    "mediaObjects": 1110
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 0,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 555
+    },
+    "mediaFilesAdded": {
+      "png": 555,
+      "html": 555
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "html",
+        "collectionBlock": "Drifella V: Alien Triptych Frame Card",
+        "added": 555,
+        "credits": [
+          {
+            "artists": [
+              "evil biscuit"
+            ],
+            "count": 555
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "ad9ae7d5c073189ee89ebe63d87661a513a42fd03c7b639f0cd0a4f60e04cc3e"
+  }
+}
