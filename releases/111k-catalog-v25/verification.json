@@ -1,0 +1,59 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-drifguins-fella-signal-v25-20261231",
+  "definitionSha256": "37332d528e1da51eec0f23244c21bf4f44250756195572af022f395f83587729",
+  "packageSha256": "545b359c4b2afa7aeb2b451fe3396bc908248d088d8a4d48575f5a9cdcb82f41",
+  "preflightSha256": "75ee4b548b8ac399456076fe8640d739782d6abfb8e45c29f8f0cb4ce2806018",
+  "verifiedUtc": "2026-12-30T22:51:08.635Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v25",
+    "catalogSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22",
+    "revision": 60,
+    "catalogRevision": 18,
+    "operationPointerCleared": true,
+    "originalRevision": 57
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 236,
+    "published": 236,
+    "publiclyReadyAtVerification": 236,
+    "hatchedAtVerification": 0,
+    "futureAllocations": 166,
+    "verificationPasses": 3,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "workerVersionId": "321188ad-80df-4c3d-87a0-6f3a1e7bf28b",
+    "observationDeadlineUtc": "2026-12-30T22:44:57.443Z",
+    "scheduledUtc": "2026-12-30T22:50:07.000Z",
+    "jobCount": 12,
+    "ethereumReveal": "succeeded",
+    "commercePaused": false,
+    "revealCompleted": 2,
+    "watchdog": {
+      "deploymentId": "mainnet-v1",
+      "registryRevision": 60,
+      "catalogVersion": "111k-v25",
+      "catalogRevision": 18,
+      "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22",
+      "packageSha256": "545b359c4b2afa7aeb2b451fe3396bc908248d088d8a4d48575f5a9cdcb82f41"
+    }
+  },
+  "cleanup": {
+    "remaining": 0
+  },
+  "publicHealth": {
+    "config": "active",
+    "stats": "active",
+    "readyListCount": 3483,
+    "readyListMatched": true,
+    "batchReadyAtCheck": 236
+  }
+}

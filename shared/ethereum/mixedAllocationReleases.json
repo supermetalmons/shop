@@ -542,5 +542,45 @@
         "pool": "quota-3"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-drifguins-fella-signal-v25-20261231",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "510aca0e63993978f82de3092e9ea5d1753ebbc15c178c7f7f1036faf2eebf08",
+    "predecessor": {
+      "catalogVersion": "111k-v24",
+      "manifestSha256": "41db52b6af9bdf1a3394f485cb26a420b49ec1b52db95652303ec17e70881619"
+    },
+    "target": {
+      "catalogVersion": "111k-v25",
+      "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "8fe917cc01d13ae2b9bd46732f20e458e08c477cb859a3e21d39e378394d3964",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "drippy drifguins 1 & 2",
+        "firstId": 93327,
+        "lastId": 93659,
+        "ownerCount": 167,
+        "pool": "quota-0"
+      },
+      {
+        "category": "animated",
+        "collectionBlock": "fella signal",
+        "firstId": 1918,
+        "lastId": 1986,
+        "ownerCount": 69,
+        "pool": "quota-1"
+      }
+    ]
   }
 ]

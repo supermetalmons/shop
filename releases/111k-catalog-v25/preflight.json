@@ -1,0 +1,97 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-drifguins-fella-signal-v25-20261231",
+  "definitionSha256": "37332d528e1da51eec0f23244c21bf4f44250756195572af022f395f83587729",
+  "packageSha256": "545b359c4b2afa7aeb2b451fe3396bc908248d088d8a4d48575f5a9cdcb82f41",
+  "sourceSha256": "510aca0e63993978f82de3092e9ea5d1753ebbc15c178c7f7f1036faf2eebf08",
+  "predecessor": {
+    "catalogVersion": "111k-v24",
+    "manifestSha256": "41db52b6af9bdf1a3394f485cb26a420b49ec1b52db95652303ec17e70881619"
+  },
+  "target": {
+    "catalogVersion": "111k-v25",
+    "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22"
+  },
+  "preassignedCount": 236,
+  "totalCount": 402,
+  "ordinaryCount": 0,
+  "readyCount": 236,
+  "futureCount": 166,
+  "originalRevision": 57,
+  "sourceCatalogRevision": 17,
+  "observationUntilMs": 1798670697443,
+  "collectionBlocksFileSha256": "f3772cec422a695b96f7d4d432255849a583b81f3e3da7d64854b1c9497a0dd3",
+  "supplied": [
+    {
+      "name": "supplied-input-1.json",
+      "sha256": "d388a458a109d8ed65d792fd139674951dbd0942707502590f82f47aeff67715",
+      "families": [
+        "paintings"
+      ],
+      "rows": 162639
+    },
+    {
+      "name": "supplied-input-2.json",
+      "sha256": "1478cd859eda671407be6add169f7081ee9570a5d22c4e60b8ceab06a1ab5016",
+      "families": [
+        "animated"
+      ],
+      "rows": 1986
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "37332d528e1da51eec0f23244c21bf4f44250756195572af022f395f83587729",
+    "checkedAt": "2026-12-30T22:21:04.185Z",
+    "traitSources": 402,
+    "mediaObjects": 471
+  },
+  "applyMedia": {
+    "definitionSha256": "37332d528e1da51eec0f23244c21bf4f44250756195572af022f395f83587729",
+    "checkedAt": "2026-12-30T22:21:59.632Z",
+    "traitSources": 402,
+    "mediaObjects": 471
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 333,
+      "videos": 0,
+      "3d": 0,
+      "animated": 69
+    },
+    "mediaFilesAdded": {
+      "png": 402,
+      "mp4": 69
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "drippy drifguins 1 & 2",
+        "added": 333,
+        "credits": [
+          {
+            "artists": [
+              "good cookie"
+            ],
+            "count": 333
+          }
+        ]
+      },
+      {
+        "family": "animated",
+        "collectionBlock": "fella signal",
+        "added": 69,
+        "credits": [
+          {
+            "artists": [
+              "evil biscuit"
+            ],
+            "count": 69
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "1ffd35da80d31f97a82e6d262ad0ef28d17ef7b98f62d1a554d7b450c7d0ffc9"
+  }
+}
