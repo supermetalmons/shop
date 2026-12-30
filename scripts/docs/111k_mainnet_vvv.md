@@ -1,12 +1,45 @@
-# 111k mainnet — VVV integration
+# 111k mainnet · VVV integration
 
-API: `https://api.mons.shop`. Mainnet: `chainId: 1`, `contractAddress: "0x08cded8258730bda384ff198001e47a1b50f7f9d"`, deployment `mainnet-v1`.
+| Setting | Value |
+| --- | --- |
+| API | `https://api.mons.shop` |
+| `chainId` | `1` |
+| `contractAddress` | `0x08cded8258730bda384ff198001e47a1b50f7f9d` |
+| `deploymentId` | `mainnet-v1` |
+| Allowed origins | `https://vvv.so`, `https://www.vvv.so` |
 
-- Put `chainId` and `contractAddress` in every public GET query and confirm/reveal POST body. Unscoped VVV requests are rejected.
-- Allowed origins: `https://vvv.so`, `https://www.vvv.so`. Browsers supply `Origin`; backend callers must set it.
-- POSTs require `Content-Type: application/json` and `X-Mons-CSRF: 1`. No API key, session, or wallet signature is required; GETs need no CSRF header.
-- Before mint opens, scoped config should report `enabled: true`, `revealEnabled: true`, `saleActive: false`. API readiness does not mean minting is open. Read live prices/allowances from stats.
-- Use the [mainnet proof file](../../src/ethereum/discounts/111k-mainnet.json), matching its chain, contract, and `root` against live `stats.discountMerkleRoot`; never reuse Sepolia proofs.
-- Confirmation reports a canonical receipt, not proof that the intended mint/unpack occurred. Inspect the returned collection logs/items; confirmation does not trigger reveal.
-- After crate unpacking, call `/ethereum/111k/reveal/transaction`; render available artwork and poll using `retryAfterMs`. Recover with `/ethereum/111k/reveal/tokens`. Honor `429` `Retry-After` seconds; back off on network/`5xx` errors.
-- Verify response identity; scope caches by chain, contract, deployment, and token. Preserve catalog/token revisions. See the [full reference](111k_public_api.md), [reveal guide](111k_reveal.md), and [relic guide](111k_relic_claims.md). Mainnet checkout/redemption/authentication are excluded.
+## Requests
+
+Use the public mainnet endpoints for collection reads, confirmation, reveals and hatching. Hosted checkout, redemption and wallet sign-in are outside this integration.
+
+- Send `chainId` and `contractAddress` in every GET query and POST body. Browsers supply `Origin` automatically. Backend callers must set it.
+- POST with `Content-Type: application/json` and `X-Mons-CSRF: 1`. Public reads and reveals require no API key, session or signature.
+- Check `enabled`, `revealEnabled` and `saleActive` independently in config. Read prices and allowances from stats. Verify the [mainnet proofs](../../src/ethereum/discounts/111k-mainnet.json) against the chain, contract and `stats.discountMerkleRoot`.
+
+## Reveals and hatching
+
+- Verify the intended action in the confirmed receipt's logs and items. After unpacking, POST to `/ethereum/111k/reveal/transaction`. Recover missing artwork through `/ethereum/111k/reveal/tokens`.
+- Show available results immediately. For pending results, wait `retryAfterMs` milliseconds. On `429`, wait `Retry-After` seconds. Back off on network and `5xx` errors.
+- A ready egg keeps its image until the current holder [signs a hatch](owner_hatching_api.md). Replace it with the returned artwork under the same token ID.
+- Verify collection identity. Cache by chain, contract, deployment and token. Refresh inventory when `catalogRevision` advances. Ignore lower `metadataRevision` values for each token, treating a missing revision as `0`.
+
+## Artwork media
+
+Use `category` to choose the viewer. Inventory identifies artwork with `kind: "artwork"`. Metadata, reveal and hatch responses omit `kind`.
+
+Display `image` in grids and reveal sequences. Size the viewer using `aspectRatio.width / aspectRatio.height`.
+
+| `category` | `image` | `animation_url` | Viewer |
+| --- | --- | --- | --- |
+| `egg` | `eggs/{id}.png` | — | Show the egg. |
+| `painting` | `paintings/{id}.png` | — | Show the painting and any available alternate. |
+| `video` | `videos/{id}.webp` | `videos/{id}.mp4` | Play the MP4. |
+| `3d` | `3d/{id}.png` | `3d/{id}.glb` | Open the GLB in a model viewer. |
+| `animated` | `animated/{id}.png` | `animated/{id}.gif` or `animated/{id}.mp4` | Display the GIF or play the MP4. |
+| `html` | `html/{id}.png` | `html/{id}.html` | Use an iframe with `sandbox="allow-scripts"` and `referrerpolicy="no-referrer"`. |
+
+Paths are relative to `https://cdn.lil.org/nft/111k/`. Use the returned URLs and check that paired files match the category and share the same media ID. Media IDs are independent of token IDs.
+
+Use [WebP previews](111k_web_assets.md#published-assets) for smaller tiles and keep `image` as a fallback. Respect reduced motion and load interactive media only while the viewer is open.
+
+[Public API](111k_public_api.md) · [Reveal responses](111k_reveal.md#response-fields-and-media) · [Web assets](111k_web_assets.md) · [Relic claims](111k_relic_claims.md)

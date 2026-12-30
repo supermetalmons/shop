@@ -4,7 +4,7 @@ import { sha256Text as hash } from '../../../../shared/sha256.js';
 import { getOwnerHatchingGrail, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 import { isMainnet111kArtistDeployment, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
-import { REVEAL_ASSET_FAMILIES, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { REVEAL_ASSET_FAMILIES, revealCatalogCategories, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { validateRevealCatalogUpdateBatch } from '../../../../shared/ethereum/revealCatalogUpdate.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
@@ -13,10 +13,10 @@ import { EthereumOwnerHatchingStore } from './ethereumOwnerHatchingStore.js';
 import { applyRevealAttributePayload } from './ethereumRevealAttributes.js';
 import {
   buildNewRevealedArtwork,
-  REVEAL_CATEGORIES as CATEGORIES,
+  revealCategoryCounts,
   revealRandomInteger,
 } from './ethereumRevealCatalog.js';
-import { revealCatalogCounts as counts, EthereumRevealCatalogReader, validateCatalogPageSize as limit } from './ethereumRevealCatalogReader.js';
+import { EthereumRevealCatalogReader, validateCatalogPageSize as limit } from './ethereumRevealCatalogReader.js';
 import type {
   RevealCatalogAssignmentRow as Assignment,
   RevealCatalogUpdateStatus,
@@ -240,9 +240,9 @@ export class EthereumRevealCatalogUpdateStore {
         VALUES(?,?,?,?,?,?,?,0,?,'staging',?,'empty-rebuild')`, operationId, batch.batchSha256,
         JSON.stringify(batch.predecessor.descriptor), JSON.stringify(batch.target.descriptor), JSON.stringify(batch.target.manifest),
         current.catalogRevision, current.catalogRevision + 1, hash('[]'), now);
-      const target = counts(batch.target.manifest);
-      for (const category of CATEGORIES) this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total) VALUES(?,?,?)',
-        operationId, category, target[category]);
+      for (const [category, count] of Object.entries(revealCategoryCounts(batch.target.manifest))) {
+        this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total) VALUES(?,?,?)', operationId, category, count);
+      }
       this.sql.exec('UPDATE settings SET candidate_catalog_generation=? WHERE id=1', operationId);
       return this.reader.status(operationId)!;
     });
@@ -261,14 +261,14 @@ export class EthereumRevealCatalogUpdateStore {
       let seeded = operation.seeded;
       const target: RevealAssetCatalog = JSON.parse(operation.target_manifest_json);
       const pools = this.sql.exec<RevealPool>('SELECT category,total,seeded,available FROM reveal_catalog_pools WHERE generation=? ORDER BY category', operationId).toArray();
-      if (pools.length !== CATEGORIES.length || pools.reduce((sum, pool) => sum + pool.seeded, 0) !== seeded) {
+      if (pools.length !== revealCatalogCategories(target).length || pools.reduce((sum, pool) => sum + pool.seeded, 0) !== seeded) {
         throw new Error('Empty pool rebuild counters are inconsistent.');
       }
       for (const pool of pools) {
         const count = Math.min(remaining, pool.total - pool.seeded);
         if (!count) continue;
         if (count < 0 || pool.seeded !== pool.available) throw new Error('Empty pool rebuild counters are inconsistent.');
-        const ids = target.categories[REVEAL_ASSET_FAMILIES[pool.category]].assetIds;
+        const ids = target.categories[REVEAL_ASSET_FAMILIES[pool.category]]!.assetIds;
         if (ids) this.sql.exec(`INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
           SELECT ?,?,?+key,?,value,value FROM json_each(?)`, operationId, pool.category, pool.seeded, pool.category,
           JSON.stringify(ids.slice(pool.seeded, pool.seeded + count)));

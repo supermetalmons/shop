@@ -236,7 +236,8 @@ Release evidence describes the recorded verification time, not live service stat
 | Ethereum checkout | [111K checkout](scripts/docs/111k_checkout.md) |
 | Ethereum metadata and CDN | [111K metadata](scripts/docs/111k_metadata.md) |
 | 111K web images and companion URLs | [111K Web Assets](scripts/docs/111k_web_assets.md) |
-| Ethereum unpack reveals and VVV integration | [111K reveals](scripts/docs/111k_reveal.md) |
+| Ethereum unpack reveals | [111K reveals](scripts/docs/111k_reveal.md) |
+| Mainnet integration and artwork media | [111K mainnet for VVV](scripts/docs/111k_mainnet_vvv.md) |
 | Hatch 111K eggs from an updated `111k.json` | [Egg hatching workflow](scripts/docs/111k_reveal_ops.md#mixed-allocation) |
 | Ethereum reveal registration and operations | [111K reveal operations](scripts/docs/111k_reveal_ops.md) |
 | Metadata fields | [Drop metadata](scripts/docs/drop_metadata.md) |

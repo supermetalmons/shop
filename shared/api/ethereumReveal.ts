@@ -57,7 +57,7 @@ function isArtwork(value: unknown): value is EthereumRevealedArtwork {
     (collectionBlock == null || typeof collectionBlock === 'string' && collectionBlock.trim().length > 0) &&
     (value.readyToHatch === undefined || category === 'egg') &&
     isEthereumMediaUrl(value.image) && value.aspectRatio !== undefined && hasExactKeys(value.aspectRatio, ['width', 'height']) &&
-    (category === 'video' || category === 'animated' || category === '3d') === (value.animation_url !== undefined) &&
+    (category === 'video' || category === 'animated' || category === '3d' || category === 'html') === (value.animation_url !== undefined) &&
     isRecord(observation) && hasExactKeys(observation, ['transactionHash', 'blockHash', 'blockNumber']) &&
     isRevealHash(observation.transactionHash) && isRevealHash(observation.blockHash) && ethereumCount(observation.blockNumber);
 }

@@ -1,10 +1,12 @@
 import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EthereumInventoryItem } from '../../shared/ethereum/protocol';
+import { requireRevealHtmlFrame } from '../../shared/ethereum/revealMediaPreflight';
+import { abortScope } from '../lib/abortScope';
 import { playMutedAutoplayVideo } from '../lib/autoplayVideo';
 import { useNearViewport } from '../hooks/useNearViewport';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { ethereumInventoryView } from './state';
-import { isEthereumGifUrl } from './artworkMedia';
+import { ethereumHtmlArtworkUrl, isEthereumGifUrl } from './artworkMedia';
 
 const createModelViewer = () => lazy(() => import('./EthereumModelViewer'));
 
@@ -15,11 +17,41 @@ class ModelErrorBoundary extends Component<{ children: ReactNode; onError: () =>
   render() { return this.state.failed ? null : this.props.children; }
 }
 
-export function EthereumArtworkMedia({ item, viewer = false, fullscreen = false, chrome = true }: {
+function HtmlArtwork({ src, name, onUnavailable }: { src: string; name: string; onUnavailable?: () => void }) {
+  const [stage, setStage] = useState<'checking' | 'loading' | 'visible'>('checking');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal, dispose } = abortScope([controller.signal], 10_000);
+    async function checkPage() {
+      try {
+        const response = await fetch(src, { method: 'HEAD', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          cache: 'no-store', signal });
+        const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+        if (response.status !== 200 || type !== 'text/html') throw new Error('Artwork unavailable');
+        requireRevealHtmlFrame(response.headers, src, window.location.origin);
+        if (!controller.signal.aborted) setStage('loading');
+      } catch {
+        if (!controller.signal.aborted) onUnavailable?.();
+      } finally {
+        dispose();
+      }
+    }
+    void checkPage();
+    return () => controller.abort();
+  }, [src, onUnavailable]);
+  if (stage === 'checking') return null;
+  return <iframe title={`${name} interactive artwork`} sandbox="allow-scripts" referrerPolicy="no-referrer"
+    tabIndex={stage === 'visible' ? 0 : -1} src={src} style={{ visibility: stage === 'visible' ? 'visible' : 'hidden' }}
+    onLoad={() => setStage('visible')} />;
+}
+
+export function EthereumArtworkMedia({ item, viewer = false, fullscreen = false, chrome = true, htmlEnabled, onHtmlUnavailable }: {
   item: EthereumInventoryItem;
   viewer?: boolean;
   fullscreen?: boolean;
   chrome?: boolean;
+  htmlEnabled?: boolean;
+  onHtmlUnavailable?: () => void;
 }) {
   const preview = ethereumInventoryView(item);
   const dimensions = preview.imageDimensions;
@@ -42,6 +74,7 @@ export function EthereumArtworkMedia({ item, viewer = false, fullscreen = false,
   const animation = gif ? undefined : movingMedia;
   const image = gif && active && !reducedMotion && failedGif !== gif ? gif : preview.image;
   const model = item.category === '3d' && viewer ? item.animation_url : undefined;
+  const html = viewer && (htmlEnabled ?? !reducedMotion) ? ethereumHtmlArtworkUrl(item) : undefined;
   const modelKey = `${model}:${item.name}:${modelAttempt}`;
   const modelSession = useMemo(() => ({}), [modelKey]);
   const showModel = Boolean(model && failedModel !== modelSession);
@@ -68,6 +101,7 @@ export function EthereumArtworkMedia({ item, viewer = false, fullscreen = false,
         if (image === gif) setFailedGif(gif ?? null);
         else setFailedImage(image ?? null);
       }} />
+    {html ? <HtmlArtwork key={html} src={html} name={item.name} onUnavailable={onHtmlUnavailable} /> : null}
     {showVideo ? <video key={animation} ref={video} src={animation} poster={preview.image}
       width={dimensions?.width} height={dimensions?.height} aria-label={item.name}
       autoPlay={!reducedMotion} loop muted playsInline controls={viewer && chrome} preload="metadata"
@@ -90,7 +124,7 @@ export function EthereumArtworkMedia({ item, viewer = false, fullscreen = false,
         </Suspense>
       </ModelErrorBoundary>
     </span> : null}
-    {failedImage === image && !modelReady && (!showVideo || readyVideo !== animation) ? <span className="placeholder" role="status">Artwork unavailable</span> : null}
+    {failedImage === image && !html && !modelReady && (!showVideo || readyVideo !== animation) ? <span className="placeholder" role="status">Artwork unavailable</span> : null}
     {model && chrome ? <span className="ethereum111k__model-status" role="status">
       {failedModel === modelSession ? <>3D model unavailable. <button type="button" onClick={() => {
         setModelAttempt(value => value + 1);

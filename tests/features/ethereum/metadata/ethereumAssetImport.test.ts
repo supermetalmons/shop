@@ -258,6 +258,45 @@ test('source parsing rejects malformed dimensions, noncanonical paths, gaps and 
   assert.throws(() => build(JSON.stringify({ ...sample(), 'videos/1.webp': [1280, 720] })), /dimensions must match/);
 });
 
+test('the first HTML import counts posters once and adds a reproducible reference template', async t => {
+  const f = await fixture(t);
+  const old = await importRevealAssets(f.options);
+  assert.equal(old.manifest.categories.html, undefined);
+  assert.throws(() => revealCatalogMedia(old.manifest, 'html', 1), /asset ID/);
+  await writeFile(f.inputPath, JSON.stringify({ ...sample(), 'html/1.png': [960, 640], 'html/2.html': [128, 128], 'html/2.png': [128, 128] }));
+  const { manifest } = await importRevealAssets({ ...f.options, catalogVersion: '111k-v6' });
+  assert.equal(manifest.categories.html?.count, 2);
+  assert.equal(manifest.categories.eggs.count, old.manifest.categories.eggs.count - 2);
+  assert.deepEqual(revealCatalogMedia(manifest, 'html', 1), {
+    image: 'https://cdn.lil.org/nft/111k/html/1.png', animation_url: 'https://cdn.lil.org/nft/111k/html/1.html',
+    aspectRatio: { width: 3, height: 2 },
+  });
+  const reference = JSON.parse(await readFile(join(f.rootDirectory, assetDirectory, 'html.template.json'), 'utf8'));
+  assert.equal(reference.category, 'html');
+  assert.equal(reference.image, 'https://cdn.lil.org/nft/111k/html/{{assetId}}.png');
+  assert.equal(reference.animation_url, 'https://cdn.lil.org/nft/111k/html/{{assetId}}.html');
+  assert.deepEqual((await importRevealAssets({ rootDirectory: f.rootDirectory, check: true })).changedFiles, []);
+  const [prior] = JSON.parse(await readFile(join(f.rootDirectory, historyPath), 'utf8'));
+  assert.deepEqual(decodeRevealCatalog(prior.payload, old.descriptor), old.manifest);
+});
+
+test('HTML imports require canonical matching docs and posters on the specific media CDN', () => {
+  const poster = { 'html/1.png': [300, 200, 'demo'] };
+  for (const invalid of [
+    { 'html/1.html': [300, 200] }, { 'html/2.png': [300, 200] }, { 'html/01.png': [300, 200] },
+    { ...poster, 'html/1.htm': [300, 200, 'demo'] }, { ...poster, 'html/1.html': [300, 200, 'other'] },
+    { ...poster, 'html/1.html': [301, 200, 'demo'] }, { ...poster, 'html/2.html': [300, 200, 'demo'] },
+  ]) assert.throws(() => build(JSON.stringify({ ...sample(), ...invalid })), /poster|contiguous|Unsupported/);
+  const catalog = build(JSON.stringify({ ...sample(), ...poster }));
+  const baseUrl = 'https://other.example/nft/111k/';
+  assert.throws(() => validateRevealAssetCatalog({ ...catalog, baseUrl }), /html media/);
+  for (const change of [{ baseUrl }, { pathTemplate: 'html/{id}.js' }, { imagePathTemplate: 'html/{id}.html' }]) {
+    const copy = structuredClone(catalog);
+    Object.assign(copy.categories.html!, change);
+    assert.throws(() => validateRevealAssetCatalog(copy), /html media/);
+  }
+});
+
 test('first collection-block promotion validates legacy media and companion labels before writing', async t => {
   const source = Object.fromEntries(Object.entries(sample()).map(([path, dimensions]) =>
     [path, [...dimensions as number[], ` ${path.split('/')[0]} Block `]]));

@@ -7,15 +7,14 @@ import { readCatalogArchive } from './catalogArchive.ts';
 import { ASSET_DIRECTORY as ASSETS, readRevealCatalogHistory } from './revealCatalogHistory.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
 import { createRecoverableFileSet, readOptionalFile as optional, type FileSetRecoveryEntry } from '../shared/recoverableFileSet.ts';
-import {   computeRevealCatalogDescriptor, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
-  REVEAL_ASSET_FAMILIES, type RevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { computeRevealCatalogDescriptor, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
+  REVEAL_ARTWORK_CATEGORIES as CATEGORIES, REVEAL_ASSET_FAMILIES, type RevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks,
-  type RevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
+  type RevealCollectionBlockRanges, type RevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FILES = ['collection-blocks.source.json', 'collection-blocks.json'] as const;
 const STATE = '.cache/111k-collection-blocks';
-const CATEGORIES = ['painting', 'video', '3d', 'animated'] as const;
 const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 type Source = Record<string, [number, number, string?]>;
 
@@ -38,11 +37,13 @@ function validateSourceLabels(source: Source): void {
 
 function compatible(catalog: RevealAssetCatalog, current: RevealAssetCatalog): boolean {
   return CATEGORIES.every(category => {
-    const count = catalog.categories[REVEAL_ASSET_FAMILIES[category]].count;
-    if (count > current.categories[REVEAL_ASSET_FAMILIES[category]].count) return false;
-    for (let ordinal = 1; ordinal <= count; ordinal++) {
-      const id = revealCatalogAssetId(catalog.categories[REVEAL_ASSET_FAMILIES[category]], ordinal);
-      if (id !== revealCatalogAssetId(current.categories[REVEAL_ASSET_FAMILIES[category]], ordinal)) return false;
+    const family = REVEAL_ASSET_FAMILIES[category];
+    const before = catalog.categories[family], after = current.categories[family];
+    if (!before) return true;
+    if (!after || before.count > after.count) return false;
+    for (let ordinal = 1; ordinal <= before.count; ordinal++) {
+      const id = revealCatalogAssetId(before, ordinal);
+      if (id !== revealCatalogAssetId(after, ordinal)) return false;
       if (JSON.stringify(revealCatalogMedia(catalog, category, id)) !==
         JSON.stringify(revealCatalogMedia(current, category, id))) return false;
     }
@@ -59,7 +60,10 @@ function catalogBindings(source: Source, current: RevealAssetCatalog, ancestors:
       const before = selectRevealCollectionBlocks(previous, binding);
       for (const category of CATEGORIES) {
         const family = current.categories[REVEAL_ASSET_FAMILIES[category]];
-        for (let ordinal = 1; ordinal <= binding.counts[category]; ordinal++) {
+        const count = binding.counts[category] ?? 0;
+        if (!count) continue;
+        if (!family) throw new Error(`Recorded collection block changed: ${category}`);
+        for (let ordinal = 1; ordinal <= count; ordinal++) {
           const id = category === 'animated' ? binding.animatedAssetIds?.[ordinal - 1] ?? ordinal : ordinal;
           const path = (family.imagePathTemplate ?? family.pathTemplate).replace('{id}', String(id));
           const entry = source[path];
@@ -80,7 +84,8 @@ function catalogBindings(source: Source, current: RevealAssetCatalog, ancestors:
     }
     catalogs.set(descriptor.catalogVersion, { ...descriptor,
       ...(catalog.categories.animated.assetIds ? { animatedAssetIds: catalog.categories.animated.assetIds } : {}),
-      counts: Object.fromEntries(CATEGORIES.map(category => [category, catalog.categories[REVEAL_ASSET_FAMILIES[category]].count])) as
+      counts: Object.fromEntries(CATEGORIES.filter(category => catalog.categories[REVEAL_ASSET_FAMILIES[category]])
+        .map(category => [category, catalog.categories[REVEAL_ASSET_FAMILIES[category]]!.count])) as
         RevealCollectionBlocks['catalogs'][number]['counts'] });
   }
   return [...catalogs.values()].sort((first, second) => Number(first.catalogVersion.slice(6)) - Number(second.catalogVersion.slice(6)));
@@ -106,11 +111,13 @@ export function buildRevealCollectionBlocks(input: {
     throw new Error('Collection block source cannot change existing paths, dimensions, or recorded labels.');
   }
   validateSourceLabels(source);
-  const ranges: Record<typeof CATEGORIES[number], Array<[number, string]>> = { painting: [], video: [], '3d': [], animated: [] };
+  const ranges: RevealCollectionBlockRanges = { painting: [], video: [], '3d': [], animated: [] };
   for (const category of CATEGORIES) {
     const family = REVEAL_ASSET_FAMILIES[category];
     const definition = input.catalog.categories[family];
-    const entries = ranges[category];
+    if (!definition) continue;
+    const entries: Array<[number, string]> = [];
+    ranges[category] = entries;
     for (let ordinal = 1; ordinal <= definition.count; ordinal++) {
       const id = revealCatalogAssetId(definition, ordinal);
       const path = (definition.imagePathTemplate ?? definition.pathTemplate).replace('{id}', String(id));

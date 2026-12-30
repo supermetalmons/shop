@@ -3,7 +3,7 @@ import { createMainnet111kArtists, type Mainnet111kArtistLookup } from './mainne
 import { MIXED_MAINNET_BATCH_ID } from './mixedAllocation20261117.ts';
 import supplement from './ownerHatchingCatalog.json';
 import { ownerHatchingCatalogSha256 } from './ownerHatchingCatalog.ts';
-import { REVEAL_ASSET_FAMILIES, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import { REVEAL_ARTWORK_CATEGORIES, REVEAL_ASSET_FAMILIES, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 import { decodeRevealCatalog } from './revealCatalogHistory.ts';
 import { selectRevealCollectionBlocks, validateRevealCollectionBlocks,
   type RevealCollectionBlockLookup, type RevealCollectionBlocks } from './revealCollectionBlocks.ts';
@@ -11,7 +11,6 @@ import { mixedAllocationHash, mixedOwnerBatches, mixedReleaseBlockData, validate
   type MixedAllocationDefinition } from './revealMixedAllocation.ts';
 
 const MAX_PACKAGE_BYTES = 1_500_000;
-const categories = ['painting', 'video', '3d', 'animated'] as const;
 
 export type RevealCatalogPackage = {
   version: 1;
@@ -60,7 +59,7 @@ export function decodeRevealCatalogPackage(value: unknown, expectedSha256: strin
   if (!blocks || collectionBlocks.catalogs.length !== 1 || collectionBlocks.source.sha256 !== targetCatalog.source.sha256 ||
     mixedAllocationHash(data) !== definition.collectionBlocksSha256 || JSON.stringify(data.ranges) !== JSON.stringify(blocks.ranges) ||
     JSON.stringify(blocks.animatedAssetIds) !== JSON.stringify(targetCatalog.categories.animated.assetIds) ||
-    categories.some(category => blocks.counts[category] !== targetCatalog.categories[REVEAL_ASSET_FAMILIES[category]].count)) {
+    REVEAL_ARTWORK_CATEGORIES.some(category => blocks.counts[category] !== targetCatalog.categories[REVEAL_ASSET_FAMILIES[category]]?.count)) {
     throw new Error('Reveal catalog package collection blocks differ from the target.');
   }
   const artists = createMainnet111kArtists(value.artists);
@@ -80,12 +79,13 @@ export function requireRevealCatalogHistory(previous: Pick<CatalogSupport, 'bloc
       throw new Error('Reveal catalog package changes existing artist credits.');
     }
   }
-  for (const category of categories) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
     const count = previous.blocks.counts[category];
+    if (!count) continue;
     let start = 1;
-    for (const [index, [end, block]] of previous.blocks.ranges[category].entries()) {
+    for (const [index, [end, block]] of (previous.blocks.ranges[category] ?? []).entries()) {
       if (start > count) break;
-      const range = next.blocks.ranges[category][index];
+      const range = next.blocks.ranges[category]?.[index];
       if (!range || range[1] !== block || Math.min(range[0], count) !== Math.min(end, count)) {
         throw new Error('Reveal catalog package changes existing collection blocks.');
       }

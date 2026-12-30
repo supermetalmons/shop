@@ -8,7 +8,7 @@ export const ETHEREUM_REVEAL_MAX_TOKEN_IDS = 500;
 export const ETHEREUM_REVEAL_RETRY_MS = 2_000;
 
 export const REVEAL_ENRICHMENT_VERSION = 'v0';
-export type EthereumArtworkCategory = 'egg' | 'painting' | 'video' | '3d' | 'animated';
+export type EthereumArtworkCategory = 'egg' | 'painting' | 'video' | '3d' | 'animated' | 'html';
 export type EthereumArtworkAttribute = { trait_type: string; value: string | number | boolean };
 export type EthereumArtworkAspectRatio = { width: number; height: number };
 export type EthereumRevealObservation = { transactionHash: string; blockNumber: number; blockHash: string };

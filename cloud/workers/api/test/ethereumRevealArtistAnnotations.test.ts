@@ -14,6 +14,31 @@ const artists = ['evil biscuit', 'meinong'];
 const artistTraits = artists.map(value => ({ trait_type: 'artist', value }));
 const base = '{"name":"1","category":"painting","attributes":[{"trait_type":"collection block","value":"plane of existence"},{"trait_type":"artist","value":"upstream"}]}\n';
 
+test('artist maintenance widens legacy categories once and preserves annotated records and publication guards', t => {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  database.exec("CREATE TABLE assignments(token_id TEXT PRIMARY KEY); INSERT INTO assignments VALUES ('1'),('2')");
+  const sql: RevealSql = { exec(query) {
+    const rows = database.prepare(query).all();
+    return { toArray: () => rows as never[] };
+  } };
+  initializeRevealArtistAnnotations({ exec: query => sql.exec(query.replace(",'html'", '')) });
+  const insert = (id: string, category: string) => database.prepare(`INSERT INTO reveal_artist_annotations
+    VALUES (?,?,1,0,'Interactive','["artist"]','operation',1,'hash','etag','target',0)`).run(id, category);
+  insert('1', 'painting');
+  assert.throws(() => insert('2', 'html'), /CHECK/);
+  const original = database.prepare('SELECT * FROM reveal_artist_annotations').get();
+  database.exec('BEGIN');
+  initializeRevealArtistAnnotations(sql);
+  initializeRevealArtistAnnotations(sql);
+  database.exec('COMMIT');
+  assert.deepEqual(database.prepare('SELECT * FROM reveal_artist_annotations').get(), original);
+  insert('2', 'html');
+  assert.throws(() => database.exec('UPDATE reveal_artist_annotations SET asset_id=2'), /immutable/);
+  database.exec('UPDATE reveal_artist_annotations SET published=1');
+  assert.throws(() => database.exec('UPDATE reveal_artist_annotations SET published=0'), /acknowledgement/);
+});
+
 test('artist amendment survives fresh native enrichment without changing its recorded predecessor or traits', t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());

@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { getStandaloneOwnerHatchingBatch, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
-import { REVEAL_ASSET_FAMILIES } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
+import { REVEAL_ASSET_FAMILIES, revealCatalogCategories } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { mixedAllocationCounts, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { authorizeOwnerHatch } from '../src/ethereumOwnerHatching.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
@@ -125,8 +126,8 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,activated_at_ms,seeded,frozen_count,mode)
         VALUES('local-base',?,?,?,?,0,1,0,?,'complete',1,2,111111,0,'empty-rebuild')`, 'a'.repeat(64),
         JSON.stringify(getRevealCatalogDescriptor(deployment.catalogVersion)), descriptor, JSON.stringify(catalog), hash('[]'));
-      for (const [category, family] of Object.entries(REVEAL_ASSET_FAMILIES)) {
-        const { count, assetIds } = catalog.categories[family];
+      for (const category of revealCatalogCategories(catalog)) {
+        const { count, assetIds } = catalog.categories[REVEAL_ASSET_FAMILIES[category]]!;
         this.sql.exec("INSERT INTO reveal_catalog_pools(generation,category,total,seeded,available) VALUES('local-base',?,?,?,?)", category, count, count, count);
         if (!count) continue;
         if (assetIds) this.sql.exec(`INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
@@ -217,7 +218,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
   }
 
   private assignmentFingerprint() {
-    const rows = this.sql.exec<{ category: 'egg' | 'animated' | 'painting' | '3d' | 'video'; asset_id: number; token_id: string | null; crate_token_id: string; slot: number; metadata_json: string | null }>(
+    const rows = this.sql.exec<{ category: EthereumArtworkCategory; asset_id: number; token_id: string | null; crate_token_id: string; slot: number; metadata_json: string | null }>(
       'SELECT category,asset_id,token_id,crate_token_id,slot,metadata_json FROM assignments ORDER BY category,asset_id').toArray();
     const values = rows.map(row => {
       const effective = this.update.reader.resolveUnit({ category: row.category, assetId: row.asset_id });
@@ -313,7 +314,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         if (init?.method === 'GET' && new Headers(init.headers).get('Range') === 'bytes=0-32' && /^\/nft\/111k\/eggs\/[1-9]\d*\.png$/.test(url.pathname)) {
           return new Response('sample', { status: 206, headers: { 'Content-Type': 'image/png', 'Access-Control-Allow-Origin': '*' } });
         }
-        const match = /^\/nft\/111k\/(paintings|videos|3d|animated)\/json\/v0\/(\d+)\.json$/.exec(url.pathname);
+        const match = /^\/nft\/111k\/(paintings|videos|3d|animated|html)\/json\/v0\/(\d+)\.json$/.exec(url.pathname);
         assert.ok(match);
         const category = match[1] === 'paintings' ? 'painting' : match[1] === 'videos' ? 'video' : match[1];
         const id = Number(match[2]);
@@ -588,7 +589,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         case 'reserve-raced-egg': this.reserveEggFromCandidateTail(); break;
         case 'stage-traffic': {
           this.store.reserve(['115990']);
-          const [reservation] = this.sql.exec<{ category: 'egg' | '3d' | 'animated' | 'video' | 'painting'; asset_id: number; slot: number }>(
+          const [reservation] = this.sql.exec<{ category: EthereumArtworkCategory; asset_id: number; slot: number }>(
             "SELECT category,asset_id,slot FROM assignments WHERE crate_token_id='115990' ORDER BY slot DESC LIMIT 1").toArray();
           this.ctx.storage.transactionSync(() => {
             this.sql.exec("DELETE FROM assignments WHERE crate_token_id='115990' AND slot=? AND token_id IS NULL", reservation.slot);

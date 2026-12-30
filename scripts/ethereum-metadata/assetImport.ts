@@ -3,10 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  isRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog,
+  REVEAL_ARTWORK_CATEGORIES, isRevealCatalogDescriptor, revealCatalogCategories, revealCatalogMedia, validateRevealAssetCatalog,
   type RevealAssetCatalog, type RevealAssetCatalogDescriptor, type RevealAssetCategory, type RevealAssetRatio,
 } from '../../shared/ethereum/revealAssetCatalog.ts';
-import type { EthereumArtworkCategory } from '../../shared/ethereum/reveal.ts';
 import { withMetadataLock } from './lock.ts';
 import { readCatalogArchive } from './catalogArchive.ts';
 import { getOwnerHatchingGrail } from '../../shared/ethereum/ownerHatchingCatalog.ts';
@@ -20,13 +19,13 @@ const DESCRIPTOR_PATH = 'shared/ethereum/revealCatalog.json';
 const CURRENT_PATH = 'shared/ethereum/revealCatalogCurrent.json';
 const ARTWORK_COUNT = 111_111;
 const DEFAULT_AVAILABLE_EGGS = 76_700;
-const REFERENCE_CATEGORIES: EthereumArtworkCategory[] = ['egg', 'painting', 'video', '3d', 'animated'];
+const REFERENCE_CATEGORIES = ['egg', ...REVEAL_ARTWORK_CATEGORIES];
 const OUTPUT_PATHS = ['source.json', 'manifest.json', ...REFERENCE_CATEGORIES.map(category => `${category}.template.json`)]
   .map(name => join(ASSET_DIRECTORY, name)).concat(DESCRIPTOR_PATH, CURRENT_PATH, CHECKSUMS_PATH, HISTORY_PATH);
 const MIXED_SUPPORT_PATHS = [join(ASSET_DIRECTORY, 'collection-blocks.source.json'), join(ASSET_DIRECTORY, 'collection-blocks.json'),
   'shared/ethereum/mixedAllocationReleases.json', 'shared/ethereum/ownerHatchingCatalog.json'];
 const IMPORT_STATE_DIRECTORY = '.cache/111k-assets';
-const SOURCE_GROUPS = ['3d', 'animated', 'paintings', 'paintings/alt', 'videos/mp4', 'videos/webp'] as const;
+const SOURCE_GROUPS = ['3d', 'animated', 'paintings', 'paintings/alt', 'videos/mp4', 'videos/webp', 'html'] as const;
 type SourceGroup = typeof SOURCE_GROUPS[number];
 type SourceDimensions = Map<number, RevealAssetRatio>;
 
@@ -89,7 +88,14 @@ function sourceGroups(source: string): Record<SourceGroup, SourceDimensions> {
   const groups = Object.fromEntries(SOURCE_GROUPS.map(group => [group, new Map<number, RevealAssetRatio>()])) as
     Record<SourceGroup, SourceDimensions>;
   for (const [path, dimensions] of Object.entries(value)) {
-    const match = /^(3d|animated|paintings)\/([1-9][0-9]*)\.png$|^(paintings\/alt)\/([1-9][0-9]*)\.webp$|^(videos)\/([1-9][0-9]*)\.(mp4|webp)$/.exec(path);
+    const match = /^(3d|animated|paintings|html)\/([1-9][0-9]*)\.png$|^(paintings\/alt)\/([1-9][0-9]*)\.webp$|^(videos)\/([1-9][0-9]*)\.(mp4|webp)$/.exec(path);
+    const html = /^html\/[1-9]\d*\.html$/.test(path);
+    if (html) {
+      const poster = value[path.replace(/\.html$/, '.png')];
+      if (!Array.isArray(poster) || !Array.isArray(dimensions) || poster.length !== dimensions.length ||
+        poster.some((item, i) => item !== dimensions[i])) throw new Error('HTML artwork must have a matching PNG poster.');
+      continue;
+    }
     const animation = /^animated\/([1-9][0-9]*)\.(gif|mp4)$/.exec(path);
     if (animation) {
       const poster = value[`animated/${animation[1]}.png`];
@@ -116,7 +122,7 @@ function sourceGroups(source: string): Record<SourceGroup, SourceDimensions> {
     groups[group].set(id, [dimensions[0], dimensions[1]]);
   }
   for (const group of SOURCE_GROUPS) {
-    if (group === 'paintings/alt') continue;
+    if (group === 'paintings/alt' || group === 'html' && !groups.html.size) continue;
     const ids = [...groups[group].keys()].sort((a, b) => a - b);
     let expected = 0;
     if (ids.length === 0 || ids.some(id => {
@@ -177,7 +183,7 @@ export function buildRevealAssetCatalog(
     throw new Error('Available eggs must be a positive safe integer');
   }
   const groups = sourceGroups(Buffer.from(sourceBytes).toString('utf8'));
-  const eggCount = ARTWORK_COUNT - groups['3d'].size - groups.animated.size - groups.paintings.size - groups['videos/mp4'].size;
+  const eggCount = ARTWORK_COUNT - groups['3d'].size - groups.animated.size - groups.paintings.size - groups['videos/mp4'].size - groups.html.size;
   if (eggCount < 0 || eggCount > availableEggs) {
     throw new Error(`Egg allocation ${eggCount} must be nonnegative and cannot exceed ${availableEggs} available eggs`);
   }
@@ -207,6 +213,7 @@ export function buildRevealAssetCatalog(
       '3d': mediaCategory(groups['3d'], '3d/{id}.glb', '3d/{id}.png'),
       animated: {         ...mediaCategory(groups.animated, 'animated/{id}.mp4', 'animated/{id}.png'),
         ...(animatedIds.at(-1) === animatedIds.length ? {} : { assetIds: animatedIds }), ...(gifAssetIds.length ? { gifAssetIds } : {})       },
+      ...(groups.html.size && { html: mediaCategory(groups.html, 'html/{id}.html', 'html/{id}.png') }),
       receipts: { count: 85_556, pathTemplate: 'placeholder.png', aspectRatio: [466, 503] },
     },
   };
@@ -222,7 +229,7 @@ function referenceTemplates(manifest: RevealAssetCatalog, template: unknown): Re
     throw new Error('Invalid baseline artwork metadata template');
   }
   const attributes = template.attributes;
-  return Object.fromEntries(REFERENCE_CATEGORIES.map(category => {
+  return Object.fromEntries(revealCatalogCategories(manifest).map(category => {
     const referenceCatalog = category === 'egg' && manifest.categories.eggs.count === 0
       ? { ...manifest, categories: { ...manifest.categories,
         eggs: { ...manifest.categories.eggs, count: manifest.categories.eggs.availableCount! } } }

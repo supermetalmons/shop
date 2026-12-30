@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import currentDescriptor from '../../../../shared/ethereum/revealCatalog.json';
-import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, type RevealAssetCategory } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { REVEAL_ARTWORK_CATEGORIES, REVEAL_ASSET_FAMILIES, revealCatalogAssetId, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import source from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { revealCatalogAdditions } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
-import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
+import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks,
+  type RevealCollectionBlockLookup } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { buildNewRevealedArtwork, buildRevealedArtwork } from '../src/ethereumRevealCatalog.ts';
@@ -34,10 +35,12 @@ test('mainnet artist credits cover the current ordinary catalog and the owner-ha
   validateRevealCollectionBlocks(catalogBlocks);
   const blocks = selectRevealCollectionBlocks(catalogBlocks, currentDescriptor)!;
   const labels = new Set(getOwnerHatchingGrails().map(grail => grail.collectionBlock));
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    const count = blocks.counts[category];
+    if (!count) continue;
     let start = 1;
-    for (const [end, label] of blocks.ranges[category]) {
-      if (start > blocks.counts[category]) break;
+    for (const [end, label] of blocks.ranges[category] ?? []) {
+      if (start > count) break;
       labels.add(label);
       start = end + 1;
     }
@@ -61,7 +64,8 @@ test('painting overrides stay within one catalog block and never affect other ca
   assert.throws(() => validateMainnet111kPaintingOverrides([[77019, 'driflady']]), /outside painting block/);
   assert.throws(() => validateMainnet111kPaintingOverrides([[76400, block], [76500, 'driflady'], [77019, block]]), /outside painting block/);
   assert.throws(() => validateMainnet111kPaintingOverrides([[76914, block]]), /outside painting block/);
-  for (const category of ['video', 'animated', '3d'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    if (category === 'painting') continue;
     assert.deepEqual(getMainnet111kArtists(block, category, 76299), ['evil biscuit']);
   }
 });
@@ -255,23 +259,44 @@ function fixture(t: TestContext, catalogVersion = '111k-v9', chainId: 1 | 111551
     snapshot: () => database.prepare('SELECT * FROM assignments ORDER BY token_id').all() };
 }
 
+function checkRangeBoundaries(catalog: RevealAssetCatalog, lookup: RevealCollectionBlockLookup) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    const media = catalog.categories[REVEAL_ASSET_FAMILIES[category]];
+    assert.equal(lookup.counts[category], media?.count);
+    if (!media) {
+      assert.equal(lookupRevealCollectionBlock(lookup, category, 1), null);
+      continue;
+    }
+    const ranges = lookup.ranges[category];
+    assert.ok(ranges);
+    let first = 1;
+    for (const [end, label] of ranges) {
+      if (first > media.count) break;
+      const last = Math.min(end, media.count);
+      assert.equal(lookupRevealCollectionBlock(lookup, category, revealCatalogAssetId(media, first)), label);
+      assert.equal(lookupRevealCollectionBlock(lookup, category, revealCatalogAssetId(media, last)), label);
+      first = last + 1;
+    }
+    assert.equal(first, media.count + 1);
+    assert.equal(lookupRevealCollectionBlock(lookup, category, revealCatalogAssetId(media, media.count) + 1), null);
+    assert.equal(lookupRevealCollectionBlock(lookup, category, 0), null);
+  }
+}
+
 test('the bundled lookup resolves every range boundary and bounds each supported catalog', () => {
   const blocks: unknown = source;
   validateRevealCollectionBlocks(blocks);
   const current = selectRevealCollectionBlocks(blocks, currentDescriptor);
   assert.ok(current);
-  const catalog = getRevealCatalog(currentDescriptor.catalogVersion, currentDescriptor.manifestSha256)!;
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
-    const media: RevealAssetCategory = catalog.categories[REVEAL_ASSET_FAMILIES[category]];
-    const ranges: readonly (readonly [number, string])[] = blocks.ranges[category];
-    let first = 1;
-    for (const [last, label] of ranges) {
-      assert.equal(lookupRevealCollectionBlock(current, category, revealCatalogAssetId(media, first)), label);
-      assert.equal(lookupRevealCollectionBlock(current, category, revealCatalogAssetId(media, last)), label);
-      first = last + 1;
-    }
-    assert.equal(lookupRevealCollectionBlock(current, category, revealCatalogAssetId(media, first - 1) + 1), null);
-    assert.equal(lookupRevealCollectionBlock(current, category, 0), null);
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    assert.equal(current.ranges[category]?.at(-1)?.[0] ?? 0, current.counts[category] ?? 0, category);
+  }
+  for (const binding of blocks.catalogs) {
+    const catalog = getRevealCatalog(binding.catalogVersion, binding.manifestSha256);
+    assert.ok(catalog);
+    const lookup = selectRevealCollectionBlocks(blocks, binding);
+    assert.ok(lookup);
+    checkRangeBoundaries(catalog, lookup);
   }
   assert.equal(lookupRevealCollectionBlock(current, 'egg', 1), null);
   assert.equal(lookupRevealCollectionBlock(current, 'painting', NaN), null);
@@ -288,6 +313,19 @@ test('the bundled lookup resolves every range boundary and bounds each supported
   assert.ok(predecessor);
   assert.equal(lookupRevealCollectionBlock(predecessor, 'painting', 52329), 'Apartment Traveler');
   assert.equal(lookupRevealCollectionBlock(predecessor, 'painting', 52330), null);
+});
+
+test('HTML range boundaries resolve only for catalogs that contain the family', () => {
+  const blocks: unknown = source;
+  validateRevealCollectionBlocks(blocks);
+  const old = getRevealCatalog('111k-v23')!;
+  const lookup = selectRevealCollectionBlocks(blocks, getRevealCatalogDescriptor(old.catalogVersion))!;
+  const ranges = { ...lookup.ranges, html: [[2, 'First'], [4, 'Second']] as const };
+  checkRangeBoundaries(old, { ...lookup, ranges });
+  const next = structuredClone(old);
+  next.categories.eggs.count -= 4;
+  next.categories.html = { count: 4, pathTemplate: 'html/{id}.html', imagePathTemplate: 'html/{id}.png', aspectRatio: [4, 3] };
+  checkRangeBoundaries(next, { ...lookup, ranges, counts: { ...lookup.counts, html: 4 } });
 });
 
 for (const size of [20, 500]) test(`response decoration adds no SQL or network operations for ${size} frozen tokens`, t => {
@@ -352,7 +390,8 @@ test('fresh metadata covers every artwork category and grails while legacy bytes
   validateRevealCollectionBlocks(blocks);
   const lookup = selectRevealCollectionBlocks(blocks, getRevealCatalogDescriptor(catalog.catalogVersion));
   const base = { templateJson, tokenId: '42', crateTokenId: '111112', observation, catalog };
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    if (!catalog.categories[REVEAL_ASSET_FAMILIES[category]]) continue;
     const input = { ...base, category, assetId: 1 };
     const legacy = buildRevealedArtwork(input);
     const fresh = buildNewRevealedArtwork(input);

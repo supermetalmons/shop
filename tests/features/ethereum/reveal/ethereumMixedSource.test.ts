@@ -38,6 +38,58 @@ test('single exports extend only their own family and preserve all other media',
   }
 });
 
+test('all six separate exports preserve relics and recorded animation originals when adding HTML', async () => {
+  const relics = { 'relics/1.png': [1944, 2736] };
+  const html = { 'html/1.png': next };
+  const inputs = [paintings, models, posters, videos, relics, html];
+  const merged = await assemble(inputs);
+  assert.deepEqual(readArtworkSource(merged), { ...previous, ...relics, ...html });
+  assert.equal(await assemble(inputs.toReversed()), merged);
+  assert.deepEqual(revealCatalogAdditions(base, catalog(merged, 21)), [{ category: 'html', assetId: 1 }]);
+  await assert.rejects(assemble([...inputs, html]), /Duplicate artwork family/);
+});
+
+test('HTML-only and combined exports preserve recorded documents when later exports supply just the posters', async () => {
+  const first = { 'html/1.png': row, 'html/1.html': row };
+  const before = await assemble([first]);
+  const current = catalog(before, 21);
+  assert.deepEqual(revealCatalogAdditions(base, current), [{ category: 'html', assetId: 1 }]);
+  const posters = { 'html/1.png': row, 'html/2.png': next };
+  for (const input of [posters, { ...previous, ...posters }]) {
+    const bytes = await assembleMixedSource([JSON.stringify(input)], current, async () => before);
+    assert.deepEqual(readArtworkSource(bytes), { ...previous, ...first, ...posters });
+    assert.deepEqual(revealCatalogAdditions(current, catalog(bytes, 22)), [{ category: 'html', assetId: 2 }]);
+  }
+  const changed = { ...posters, 'html/1.html': next };
+  await assert.rejects(assembleMixedSource([JSON.stringify(changed)], current, async () => before), /changed or removed/);
+  await assert.rejects(assemble([first, posters]), /Duplicate artwork family/);
+  assert.throws(() => revealCatalogAdditions(current, catalog(original, 22)), /existing artwork changed/);
+});
+
+test('poster-only HTML exports replay the exact bytes of a target that first recorded the pages', async () => {
+  const html = { 'html/1.png': row, 'html/2.png': next };
+  const pages = { 'html/1.html': row, 'html/2.html': next };
+  const saved = JSON.stringify({ ...pages, ...previous, ...html }, null, 4) + '\n';
+  const replay = (input: object, archive = saved) => assembleMixedSource(
+    [JSON.stringify(input)], base, async () => original, [], async () => archive,
+  );
+  for (const input of [html, { ...previous, ...html }, { ...paintings, ...models, ...videos, ...posters, ...html }]) {
+    assert.equal(await replay(input), saved);
+  }
+  for (const family of [html, { ...previous, ...html }]) {
+    for (const update of [
+      { 'html/2.png': [512, 512, 'renamed'] }, { 'html/2.png': [1024, 1024, 'new'] },
+      { 'html/2.html': row }, { 'html/3.png': next },
+    ]) assert.notEqual(await replay({ ...family, ...update }), saved);
+  }
+  const missingPoster = { 'html/1.png': row };
+  assert.notEqual(await replay(missingPoster), saved);
+  const mismatched = JSON.stringify({ ...previous, ...html, 'html/1.html': next });
+  assert.notEqual(await replay(html, mismatched), mismatched);
+  const withGif = JSON.stringify({ ...previous, ...html, ...pages, 'animated/2.png': next, 'animated/2.gif': next });
+  assert.notEqual(await replay({ ...previous, ...html, 'animated/2.png': next }, withGif), withGif);
+});
+
 test('poster-only exports retain recorded MP4 dimensions without inventing implicit MP4 rows', async () => {
   const mp4 = [640, 480, 'old'];
   const animated = { ...posters, 'animated/2.png': row };

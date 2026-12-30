@@ -26,7 +26,7 @@ test('the frozen November mixed release exchanges only free eggs under concurren
   assert.ok(result.verificationPasses >= 2);
 });
 
-const families = ['paintings', 'videos', '3d', 'animated'] as const;
+const families = ['paintings', 'videos', '3d', 'animated', 'html'] as const;
 
 async function fixtureInputs() {
   const frozen = new URL('../../../../releases/111k-catalog-v10/', import.meta.url);
@@ -45,11 +45,12 @@ async function fixtureInputs() {
   const entries = readArtworkSource(originalSource);
   for (const family of families) {
     const largest = family === 'animated' ? Math.max(predecessor.categories.animated.count, ...ownerSupplement.batches.flatMap(batch => batch.artworks.map(art => art.assetId))) :
-      predecessor.categories[family].count;
+      predecessor.categories[family]?.count ?? 0;
     for (let i = 1; i <= 2; i++) {
       const key = `${family}/${largest+i}`;
       entries[key + (family === 'videos' ? '.webp' : '.png')] = [320,240,family];
       if (family === 'videos') entries[key + '.mp4'] = [320,240,family];
+      if (family === 'html') entries[key + '.html'] = [320,240,family];
     }
   }
   return { originalSource, added: JSON.stringify(entries), common: { predecessor, predecessorSource, collectionBlocks, ownerSupplement,
@@ -76,8 +77,8 @@ async function preparedFixture(style: 'mixed' | 'ordinary' | 'future', ordinaryC
 for (const style of ['mixed','future','ordinary'] as const) {
   test(`reusable Sepolia ${style} allocation from its registered origin`, {timeout: 180_000}, async () => {
     const result = await rehearsePreparedMixedRelease(await preparedFixture(style));
-    assert.equal(result.published, style === 'ordinary' ? 1 : style === 'future' ? 0 : 5);
-    assert.equal(result.future, style === 'ordinary' ? 0 : style === 'future' ? 8 : 4);
+    assert.equal(result.published, style === 'ordinary' ? 1 : style === 'future' ? 0 : families.length + 1);
+    assert.equal(result.future, style === 'ordinary' ? 0 : style === 'future' ? families.length * 2 : families.length);
     assert.equal(result.supply,111_111);
     assert.equal(result.verificationPasses,2);
   });

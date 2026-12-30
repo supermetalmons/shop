@@ -107,6 +107,36 @@ async function packageFixture(t: TestContext, revision: ArchiveVersion = 23) {
   return { file, check };
 }
 
+test('packaged archives verify six supplied exports and reject missing, changed or excess exports', async t => {
+  const { file, check } = await packageFixture(t);
+  const receipt = JSON.parse(await readFile(file('preflight.json'), 'utf8'));
+  const proof = JSON.parse(await readFile(file('verification.json'), 'utf8'));
+  const record = async (supplied: unknown[]) => {
+    const preflight = JSON.stringify({ ...receipt, supplied });
+    await writeFile(file('preflight.json'), preflight);
+    await writeFile(file('verification.json'), JSON.stringify({ ...proof, preflightSha256: hash('sha256', preflight) }));
+  };
+  await rm(file('supplied-input.json'));
+  await record([]);
+  await assert.rejects(check, /Invalid supplied catalog inputs/);
+  const families = ['paintings', '3d', 'animated', 'videos', 'relics', 'html'];
+  const supplied = await Promise.all(families.map(async (family, index) => {
+    const name = `supplied-input-${index + 1}.json`;
+    const source = JSON.stringify({ [`${family}/1.${family === 'videos' ? 'webp' : 'png'}`]: [640, 480] });
+    await writeFile(file(name), source);
+    return { name, sha256: hash('sha256', source), families: [family], rows: 1 };
+  }));
+  await record(supplied);
+  assert.deepEqual(await check(), { checked: 1 });
+  await record([...supplied, { ...supplied[5], name: 'supplied-input-7.json' }]);
+  await assert.rejects(check, /Invalid supplied catalog inputs/);
+  await record(supplied);
+  await writeFile(file('supplied-input-6.json'), '{}');
+  await assert.rejects(check, /checksum mismatch.*supplied-input-6/);
+  await rm(file('supplied-input-6.json'));
+  await assert.rejects(check, /Missing catalog evidence.*supplied-input-6/);
+});
+
 test('pinned shared catalogs require both receipts once primary release files appear', async t => {
   const { file, check } = await packageFixture(t);
   await writeFile(file('original-input.sha256'), hash('sha256', await readFile(file('original-input.json'))) + '\n');

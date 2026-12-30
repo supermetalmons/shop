@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { ReplacementArtifactScope } from './ethereum111kReplacementArtifacts.ts';
+import { MIXED_SOURCE_FAMILIES } from './ethereumMixedSourceFamilies.ts';
 
 export type MixedArtifactOwner = {
   batchId: string; definitionSha256: string; packageSha256?: string; targetVersion: string; targetSha256: string;
@@ -101,7 +102,7 @@ function checkPublicBatch(path: string, id: string, owner: MixedArtifactOwner, p
     };
     const supplied = preflight.supplied;
     assert.ok(preflight.target?.catalogVersion === targetVersion && preflight.target.manifestSha256 === targetSha256 &&
-      Array.isArray(supplied) && supplied.length > 0 && supplied.length <= 5, 'Invalid mixed batch target or exports.');
+      Array.isArray(supplied) && supplied.length > 0 && supplied.length <= MIXED_SOURCE_FAMILIES.length, 'Invalid mixed batch target or exports.');
     check('original-input.json', preflight.sourceSha256);
     check('collection-blocks.json', preflight.collectionBlocksFileSha256);
     for (const [index, input] of supplied.entries()) {

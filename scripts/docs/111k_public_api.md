@@ -98,6 +98,9 @@ GET https://api.mons.shop/ethereum/111k/metadata?chainId=1&contractAddress=0x08c
 
 Kinds are `artwork`, `crate`, `warehouse`, `artwork_receipt`, `crate_receipt`, `relic`, and `relic_receipt`. Their display numbers differ from onchain token IDs for some kinds; for example, relic display ID `1` has token ID `117172`. Metadata lookup can return a prepublished placeholder before minting and does not prove existence, ownership, or reveal completion. Use inventory for ownership and the reveal endpoints for reveal status.
 
+For `kind=artwork`, inventory and metadata use the same [categories and media fields](111k_mainnet_vvv.md#artwork-media)
+as [reveals](111k_reveal.md#response-fields-and-media) and [owner hatches](owner_hatching_api.md).
+
 ## Confirm a transaction
 
 ```text

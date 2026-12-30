@@ -29,6 +29,10 @@ I authorize 111k egg hatching.
 
 The signer must currently own the token. Contract wallets may use ERC-1271 signatures. No wallet session, nonce, or expiry is required.
 
-Returns collection identity and the [existing reveal artwork format](111k_reveal.md#response-fields-and-media): `artworks: [artwork]`, `unresolved: []`, `retryAfterMs: 0`. Render the returned artwork immediately; CDN metadata may update shortly afterward. Repeating a successful request returns the same artwork after checking current ownership.
+A successful hatch returns the collection identity, `artworks: [artwork]`,
+`unresolved: []` and `retryAfterMs: 0`. Render the [returned artwork](111k_reveal.md#response-fields-and-media)
+immediately using the [standard viewer for its category](111k_mainnet_vvv.md#artwork-media).
+Ignore older token revisions while the CDN catches up. Repeating a successful
+request returns the same artwork after checking current ownership.
 
 Errors use `error.code` and `error.message`: `400` invalid input, `403` invalid owner authorization/origin/headers, `404` unknown collection, `409` egg unavailable, `429` rate limited, `503` temporarily unavailable. Retry `429` after `Retry-After`; retry `503` with backoff using the same signature and token ID.

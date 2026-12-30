@@ -81,8 +81,8 @@ export function createMainnet111kArtists(value: unknown) {
     if (!blocks) throw new Error('Mainnet 111k artist coverage requires collection blocks.');
     for (const category of Object.keys(blocks.counts) as RevealCollectionBlockCategory[]) {
       let start = 1;
-      for (const [end, block] of blocks.ranges[category]) {
-        if (start > blocks.counts[category]) break;
+      for (const [end, block] of blocks.ranges[category] ?? []) {
+        if (start > (blocks.counts[category] ?? 0)) break;
         blockArtists(block);
         start = end + 1;
       }

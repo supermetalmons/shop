@@ -24,7 +24,7 @@ export type RevealAssetCatalog = {
   artworkCount: number;
   source: { filename: '111k.json'; sha256: string };
   importSettings: { availableEggs: number; eggAspectRatio: RevealAssetRatio };
-  categories: Record<'eggs' | 'paintings' | 'videos' | '3d' | 'animated' | 'receipts', RevealAssetCategory>;
+  categories: Record<'eggs' | 'paintings' | 'videos' | '3d' | 'animated' | 'receipts', RevealAssetCategory> & { html?: RevealAssetCategory };
 };
 export type RevealAssetCatalogDescriptor = { catalogVersion: string; manifestSha256: string };
 
@@ -32,13 +32,22 @@ export function sameRevealCatalog(value: RevealAssetCatalogDescriptor | null | u
   return value?.catalogVersion === expected.catalogVersion && value.manifestSha256 === expected.manifestSha256;
 }
 
-export const REVEAL_ASSET_FAMILIES = { egg: 'eggs', painting: 'paintings', video: 'videos', '3d': '3d', animated: 'animated' } as const;
+export const REVEAL_ARTWORK_CATEGORIES = ['painting', 'video', '3d', 'animated', 'html'] as const;
+export const REVEAL_ASSET_FAMILIES = { egg: 'eggs', painting: 'paintings', video: 'videos', '3d': '3d', animated: 'animated', html: 'html' } as const;
+const ALL_CATEGORIES = ['egg', ...REVEAL_ARTWORK_CATEGORIES] as const;
+const LEGACY_CATEGORIES = ALL_CATEGORIES.filter(category => category !== 'html');
+
+export function revealCatalogCategories(catalog: RevealAssetCatalog): readonly EthereumArtworkCategory[] {
+  return catalog.categories.html ? ALL_CATEGORIES : LEGACY_CATEGORIES;
+}
+
 const MEDIA_PATHS = {
   eggs: ['eggs/{id}.png'],
   paintings: ['paintings/{id}.png'],
   videos: ['videos/{id}.mp4', 'videos/{id}.webp'],
   '3d': ['3d/{id}.glb', '3d/{id}.png'],
   animated: ['animated/{id}.mp4', 'animated/{id}.png'],
+  html: ['html/{id}.html', 'html/{id}.png'],
   receipts: ['placeholder.png'],
 } as const;
 const CATALOG_VERSION = /^111k-v[1-9]\d{0,8}$/;
@@ -114,17 +123,21 @@ export function validateRevealAssetCatalog(value: unknown, descriptor?: unknown)
     typeof value.source.sha256 !== 'string' || !SHA256.test(value.source.sha256)) invalid('invalid source');
   if (!record(value.importSettings) || !keys(value.importSettings, ['availableEggs', 'eggAspectRatio']) ||
     !count(value.importSettings.availableEggs) || !ratio(value.importSettings.eggAspectRatio)) invalid('invalid import settings');
-  if (!record(value.categories) || Object.keys(value.categories).length !== Object.keys(MEDIA_PATHS).length) {
+  if (!record(value.categories) || !keys(value.categories, Object.keys(MEDIA_PATHS))) {
     invalid('invalid categories');
   }
   let total = 0;
   for (const [name, paths] of Object.entries(MEDIA_PATHS)) {
+    if (name === 'html' && !Object.hasOwn(value.categories, name)) continue;
     const category = value.categories[name];
     if (!record(category) || !keys(category, ['count', 'assetIds', 'gifAssetIds', 'pathTemplate', 'imagePathTemplate', 'baseUrl', 'availableCount', 'variants',
       'aspectRatio', 'aspectRatioPalette', 'aspectRatioIndexById']) || !count(category.count) ||
       category.pathTemplate !== paths[0] && !(name === 'receipts' && Number(value.catalogVersion.slice(6)) <= 4 &&
         category.pathTemplate === 'receipts/{id}.webp') || category.imagePathTemplate !== paths[1] ||
       category.baseUrl !== undefined && !baseUrl(category.baseUrl)) invalid(`invalid ${name} media`);
+    if (name === 'html' && (!category.count || category.baseUrl !== undefined || value.baseUrl !== 'https://cdn.lil.org/nft/111k/')) {
+      invalid('invalid html media');
+    }
     const primaryIds = category.assetIds;
     const gifIds = category.gifAssetIds;
     if (primaryIds !== undefined && (name !== 'animated' || !Array.isArray(primaryIds) || primaryIds.length !== category.count ||
@@ -162,13 +175,13 @@ export function computeRevealCatalogDescriptor(catalog: RevealAssetCatalog): Rev
     manifestSha256: sha256Text(JSON.stringify(catalog)) };
 }
 
-export function revealCatalogAssetId(definition: Pick<RevealAssetCategory, 'count' | 'assetIds'>, ordinal: number): number {
-  if (!Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > definition.count) return 0;
+export function revealCatalogAssetId(definition: Pick<RevealAssetCategory, 'count' | 'assetIds'> | undefined, ordinal: number): number {
+  if (!definition || !Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > definition.count) return 0;
   return definition.assetIds?.[ordinal - 1] ?? ordinal;
 }
 
-export function revealCatalogAssetOrdinal(definition: Pick<RevealAssetCategory, 'count' | 'assetIds'>, assetId: number): number {
-  if (!Number.isSafeInteger(assetId) || assetId < 1) return 0;
+export function revealCatalogAssetOrdinal(definition: Pick<RevealAssetCategory, 'count' | 'assetIds'> | undefined, assetId: number): number {
+  if (!definition || !Number.isSafeInteger(assetId) || assetId < 1) return 0;
   const ids = definition.assetIds;
   if (!ids) return assetId <= definition.count ? assetId : 0;
   let low = 0;
@@ -187,7 +200,7 @@ export function revealCatalogMedia(catalog: RevealAssetCatalog, category: Ethere
   if (!Object.hasOwn(REVEAL_ASSET_FAMILIES, category)) invalid('unknown artwork category');
   const definition = catalog.categories[REVEAL_ASSET_FAMILIES[category]];
   const ordinal = revealCatalogAssetOrdinal(definition, assetId);
-  if (!ordinal) invalid('invalid asset ID');
+  if (!definition || !ordinal) invalid('invalid asset ID');
   const pair = definition.aspectRatio ?? definition.aspectRatioPalette[definition.aspectRatioIndexById[ordinal - 1]];
   const isGif = definition.gifAssetIds && revealCatalogAssetOrdinal({ count: definition.gifAssetIds.length, assetIds: definition.gifAssetIds }, assetId) > 0;
   const url = (path: string) => `${definition.baseUrl ?? catalog.baseUrl}${path.replace('{id}', String(assetId))}`;

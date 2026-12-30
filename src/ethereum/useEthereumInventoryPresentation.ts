@@ -8,6 +8,7 @@ import { soundPlayer } from '../lib/SoundPlayer';
 import { calcReceiptViewerTargetRectInViewport, calcRevealTargetRectForRendererInViewport, getRenderedImagePreview } from '../shop/reveal/layout';
 import { DEFAULT_BOX_SOUND_CLICK_URL, DEFAULT_BOX_SOUND_REVEAL_URL, REVEAL_CLOSE_FALLBACK_MS, REVEAL_OUTSIDE_TAP_DISMISS_LOCK_MS } from '../shop/reveal/sounds';
 import type { OverlayRect } from '../shop/reveal/types';
+import { ethereumHtmlArtworkUrl } from './artworkMedia';
 import { ethereumInventoryView } from './state';
 
 type PresentationOptions = {
@@ -50,8 +51,10 @@ function targetRect(mode: Presentation['mode'], item: EthereumInventoryItem, vie
     const height = width / aspect;
     return { left: viewport.left + (viewport.width - width) / 2, top: viewport.top + viewport.height * 0.56 - height / 2, width, height };
   }
-  return mode === 'viewer' ? calcReceiptViewerTargetRectInViewport(aspect, 'shipment-figure', viewport)
-    : calcRevealTargetRectForRendererInViewport(undefined, aspect, viewport);
+  if (mode !== 'viewer') return calcRevealTargetRectForRendererInViewport(undefined, aspect, viewport);
+  const controlsHeight = ethereumHtmlArtworkUrl(item) ? 64 : 0;
+  return calcReceiptViewerTargetRectInViewport(aspect, 'shipment-figure',
+    { ...viewport, height: Math.max(1, viewport.height - controlsHeight) });
 }
 
 function inventoryElement(id: string): HTMLElement | null {

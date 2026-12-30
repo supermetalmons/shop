@@ -83,3 +83,38 @@ test('reveal and hatching accept mixed-case contracts and hexadecimal request ID
     assert.equal(routes.ready.decode({ ...ready, contractAddress }, { ...mixed, contractAddress }), null);
   }
 });
+
+test('VVV receives the same HTML artwork through mainnet hatch, recovery and mixed unpack responses', async t => {
+  const scope = { chainId: 1, contractAddress: '0x08cded8258730bda384ff198001e47a1b50f7f9d' };
+  const body = { ...scope, tokenId: '123', signature: '0xab' };
+  const collection = { ...scope, deploymentId: 'mainnet-v1', dropId: '111k', catalogRevision: 17 };
+  const html = {
+    tokenId: body.tokenId, crateTokenId: '111112', name: body.tokenId, category: 'html' as const, metadataRevision: 6,
+    image: 'https://cdn.lil.org/nft/111k/html/1.png', animation_url: 'https://cdn.lil.org/nft/111k/html/1.html',
+    aspectRatio: { width: 4, height: 3 }, collectionBlock: 'Example block',
+    attributes: [{ trait_type: 'collection block', value: 'Example block' }, { trait_type: 'artist', value: 'Example artist' },
+      { trait_type: 'type', value: 'html' }],
+    observation: { transactionHash: '0x' + '1'.repeat(64), blockNumber: 25000000, blockHash: '0x' + '2'.repeat(64) },
+  };
+  const result = { ...collection, artworks: [html], unresolved: [], retryAfterMs: 0 };
+  const { ops, env } = ethereumApiWorker(t, 'https://vvv.so');
+  const template = { name: '{{tokenId}}', description: '', image: 'https://cdn.lil.org/nft/111k/placeholder.png', attributes: [] };
+  ops.prepare(`INSERT INTO ethereum_reveal_deployments
+    (deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,deployment_block,catalog_version,template_json,
+      template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
+    VALUES('mainnet-v1','111k',1,?,'https://cdn.mons.shop/111k/',100,?,?,?,'active',3,1,3,2,3)`)
+    .run(scope.contractAddress, ETHEREUM_REVEAL_CATALOG_VERSION, JSON.stringify(template), '0'.repeat(64));
+  const painting = { tokenId: '124', name: '124', category: 'painting' as const, crateTokenId: html.crateTokenId,
+    image: 'https://cdn.lil.org/nft/111k/paintings/1.png', aspectRatio: html.aspectRatio, observation: html.observation };
+  const mixed = { ...collection, status: 'revealed' as const, artworks: [painting, html], retryAfterMs: 0 };
+  env.ETHEREUM_REVEAL = { getByName: () => ({
+    catalogSnapshot: async () => assert.fail('Unexpected catalog read'),
+    revealTransaction: async () => ({ kind: 'ready', value: mixed }),
+    revealTokens: async () => ({ kind: 'ready', value: result }),
+    ownerHatchingReady: async () => ({ ...collection, tokenIds: [] }),
+    ownerHatch: async () => result,
+  }) };
+  assert.deepEqual(await requestEthereumRoute(routes.hatch, body, { body }), result);
+  assert.deepEqual(await client.tokens(scope, [html.tokenId]), result);
+  assert.deepEqual(await client.transaction(scope, html.observation.transactionHash), mixed);
+});

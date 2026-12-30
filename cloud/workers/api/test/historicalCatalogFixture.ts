@@ -2,13 +2,13 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { getOwnerHatchingGrail, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
-import type { RevealAssetCatalog, RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { revealCatalogCategories, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { validateRevealCatalogUpdateBatch, type RevealCatalogUpdateBatch, type RevealCatalogUpdateMapping } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { metadataNumber, parseMetadataJson } from '../src/ethereumMetadataJson.ts';
 import { applyRevealAttributePayload, MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
-import { buildNewRevealedArtwork, buildRevealedArtwork, REVEAL_ARTWORK_COUNT as TOTAL, REVEAL_CATEGORIES as CATEGORIES } from '../src/ethereumRevealCatalog.ts';
-import { EthereumRevealCatalogReader, revealCatalogCounts as counts, validateCatalogPageSize as limit } from '../src/ethereumRevealCatalogReader.ts';
+import { buildNewRevealedArtwork, buildRevealedArtwork, REVEAL_ARTWORK_COUNT as TOTAL, revealCategoryCounts as counts } from '../src/ethereumRevealCatalog.ts';
+import { EthereumRevealCatalogReader, validateCatalogPageSize as limit } from '../src/ethereumRevealCatalogReader.ts';
 import { EthereumRevealCatalogUpdateStore } from '../src/ethereumRevealCatalogUpdateStore.ts';
 import type { RevealCatalogMappingRow as Mapping, RevealCatalogMetadataStage, RevealCatalogUpdateStatus, RevealOriginUnit } from '../src/ethereumRevealCatalogTypes.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
@@ -74,15 +74,15 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
         JSON.stringify(batch.target.manifest), current.catalogRevision, current.catalogRevision + 1, batch.mappings.length,
         hash(JSON.stringify(batch.mappings.map(row => ({ eggId: row.eggId, category: row.category, assetId: row.assetId })))), now,
         batch.version, batch.version === 2 ? batch.eggCutoff : null);
-      const targetCounts = Object.fromEntries(this.reader.pools().map(pool => [pool.category, pool.total])) as Record<EthereumArtworkCategory, number>;
+      const targetCounts = Object.fromEntries(this.reader.pools().map(pool => [pool.category, pool.total]));
       for (const [index, mapping] of batch.mappings.entries()) {
         targetCounts.egg--;
-        targetCounts[mapping.category]++;
+        targetCounts[mapping.category] = (targetCounts[mapping.category] ?? 0) + 1;
         this.sql.exec('INSERT INTO reveal_catalog_egg_claims(batch_id,egg_id,origin_category,origin_asset_id) VALUES(?,?,?,?)',
           batch.batchId, mapping.eggId, origins[index].category, origins[index].assetId);
       }
-      for (const category of CATEGORIES) this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total) VALUES(?,?,?)',
-        batch.batchId, category, targetCounts[category]);
+      for (const [category, count] of Object.entries(targetCounts)) this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total) VALUES(?,?,?)',
+        batch.batchId, category, count);
       this.sql.exec('UPDATE settings SET candidate_catalog_generation=? WHERE id=1', batch.batchId);
       return this.reader.status(batch.batchId)!;
     });
@@ -101,7 +101,7 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
           ? mapping.eggId <= (operation.egg_cutoff ?? -1) || mapping.eggId > predecessor.importSettings.availableEggs
           : mapping.eggId <= after.egg || mapping.eggId > before.egg) ||
           mapping.category === ('egg' as string) || !Object.hasOwn(after, mapping.category) || !Number.isSafeInteger(mapping.assetId) ||
-          mapping.assetId <= before[mapping.category] || mapping.assetId > after[mapping.category] ||
+          mapping.assetId <= (before[mapping.category] ?? 0) || mapping.assetId > (after[mapping.category] ?? 0) ||
           getOwnerHatchingGrail(mapping.category, mapping.assetId)) throw new Error('Invalid replacement mapping.');
       }
       const origins = this.reader.cutoffOrigins(mappings);
@@ -189,6 +189,7 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
       const origin = active ? 'f.origin_category' : 'f.category';
       const asset = active ? 'f.origin_asset_id' : 'f.asset_id';
       const last = Math.min(TOTAL, operation.seeded + pageSize);
+      const categories = revealCatalogCategories(JSON.parse(operation.target_manifest_json) as RevealAssetCatalog);
       for (let index = operation.seeded + 1; index <= last;) {
         const page = this.reader.originPage(index, last - index + 1);
         const range = [page.category, page.firstId, page.lastId];
@@ -211,7 +212,7 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
           if (!origins.has(expectedId)) throw new Error('Allocation unit is missing or duplicated.');
         }
         const assigned = reservations.map(row => this.reader.resolveUnit({ category: page.category, assetId: row.asset_id }, operation.target_revision, batchId));
-        for (const category of CATEGORIES) {
+        for (const category of categories) {
           const available = free.filter(unit => unit.category === category).length;
           const seeded = available + assigned.filter(unit => unit.category === category).length;
           if (seeded) this.sql.exec('UPDATE reveal_catalog_pools SET seeded=seeded+?,available=available+? WHERE generation=? AND category=?',

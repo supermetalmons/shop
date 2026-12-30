@@ -54,6 +54,28 @@ test('GIF animation URLs require image/gif on the public CDN', async () => {
   await assert.rejects(verify('video/mp4'), /invalid headers/);
 });
 
+test('public HTML artwork verification requires a canonical pair and HTML content type', async () => {
+  const base = 'https://cdn.lil.org/nft/111k/html/';
+  function verify(type: string, id = 1, category = 'html', policy = '') {
+    const body = metadata(20, { category, image: `${base}1.png`, animation_url: `${base}${id}.html` });
+    return verify111kReplacementPublicSamples(scope, { '20.json': sha256(body) }, {
+      fetch: async (input, init) => {
+        if (init?.method === 'GET') return new Response(body, { headers: jsonHeaders });
+        const headers = mediaHeaders(String(input));
+        if (String(input).endsWith('.html')) Object.assign(headers, { 'Content-Type': type,
+          'Content-Security-Policy': policy, 'Access-Control-Expose-Headers': 'Content-Security-Policy' });
+        return new Response(null, { headers });
+      },
+    });
+  }
+  await verify('text/html; charset=utf-8');
+  await verify('text/html', 1, 'html', "frame-ancestors 'self' https://mons.shop");
+  await assert.rejects(verify('text/html', 1, 'html', "frame-ancestors 'self'"), /frame-ancestors/);
+  await assert.rejects(verify('video/mp4'), /invalid headers/);
+  await assert.rejects(verify('text/html', 2), /HTML artwork pair/);
+  await assert.rejects(verify('text/html', 1, 'video'), /approved HTTPS/);
+});
+
 test('matching shared media is checked once per verification', async () => {
   const body = metadata(1), calls: string[] = [];
   await verify111kReplacementPublicSamples(scope, { '1.json': sha256(body), '2.json': sha256(body) }, {

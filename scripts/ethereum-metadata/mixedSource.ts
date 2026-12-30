@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { RevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { MIXED_SOURCE_FAMILIES } from '../shared/ethereumMixedSourceFamilies.ts';
 import { sha256 } from './catalog.ts';
 import { ordinaryRevealCatalogSource, readArtworkSource, type ArtworkSource } from './ownerHatchingCatalog.ts';
 
-const families = ['paintings', '3d', 'animated', 'videos', 'relics'];
 const familyOf = (path: string) => path.split('/', 1)[0];
-const animationOriginal = /^animated\/[1-9]\d*\.(?:gif|mp4)$/;
+export const optionalOriginal = /^(?:animated\/[1-9]\d*\.(?:gif|mp4)|html\/[1-9]\d*\.html)$/;
 const gifReceipt = z.object({
   collection: z.literal('animated'), kind: z.literal('animated-gif'),
   blocks: z.array(z.object({
@@ -22,7 +22,7 @@ function mergeFamilies(previous: ArtworkSource, sources: ArtworkSource[]): Artwo
   for (const source of sources) {
     const names = new Set(Object.keys(source).map(familyOf));
     const [name] = names;
-    if (names.size !== 1 || !families.includes(name)) {
+    if (names.size !== 1 || !MIXED_SOURCE_FAMILIES.includes(name)) {
       throw new Error('Supply one complete 111k export or one file per artwork family.');
     }
     if (supplied.has(name)) throw new Error('Duplicate artwork family: ' + name);
@@ -30,12 +30,12 @@ function mergeFamilies(previous: ArtworkSource, sources: ArtworkSource[]): Artwo
   }
   for (const [path, entry] of Object.entries(previous)) {
     const source = supplied.get(familyOf(path));
-    if (!source || (!Object.hasOwn(source, path) && animationOriginal.test(path))) continue;
+    if (!source || (!Object.hasOwn(source, path) && optionalOriginal.test(path))) continue;
     const updated = source[path];
     if (!updated || entry.some((value, i) => updated[i] !== value)) throw new Error('Family export changed or removed ' + path);
   }
   const merged = { ...previous };
-  for (const name of families) Object.assign(merged, supplied.get(name));
+  for (const name of MIXED_SOURCE_FAMILIES) Object.assign(merged, supplied.get(name));
   return merged;
 }
 
@@ -43,6 +43,20 @@ function formatSource(entries: ArtworkSource): string {
   const rows = Object.entries(entries).map(([path, tuple]) =>
     '  ' + JSON.stringify(path) + ': [' + tuple.map(value => JSON.stringify(value)).join(', ') + ']');
   return '{\n' + rows.join(',\n') + '\n}\n';
+}
+
+function matchesReplay(entries: ArtworkSource, saved: ArtworkSource): boolean {
+  let matched = 0;
+  for (const path of Object.keys(saved)) {
+    if (Object.hasOwn(entries, path)) {
+      if (!isDeepStrictEqual(entries[path], saved[path])) return false;
+      matched++;
+      continue;
+    }
+    const page = /^html\/([1-9]\d*)\.html$/.exec(path);
+    if (!page || !isDeepStrictEqual(entries[`html/${page[1]}.png`], saved[path])) return false;
+  }
+  return matched === Object.keys(entries).length;
 }
 
 type ReadSource = () => Promise<string | undefined>;
@@ -53,12 +67,12 @@ export async function assembleMixedSource(
   if (!inputs.length) throw new Error('Missing artwork export.');
   const sources = inputs.map(readArtworkSource);
   const full = sources.length === 1 && new Set(Object.keys(sources[0]).map(familyOf)).size > 1;
-  const saved = await readReplay?.();
-  const savedRows = saved === undefined ? undefined : readArtworkSource(saved);
+  const bytes = await readReplay?.();
+  const saved = bytes === undefined ? undefined : { bytes, rows: readArtworkSource(bytes) };
   const { count, gifAssetIds = [] } = base.categories.animated;
   const hasKnownGifs = full && !receipts.length && gifAssetIds.every(id => Object.hasOwn(sources[0], `animated/${id}.gif`));
-  if (hasKnownGifs && saved !== undefined && isDeepStrictEqual(sources[0], savedRows)) return saved;
-  if (hasKnownGifs && gifAssetIds.length === count) return inputs[0];
+  if (hasKnownGifs && saved && matchesReplay(sources[0], saved.rows)) return saved.bytes;
+  if (hasKnownGifs && gifAssetIds.length === count && !base.categories.html) return inputs[0];
 
   const original = await readOriginal();
   if (original === undefined) {
@@ -73,7 +87,7 @@ export async function assembleMixedSource(
   if (full) {
     let restored = false;
     for (const path of Object.keys(previous)) {
-      if (!animationOriginal.test(path) || Object.hasOwn(merged, path)) continue;
+      if (!optionalOriginal.test(path) || Object.hasOwn(merged, path)) continue;
       merged[path] = previous[path];
       restored = true;
     }
@@ -94,6 +108,6 @@ export async function assembleMixedSource(
     }
   }
   for (const id of [...gifs].sort((a, b) => a - b)) merged[`animated/${id}.gif`] = merged[`animated/${id}.png`];
-  if (saved !== undefined && isDeepStrictEqual(merged, savedRows)) return saved;
+  if (saved && matchesReplay(merged, saved.rows)) return saved.bytes;
   return isDeepStrictEqual(merged, previous) ? original : formatSource(merged);
 }

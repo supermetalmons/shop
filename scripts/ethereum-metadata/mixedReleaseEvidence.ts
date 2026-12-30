@@ -23,6 +23,7 @@ import {
 import { readArtworkSource } from './ownerHatchingCatalog.ts';
 import { privateHatchPath } from './privateHatchPath.ts';
 import { readFrozenMixedPackage } from './stageMixedRelease.ts';
+import { optionalOriginal } from './mixedSource.ts';
 
 const pretty = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const utc = (ms: number) => new Date(ms).toISOString();
@@ -48,7 +49,7 @@ async function suppliedInputs(paths: EvidenceInput['sources'], originalSource: s
     for (const name of names) families.add(name);
     assert.ok(Object.entries(rows).every(([path, row]) => isDeepStrictEqual(catalog[path], row)) &&
       Object.keys(catalog).every(key => !names.has(key.split('/', 1)[0]) || Object.hasOwn(rows, key) ||
-        /^animated\/[1-9]\d*\.(gif|mp4)$/.test(key)),
+        optionalOriginal.test(key)),
     'Supplied export does not match the complete reviewed catalog.');
     const name = paths.length === 1 ? 'supplied-input.json' : `supplied-input-${index + 1}.json`;
     inputs.push({ source, summary: { name, sha256: digest, families: [...names].sort(), rows: Object.keys(rows).length } });

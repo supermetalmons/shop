@@ -480,17 +480,120 @@ test('viewer hydration retains the session and source snapshot while updating it
   assert.equal(view.result.current.overlay!.targetRect.width, view.result.current.overlay!.targetRect.height);
 });
 
+const htmlArtwork = { ...item('1', 'artwork'), category: 'html' as const, image: 'https://cdn.lil.org/nft/111k/html/7.png',
+  animation_url: 'https://cdn.lil.org/nft/111k/html/7.html' };
+const pageHeaders = () => new Response(null, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+
 test('dense reveal renders every result through the shared reveal shell without a gallery or media players', async () => {
   const initial = options();
   const hook = renderHook(useEthereumInventoryPresentation, { initialProps: initial });
   await act(async () => { hook.result.current.openUnpack([item('117172', 'relic')]); });
   const view = render(createElement(EthereumInventoryOverlays, { presentation: hook.result.current }));
-  hook.rerender({ ...initial, unpackResults: { [hash]: Array.from({ length: 311 }, (_, index) => item(String(index + 1), 'artwork')) } });
+  hook.rerender({ ...initial, unpackResults: { [hash]: [htmlArtwork, ...Array.from({ length: 310 }, (_, index) => item(String(index + 2), 'artwork'))] } });
   view.rerender(createElement(EthereumInventoryOverlays, { presentation: hook.result.current }));
   const dialog = view.getByRole('dialog');
   assert.equal(dialog.querySelectorAll('[data-reveal-item]').length, 311);
-  assert.equal(dialog.querySelectorAll('video, canvas, .ethereum111k__reveal-grid').length, 0);
+  assert.equal(dialog.querySelectorAll('video, canvas, iframe, .ethereum111k__reveal-grid').length, 0);
+  assert.equal(dialog.querySelector('[data-reveal-item] img')?.getAttribute('src'), htmlArtwork.image);
   assert.ok(dialog.classList.contains('reveal-overlay'));
+});
+
+test('HTML artworks use isolated frames only in the viewer with a working poster fallback', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => pageHeaders());
+  const preview = render(createElement(EthereumArtworkMedia, { item: htmlArtwork }));
+  assert.equal(preview.container.querySelector('img')?.src, htmlArtwork.image);
+  assert.ok(!preview.container.querySelector('iframe, video'));
+  preview.rerender(createElement(EthereumArtworkMedia, {
+    item: { ...htmlArtwork, animation_url: 'https://example.org/7.html' }, viewer: true,
+  }));
+  assert.ok(!preview.container.querySelector('iframe'));
+  assert.equal(requests.mock.callCount(), 0);
+  preview.unmount();
+
+  const view = presentationView(options());
+  act(() => { view.presentation.openViewer(htmlArtwork); });
+  const dialog = view.getByRole('dialog');
+  const frame = await view.findByTitle(`${htmlArtwork.name} interactive artwork`);
+  const [url, init] = requests.mock.calls[0].arguments;
+  assert.equal(url, htmlArtwork.animation_url);
+  assert.equal(init?.method, 'HEAD');
+  assert.equal(init?.referrerPolicy, 'no-referrer');
+  assert.equal(init?.credentials, 'omit');
+  assert.equal(init?.redirect, 'error');
+  assert.equal(frame.getAttribute('src'), htmlArtwork.animation_url);
+  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.equal(frame.style.visibility, 'hidden');
+  fireEvent.load(frame);
+  assert.equal(frame.style.visibility, 'visible');
+  fireEvent.click(frame);
+  assert.equal(view.presentation.overlay?.closing, false);
+  fireEvent.click(view.getByRole('button', { name: 'Show poster' }));
+  assert.equal(frame.isConnected, false);
+  assert.equal(view.getByRole('img').getAttribute('src'), htmlArtwork.image);
+  fireEvent.click(view.getByRole('button', { name: 'View interactive artwork' }));
+  const retry = await view.findByTitle(`${htmlArtwork.name} interactive artwork`);
+  assert.ok(retry && retry !== frame);
+  assert.equal(retry.getAttribute('src'), htmlArtwork.animation_url);
+  assert.equal(requests.mock.callCount(), 2);
+  fireEvent.click(view.getByRole('button', { name: 'Close' }));
+  assert.ok(!dialog.querySelector('iframe'));
+  assert.equal(view.presentation.overlay?.closing, true);
+});
+
+for (const failure of ['offline', '404', 'wrong type', 'framing denied'] as const) {
+  test(`HTML viewer keeps the poster and retries a failed page check (${failure})`, async t => {
+    let retry = false;
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (retry) return pageHeaders();
+      if (failure === 'offline') throw new TypeError('offline');
+      if (failure === '404') return new Response(null, { status: 404, headers: { 'Content-Type': 'text/html' } });
+      const response = pageHeaders();
+      if (failure === 'wrong type') response.headers.set('Content-Type', 'text/plain');
+      else response.headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+      return response;
+    });
+    const view = presentationView(options());
+    act(() => { view.presentation.openViewer(htmlArtwork); });
+    const button = await view.findByRole('button', { name: 'Retry artwork' });
+    assert.equal(view.getByRole('img').getAttribute('src'), htmlArtwork.image);
+    assert.ok(!view.getByRole('dialog').querySelector('iframe'));
+    retry = true;
+    fireEvent.click(button);
+    assert.ok(await view.findByTitle(`${htmlArtwork.name} interactive artwork`));
+  });
+}
+
+test('closing the HTML viewer cancels an outstanding page check', t => {
+  const requests = t.mock.method(globalThis, 'fetch', () => new Promise<Response>(() => {}));
+  const view = presentationView(options());
+  act(() => { view.presentation.openViewer(htmlArtwork); });
+  const signal = requests.mock.calls[0].arguments[1]?.signal;
+  assert.equal(signal?.aborted, false);
+  assert.ok(!view.getByRole('dialog').querySelector('iframe'));
+  fireEvent.click(view.getByRole('button', { name: 'Close' }));
+  assert.equal(signal?.aborted, true);
+});
+
+test('the HTML viewer leaves room below the artwork for controls in landscape', async t => {
+  t.mock.method(globalThis, 'fetch', async () => pageHeaders());
+  Object.defineProperties(window, { innerWidth: { value: 844 }, innerHeight: { value: 390 } });
+  const view = presentationView(options());
+  await act(async () => { view.presentation.openViewer(htmlArtwork); });
+  const { top, height } = view.presentation.overlay!.targetRect;
+  assert.ok(top + height <= window.innerHeight - 64);
+});
+
+test('the HTML viewer waits for explicit interaction with reduced motion', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => pageHeaders());
+  environment.setMediaQueryMatches('(prefers-reduced-motion: reduce)', true);
+  const view = presentationView(options());
+  act(() => { view.presentation.openViewer(htmlArtwork); });
+  const dialog = view.getByRole('dialog');
+  assert.ok(!dialog.querySelector('iframe'));
+  assert.equal(requests.mock.callCount(), 0);
+  fireEvent.click(view.getByRole('button', { name: 'View interactive artwork' }));
+  assert.ok(await view.findByTitle(`${htmlArtwork.name} interactive artwork`));
 });
 
 test('the fullscreen viewer retains source geometry and restores its tile after dismissal', async () => {

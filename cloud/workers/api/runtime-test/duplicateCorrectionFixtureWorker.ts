@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
 import { duplicateCorrectionDefinition as definition, duplicateCorrectionDefinitionSha256 as digest } from '../../../../shared/ethereum/installedDuplicateCorrection.ts';
-import { computeRevealCatalogDescriptor, REVEAL_ASSET_FAMILIES } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { computeRevealCatalogDescriptor, REVEAL_ASSET_FAMILIES, revealCatalogCategories } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
@@ -40,8 +40,8 @@ export class CorrectionFixture extends DurableObject {
           VALUES(?,?,?,?,?,?,?,0,?,'complete',1,2,111111,0,?)`, batch, digest, descriptor, descriptor, JSON.stringify(manifest),
         revision - 1, revision, digest, revision === 1 ? 'empty-rebuild' : 'online');
       }
-      for (const [category, family] of Object.entries(REVEAL_ASSET_FAMILIES)) {
-        const count = v9.categories[family].count;
+      for (const category of revealCatalogCategories(v9)) {
+        const count = v9.categories[REVEAL_ASSET_FAMILIES[category]]!.count;
         this.sql.exec("INSERT INTO reveal_catalog_pools(generation,category,total,seeded,available) VALUES('active',?,?,?,?)", category, count, count, count);
         this.sql.exec(`WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<?)
           INSERT INTO reveal_catalog_free SELECT 'active',?,id-1,?,id,id FROM ids`, count, category, category);

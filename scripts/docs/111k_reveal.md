@@ -93,7 +93,7 @@ Mixed requests can include revealed and unminted IDs. When a previously unminted
 
 Both responses include `deploymentId`, `dropId`, `chainId`, `contractAddress`, `catalogRevision`, `artworks`, and `retryAfterMs` (milliseconds), without a wrapper. Check the returned chain and contract. `catalogRevision` is a nonnegative integer.
 
-Each artwork has this shape (illustrative values):
+The following example shows one entry in `artworks`.
 
 ```json
 {
@@ -113,58 +113,26 @@ Each artwork has this shape (illustrative values):
 }
 ```
 
-- `category`: `egg`, `painting`, `video`, `3d`, or `animated`.
-- `collectionBlock`: the artwork's collection-block name as a string, preserving spelling and case. Both endpoints return it immediately, without waiting for metadata enrichment. It is `null` for unhatched eggs or when collection-block information is unavailable.
-- `image`: the artwork image, video or animated poster, or square 3D preview.
-- `animation_url` points to an MP4 for videos, an MP4 or GIF for animated artworks, and a GLB for 3D models. Eggs and paintings have no `animation_url`.
-- `aspectRatio`: proportions, **not pixel dimensions**. Use CSS `aspect-ratio: width / height`.
-- Optional `description` and `attributes`; each attribute has `trait_type` and a string or number `value`.
-- `observation`: the first transaction/block that authorized reveal; it does not prove ownership or finality.
+| Field | Meaning |
+| --- | --- |
+| `category` | `egg`, `painting`, `video`, `3d`, `animated` or `html`. Each item has its own category. |
+| `collectionBlock` | Exact block name, available immediately. Unhatched eggs and works without a known block return `null`. |
+| `image` | Primary image or poster. Use it in grids, during reveal and as a fallback. |
+| `animation_url` | Original media for the viewer. Omitted for eggs and paintings. |
+| `aspectRatio` | Display proportions. Use `width / height` for CSS `aspect-ratio`. |
+| `description`, `attributes` | Optional. Each attribute has a `trait_type` and a string, number or boolean `value`. |
+| `observation` | Transaction and block that authorized the reveal. Check ownership and finality separately. |
 
-For a 3D artwork, the media fields are:
+Use the same [media rules](111k_mainnet_vvv.md#artwork-media) for unpacks,
+token recovery and [owner hatches](owner_hatching_api.md). Each category has
+its own media IDs. Read the ID from `image` when deriving [web previews](111k_web_assets.md).
 
-```json
-{
-  "category": "3d",
-  "collectionBlock": "DrOps3 Knives",
-  "image": "https://cdn.lil.org/nft/111k/3d/1.png",
-  "animation_url": "https://cdn.lil.org/nft/111k/3d/1.glb",
-  "aspectRatio": { "width": 1, "height": 1 },
-  "attributes": [{ "trait_type": "type", "value": "3d" }]
-}
-```
-
-This fragment uses the same `tokenId`, `crateTokenId`, `name`, and `observation`
-fields as the complete artwork example. Use the PNG in grids and as the loading
-or error fallback; load the GLB in an interactive model viewer when opening the
-artwork. The 1:1 ratio describes the preview frame, not the model's geometry.
-Media IDs are local to each category and do not have to match the onchain token ID.
-
-For an animated artwork, the media fields are:
-
-```json
-{
-  "category": "animated",
-  "collectionBlock": "gifworks",
-  "image": "https://cdn.lil.org/nft/111k/animated/1.png",
-  "animation_url": "https://cdn.lil.org/nft/111k/animated/1.mp4",
-  "aspectRatio": { "width": 466, "height": 503 },
-  "attributes": [{ "trait_type": "type", "value": "animated" }]
-}
-```
-
-Animated artworks have a PNG poster and the `animated` category and type trait.
-Use the returned `animation_url` to display a GIF as an image or play an MP4
-as video. The *imago* and *Drifella VII* GIFs have separate
-[`animated/mid/{id}.mp4` previews](111k_web_assets.md). Animation IDs have gaps.
-Read the media ID from the poster URL when deriving preview paths.
+### Catalog and revisions
 
 The `111k-v23` catalog for fresh deployments contains 16,268 eggs, 90,167 paintings,
 58 videos, 3,000 3D models and 1,618 animated artworks for a total of 111,111.
-The token-ID range and request limits are unchanged. Each animation or video
-counts once across all its media files. Painting alts are optional views.
-Use the returned `aspectRatio` for every asset. The animated catalog spans 22 aspect ratios.
-Videos include 16:9, 427:240 and 54:31 frames.
+Each artwork counts once across all its files. Use the returned ratio for
+each item. Videos include 16:9, 427:240 and 54:31 frames.
 
 New assignments use a soft cap of six eggs per crate, including the final
 31-artwork crate. Once the current allocation reaches six eggs, additional
@@ -197,7 +165,7 @@ CDN metadata with a newer API revision or let it replace a newer cached token.
 
 Metadata JSON addresses follow the collection's configured base URI plus the decimal token ID and `.json`. The JSON address itself is predictable before minting; it contains only the placeholder until reveal. Use the methods above to establish reveal status and obtain media immediately, without waiting for CDN or marketplace refreshes.
 
-Newly revealed paintings, videos, 3D models and animated works include `collection block` as the first attribute in their initial CDN JSON. The value comes from the local artwork catalog, including the grail catalog for owner hatching. On Ethereum mainnet, one `artist` trait per credited artist follows the block. The Worker uses the ordered names from the [artist mapping](../../shared/ethereum/mainnet111kArtists.json) unless a painting's block and catalog asset ID match a [range override](../../shared/ethereum/mainnet111kArtistOverrides.json). A background update adds the remaining source traits after the original attributes and preserves the catalog block and its artist credits. Temporary source failures retry with backoff. Unhatched eggs keep their original attributes. The reveal API's `collectionBlock` field remains available independently of background enrichment. Read the token URI for the other enriched attributes.
+Newly revealed non-egg artworks include `collection block` as the first attribute in their initial CDN JSON. The value comes from the local artwork catalog, including the grail catalog for owner hatching. On Ethereum mainnet, one `artist` trait per credited artist follows the block. The Worker uses the ordered names from the [artist mapping](../../shared/ethereum/mainnet111kArtists.json) unless a painting's block and catalog asset ID match a [range override](../../shared/ethereum/mainnet111kArtistOverrides.json). A background update adds the remaining source traits after the original attributes and preserves the catalog block and its artist credits. Temporary source failures retry with backoff. Unhatched eggs keep their original attributes. The reveal API's `collectionBlock` field remains available independently of background enrichment. Read the token URI for the other enriched attributes.
 
 Previously frozen metadata retains its original recorded bytes. Older tokens whose enrichment was blocked can be repaired through the [guarded attribute recovery procedure](111k_reveal_ops.md#artwork-attributes-and-recovery), including explicitly authorized mainnet recovery.
 

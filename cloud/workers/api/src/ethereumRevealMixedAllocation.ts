@@ -3,7 +3,7 @@ import { sha256Text as hash } from '../../../../shared/sha256.js';
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { isMainnet111kArtistDeployment, mainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
-import { sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { revealCatalogCategories, sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { drawMixedAllocation, mixedAllocationCounts, validateMixedAllocationDefinition, validateMixedAllocationRelease, type MixedAllocationArtwork, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.js';
 import { validateStagedRevealMetadata } from './ethereumRevealAttributes.js';
@@ -154,8 +154,11 @@ export class EthereumRevealMixedAllocation {
           SELECT ?,json_extract(value,'$.category'),json_extract(value,'$.assetId'),?,key+? FROM json_each(?)`,
           batchId, ownerReward, start, JSON.stringify(assets.slice(start, start + 256)));
       }
-      for (const pool of this.reader.pools()) this.sql.exec(
-        'INSERT INTO reveal_catalog_pools(generation,category,total,seeded) VALUES(?,?,?,?)', batchId, pool.category, pool.total, pool.total);
+      const totals = new Map(this.reader.pools().map(pool => [pool.category, pool.total]));
+      for (const category of revealCatalogCategories(targetCatalog)) {
+        const total = totals.get(category) ?? 0;
+        this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total,seeded) VALUES(?,?,?,?)', batchId, category, total, total);
+      }
       this.sql.exec('UPDATE settings SET candidate_catalog_generation=? WHERE id=1', batchId);
     });
     return this.status(batchId);

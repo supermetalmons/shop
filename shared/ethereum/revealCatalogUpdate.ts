@@ -1,5 +1,5 @@
 import { sha256Text } from '../sha256.ts';
-import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
+import { REVEAL_ARTWORK_CATEGORIES, REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
   type RevealAssetCatalog, type RevealAssetCatalogDescriptor, type RevealAssetVariant } from './revealAssetCatalog.ts';
 import { getOwnerHatchingGrail } from './ownerHatchingCatalog.ts';
 import type { EthereumArtworkCategory } from './reveal.ts';
@@ -51,13 +51,14 @@ export function revealCatalogAdditions(predecessor: RevealAssetCatalog, target: 
     JSON.stringify(predecessor.importSettings) !== JSON.stringify(target.importSettings) ||
     JSON.stringify(predecessor.categories.receipts) !== JSON.stringify(target.categories.receipts)) invalid('catalog identity or settings changed');
   const additions: RevealCatalogAddition[] = [];
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
     const family = REVEAL_ASSET_FAMILIES[category];
     const before = predecessor.categories[family];
     const after = target.categories[family];
-    if (after.count < before.count || before.pathTemplate !== after.pathTemplate ||
-      before.imagePathTemplate !== after.imagePathTemplate || before.baseUrl !== after.baseUrl) invalid('existing artwork changed');
-    for (let ordinal = 1; ordinal <= before.count; ordinal++) {
+    if (before && (!after || after.count < before.count || before.pathTemplate !== after.pathTemplate ||
+      before.imagePathTemplate !== after.imagePathTemplate || before.baseUrl !== after.baseUrl)) invalid('existing artwork changed');
+    if (!after) continue;
+    for (let ordinal = 1; before && ordinal <= before.count; ordinal++) {
       const id = revealCatalogAssetId(before, ordinal);
       if (revealCatalogAssetId(after, ordinal) !== id) invalid('existing artwork identity changed');
       if (JSON.stringify(revealCatalogMedia(predecessor, category, id)) !== JSON.stringify(revealCatalogMedia(target, category, id))) {
@@ -66,7 +67,7 @@ export function revealCatalogAdditions(predecessor: RevealAssetCatalog, target: 
       const oldAlternate = alternate(before.variants?.alt, id);
       if (oldAlternate !== null && oldAlternate !== alternate(after.variants?.alt, id)) invalid('existing alternate changed');
     }
-    for (let ordinal = before.count + 1; ordinal <= after.count; ordinal++) {
+    for (let ordinal = (before?.count ?? 0) + 1; ordinal <= after.count; ordinal++) {
       const id = revealCatalogAssetId(after, ordinal);
       if (getOwnerHatchingGrail(category, id)) invalid('owner hatching grails cannot enter the ordinary reveal pool');
       additions.push({ category, assetId: id });

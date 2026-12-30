@@ -99,10 +99,13 @@ The relic-ready generator produces 344984 JSON objects per deployment, including
 
 The importer preserves the supplied dimensions map and fills the remaining slots from 76,700 available eggs to reach 111,111 artworks. The [111k asset catalog](../ethereum-metadata/reveal-assets/111k_devnet/README.md) lists the current version, allocation counts, and import command for fresh deployments. Verify generated files with `npm run check:ethereum-assets`. For additions to an existing collection, follow the [online catalog expansion workflow](111k_reveal_ops.md#mixed-allocation).
 
-Revealed media uses `https://cdn.lil.org/nft/111k/`. Eggs and paintings use PNGs. Animated artworks pair a PNG poster with a GIF or MP4 original. Videos pair a WebP poster with an MP4, and 3D models pair a PNG preview with a GLB. Every ratio comes from the catalog, including video ratios other than 16:9. Painting alternate WEBPs are recorded as variants and do not add artworks. The [unpack reveal service](111k_reveal.md) uses the catalog for private reservations and permanent, confirmation-gated artwork publication. V5 requires a fresh contract, metadata namespace, and reveal pool. The baseline metadata count and onchain identities are unchanged. Unrevealed artwork and every receipt use the new CDN placeholder; crates and warehouses use their new CDN images. Historical release records describe their original publications and image URLs.
+Revealed media uses `https://cdn.lil.org/nft/111k/`. The `type` trait matches
+`category`. The catalog sets the display ratio for each work. Its primary
+image or poster appears in `image`. Videos, 3D models, animations and HTML
+works also supply `animation_url` for the [viewer](111k_mainnet_vvv.md#artwork-media).
+See [Web Assets](111k_web_assets.md) for previews and painting alternatives.
 
-Use `metadata.animation_url` for the original animation, video or model.
-See [111K Web Assets](111k_web_assets.md) to derive previews and painting alternatives from `metadata.image`.
+The [unpack reveal service](111k_reveal.md) uses the catalog for private reservations and permanent, confirmation-gated artwork publication. V5 requires a fresh contract, metadata namespace, and reveal pool. The baseline metadata count and onchain identities are unchanged. Unrevealed artwork and every receipt use the new CDN placeholder; crates and warehouses use their new CDN images. Historical release records describe their original publications and image URLs.
 
 The [November 19 mainnet twin amendment](../../releases/111k-mainnet-twin-traits-2026-11-19/README.md) adds one native boolean attribute to each NFT in the 47 confirmed, publicly revealed duplicate painting pairs. The lower numeric ERC-721 token ID carries `good twin`; the other carries `evil twin`. See the [online metadata procedure](111k_reveal_ops.md#mainnet-twin-metadata) for verification and recovery.
 
@@ -127,7 +130,7 @@ Container descriptions for future fresh generation on either network are:
 - Relics #1–18: `a sealed relic of 111 crates containing 2220 nfts`
 
 The generated [reveal references](../ethereum-metadata/reveal-assets/111k_devnet/README.md#manifest-and-metadata-references)
-cover all five artwork categories. They retain `{{tokenId}}` and `{{assetId}}`
+cover the categories present in the catalog. They retain `{{tokenId}}` and `{{assetId}}`
 and show asset 1's ratio; they are not baseline objects or preassigned token
 metadata. The complete baseline still uses `artwork.json` for all 111,111 artwork
 tokens. The reveal runtime combines that registered template with the assigned
@@ -242,7 +245,7 @@ The `cdn-mons-shop` R2 bucket serves files directly through its public custom do
 
 Stored JSON objects use `Cache-Control: no-store` and `Content-Type: application/json; charset=utf-8`. A Cloudflare cache rule bypasses caching for `http.host eq "cdn.mons.shop"`, and a response-header rule for that hostname sets `Cache-Control: no-store`, including on missing-object and error responses. Response-header rules alone do not control Cloudflare's edge cache, so retain the separate cache-bypass rule.
 
-The bucket CORS policy allows all origins and request headers, allows `GET` and `HEAD`, and sets `MaxAgeSeconds` to `86400`. R2 handles `OPTIONS` preflights automatically. This duration caches browser permission checks, not metadata. The hostname's response-header rule matches the public access policy used by `lil-org-cdn`:
+The bucket CORS policy allows all origins and request headers, allows `GET` and `HEAD`, and sets `MaxAgeSeconds` to `86400`. R2 handles `OPTIONS` preflights automatically. This duration applies to browser permission checks. The following response headers apply to `cdn.mons.shop`. The [media checks](111k_reveal_ops.md#apply-and-verify) cover `cdn.lil.org` separately.
 
 | Header | Value |
 | --- | --- |

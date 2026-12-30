@@ -10,13 +10,14 @@ for publication and registration.
 
 ## Fresh deployment allocation
 
-| Category | Allocated | Image | Animation/model | Ratio |
+| Category | Allocated | `image` | `animation_url` | Ratio |
 | --- | ---: | --- | --- | --- |
 | Eggs | 16,268 | `eggs/{id}.png` | — | 1:1 |
 | Paintings | 90,167 | `paintings/{id}.png` | — | Per ID |
+| Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,618 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
-| Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
+| HTML | 0 | `html/{id}.png` | `html/{id}.html` | Per ID |
 | **Artwork total** | **111,111** | | | |
 
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
@@ -52,16 +53,16 @@ IDs 1–18 under that root; existing publications retain their recorded image UR
 
 For a live release, [mixed allocation](../../../docs/111k_reveal_ops.md#mixed-allocation)
 accepts individual family exports directly. Repeat `--source` for each supplied
-file. It restores omitted GIF and MP4 rows under `animated/` from the previous
-input for both family and combined exports, and accepts `--gif-receipt` for new
-GIF originals. The standalone import commands below require a complete working
+file. The runner restores recorded animation and HTML originals from the
+verified input and accepts `--gif-receipt` for new GIF originals. The standalone import commands below require a complete working
 input.
 
 The importer accepts a complete JSON object mapping relative media paths to
 `[width, height]` integer pairs or `[width, height, collectionBlock]` tuples.
-Collection blocks must be nonempty strings and agree between primary/alternate
-paintings and video/poster pairs. Legacy pairs remain supported. Existing recorded
-block labels cannot change or disappear during catalog expansion.
+Collection blocks must be nonempty strings and agree across companions.
+Include both rows for video pairs. For 3D and HTML works, record the PNG
+dimensions and block. An optional `.html` row must match the PNG tuple.
+Legacy pairs remain supported. Preserve existing block labels on expansion.
 
 Retain all 1,197 GIF entries for *imago* and *Drifella VII* in future inputs.
 If an export omits them, copy those rows from the previous catalog
@@ -106,7 +107,7 @@ npm run ethereum:assets -- import --check
 ```
 
 Check mode regenerates in memory and compares the source, manifest, shared
-descriptor, compact catalogs and five reference JSONs without writing files.
+descriptor, compact catalogs and per-category reference JSONs without writing files.
 The API and frontend check commands include this verification. Imports validate supported
 paths, positive safe-integer dimensions, primary IDs with the historical
 animation gaps, alternate IDs, media pairs and supply before writing outputs.
@@ -288,8 +289,10 @@ pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
 code imports that descriptor without importing the full dimensions catalog.
 
 Each category records its count and primary `pathTemplate`. Receipts use a
-fixed `placeholder.png` path shared by every receipt ID. Moving media also
-records an `imagePathTemplate`. A category may override the global `baseUrl`. Ratios use either `aspectRatio: [width, height]` or
+fixed `placeholder.png` path shared by every receipt ID. Media with a separate
+poster also records an `imagePathTemplate`. HTML requires the canonical global
+`https://cdn.lil.org/nft/111k/` root. Other categories may override `baseUrl`.
+Ratios use either `aspectRatio: [width, height]` or
 a reduced, sorted `aspectRatioPalette` with `aspectRatioIndexById`. For a category
 with `assetIds`, use the asset's zero-based position in that list as the index.
 Otherwise use `id - 1`. The `gifAssetIds` list holds actual animation IDs.
@@ -300,10 +303,9 @@ its ratio indexes correspond to positions in that list. IDs must reference prima
 paintings. With no alternatives, `variants` is omitted. Existing v2 manifests and
 their hashes remain unchanged.
 
-The importer generates [egg](egg.template.json), [painting](painting.template.json),
-[video](video.template.json), [3D](3d.template.json), and
-[animated](animated.template.json) metadata references through the same media
-resolver used by reveal. `{{tokenId}}` is the onchain ID and `{{assetId}}` is the
+The importer generates `{category}.template.json` for each category in the
+manifest using the same media resolver as the reveal service.
+`{{tokenId}}` is the onchain ID and `{{assetId}}` is the
 assigned category-local media ID. The references show asset 1's ratio; runtime
 metadata uses the actual assigned asset's ratio. They are examples, not baseline
 metadata or preassigned token identities. All 111,111 artwork baseline objects
@@ -318,7 +320,7 @@ is preserved. Other artwork categories retain the baseline name and description.
 
 Before publishing a new release, verify public GET/HEAD responses, media content
 types, and anonymous cross-origin access for first and last allocated assets in
-each category, including PNG posters and GLB, MP4 and GIF companions. Check egg inventory
+each category, including PNG posters and GLB, MP4, GIF and HTML companions. Check egg inventory
 boundaries as well. The v4 preparation checked representative public media paths
 and confirmed that eggs 1 and 76,700 are 1024 × 1024 PNGs. The v5 media update
 uses a 1448 × 1086 crate WEBP, 1536 × 1024 warehouse WEBP, and 932 × 1006

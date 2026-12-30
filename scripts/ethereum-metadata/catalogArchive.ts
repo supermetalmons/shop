@@ -11,6 +11,7 @@ import { mixedAllocationCounts, mixedAllocationHash, mixedReleaseBlockHash, vali
   type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { sameRevealWatchdog } from '../../shared/scheduledJobs.ts';
 import { syncDirectory } from '../shared/durableFile.ts';
+import { MIXED_SOURCE_FAMILIES } from '../shared/ethereumMixedSourceFamilies.ts';
 import { withMetadataLock } from './lock.ts';
 import { mixedCatalogChanges } from './mixedCatalogChanges.ts';
 import { historicalMediaChecks, mediaReceipts } from './mixedMediaReceipts.ts';
@@ -284,7 +285,8 @@ async function verifyCatalogChanges(directory: string, target: RevealAssetCatalo
     if (!definition) return;
   } else {
     await checked(distinctInput ? 'batch-original-input.json' : 'original-input.json', receipt.sourceSha256);
-    assert.ok(Array.isArray(receipt.supplied) && receipt.supplied.length && receipt.supplied.length <= 5, 'Invalid supplied catalog inputs.');
+    assert.ok(Array.isArray(receipt.supplied) && receipt.supplied.length > 0 && receipt.supplied.length <= MIXED_SOURCE_FAMILIES.length,
+      'Invalid supplied catalog inputs.');
     for (const [index, supplied] of receipt.supplied.entries()) {
       const name: string = receipt.supplied.length === 1 ? 'supplied-input.json' : `supplied-input-${index + 1}.json`;
       assert.equal(supplied.name, name, 'Unexpected supplied catalog input.');

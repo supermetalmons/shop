@@ -2,12 +2,12 @@ import { MIXED_ALLOCATION_GROUPS, MIXED_ALLOCATION_PREDECESSOR, MIXED_OWNER_PRED
 import { sha256Text } from '../sha256.ts';
 import { ethereumMetadataBaseUri } from './config.ts';
 import { validateOwnerHatchingCatalog } from './ownerHatchingCatalog.ts';
-import { isRevealCatalogDescriptor, sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
+import { REVEAL_ARTWORK_CATEGORIES, isRevealCatalogDescriptor, sameRevealCatalog, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 import { revealCatalogAdditions } from './revealCatalogUpdate.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks,
   type RevealCollectionBlockCategory, type RevealCollectionBlocks } from './revealCollectionBlocks.ts';
 
-export type MixedAllocationArtwork = { category: 'painting' | 'animated' | 'video' | '3d'; assetId: number };
+export type MixedAllocationArtwork = { category: RevealCollectionBlockCategory; assetId: number };
 export type MixedAllocationGroup = {
   category: MixedAllocationArtwork['category']; collectionBlock: string; firstId: number; lastId: number; ownerCount: number; pool?: string;
 };
@@ -57,7 +57,7 @@ export function validateMixedAllocationDefinition(value: unknown): asserts value
     typeof value.metadataBaseUri !== 'string' || ethereumMetadataBaseUri(value.metadataBaseUri, value.chainId) !== value.metadataBaseUri || !integer(value.deploymentBlock, 1, Number.MAX_SAFE_INTEGER) ||
     typeof value.originCatalogVersion !== 'string' || !VERSION.test(value.originCatalogVersion) ||
     Number(value.originCatalogVersion.slice(6)) > Number(value.predecessor.catalogVersion.slice(6)) || !integer(value.ordinaryCount, 0, 2000))) throw new Error('Invalid mixed allocation identity or ordinary rewards.');
-  const categories = ['painting', 'animated', ...(v2 ? ['video', '3d'] : [])];
+  const categories: readonly string[] = v2 ? REVEAL_ARTWORK_CATEGORIES : ['painting', 'animated'];
   const lastIds: Record<string, number> = {};
   const labels = new Set<string>();
   const pools = new Map<string, { size: number; ownerCount: number }>();
@@ -92,13 +92,14 @@ export function mixedReleaseBlockData(blocks: RevealCollectionBlocks, target: Re
   const ranges = (category: RevealCollectionBlockCategory) => {
     const selected: Array<[number, string]> = [];
     const count = binding.counts[category];
-    if (count) for (const [end, label] of blocks.ranges[category]) {
+    if (count) for (const [end, label] of blocks.ranges[category] ?? []) {
       selected.push([Math.min(end, count), label]);
       if (end >= count) break;
     }
     return selected;
   };
-  return { binding, ranges: { painting: ranges('painting'), video: ranges('video'), '3d': ranges('3d'), animated: ranges('animated') } };
+  return { binding, ranges: { painting: ranges('painting'), video: ranges('video'), '3d': ranges('3d'), animated: ranges('animated'),
+    ...(binding.counts.html && { html: ranges('html') }) } };
 }
 
 export function mixedReleaseBlockHash(blocks: RevealCollectionBlocks, target: RevealAssetCatalogDescriptor): string {

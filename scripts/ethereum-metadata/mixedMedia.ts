@@ -14,6 +14,7 @@ import { mixedAllocationHash, type MixedAllocationDefinition } from '../../share
 import { buildMixedReleasePackage } from './mixedReleasePackage.ts';
 
 const CONTENT_TYPES: Record<string, readonly string[]> = {
+  html: ['text/html'],
   png: ['image/png'], webp: ['image/webp'], gif: ['image/gif'], mp4: ['video/mp4'], glb: ['model/gltf-binary', 'application/octet-stream'],
 };
 

@@ -1,13 +1,36 @@
-import type { CSSProperties } from 'react';
+import { useCallback, useState, type CSSProperties, type ComponentProps } from 'react';
+import type { EthereumInventoryItem } from '../../shared/ethereum/protocol';
 import { BackgroundBlurPortal } from '../components/BackgroundBlurLayer';
 import { MediaWithFallback } from '../components/MediaWithFallback';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 import { MediaViewerOverlay } from '../shop/reveal/MediaViewerOverlay';
 import { RevealOverlayShell } from '../shop/reveal/RevealOverlayShell';
 import { EthereumArtworkMedia } from './EthereumArtworkMedia';
+import { ethereumHtmlArtworkUrl } from './artworkMedia';
 import { ethereumRevealTiles } from './revealLayout';
 import { ethereumInventoryView } from './state';
 import type { EthereumInventoryPresentation } from './useEthereumInventoryPresentation';
 import { ContainerRevealOverlay } from './crate/CrateRevealOverlay';
+
+function ArtworkViewer({ item, ...props }: Omit<ComponentProps<typeof MediaViewerOverlay>, 'name' | 'children'> & { item: EthereumInventoryItem }) {
+  const reducedMotion = useReducedMotion();
+  const [mode, setMode] = useState<'interactive' | 'poster' | 'unavailable'>();
+  const interactive = mode ? mode === 'interactive' : !reducedMotion;
+  const unavailable = useCallback(() => setMode('unavailable'), []);
+  const controls = ethereumHtmlArtworkUrl(item) ? <div className="receipt-viewer-overlay__controls" inert={props.closing || undefined}>
+    <div className="receipt-viewer-overlay__actions">
+      <button type="button" className="receipt-viewer-overlay__action" onClick={() => setMode(interactive ? 'poster' : 'interactive')}>
+        {interactive ? 'Show poster' : mode === 'unavailable' ? 'Retry artwork' : 'View interactive artwork'}
+      </button>
+      <button type="button" className="receipt-viewer-overlay__action" onClick={props.onDismiss}>Close</button>
+    </div>
+  </div> : null;
+  return <MediaViewerOverlay {...props} name={item.name} resetKey={item.id} className="ethereum-artwork-viewer"
+    dismissIgnoreSelector="video, canvas, iframe" controls={controls}>
+    <EthereumArtworkMedia item={item} viewer fullscreen chrome={false}
+      htmlEnabled={interactive && !props.closing} onHtmlUnavailable={unavailable} />
+  </MediaViewerOverlay>;
+}
 
 export function EthereumInventoryOverlays({ presentation, suspended = false }: {
   presentation: EthereumInventoryPresentation;
@@ -21,11 +44,8 @@ export function EthereumInventoryOverlays({ presentation, suspended = false }: {
   }
   return <BackgroundBlurPortal open={Boolean(overlay) && !suspended} active={Boolean(overlay?.active && !overlay.closing) && !suspended}>
     {overlay && item && !suspended ? overlay.mode === 'viewer' ?
-      <MediaViewerOverlay name={item.name} resetKey={item.id} active={overlay.active} closing={overlay.closing}
-        suspended={suspended} style={style} className="ethereum-artwork-viewer" dismissIgnoreSelector="video, canvas"
-        onDismiss={close} onTransitionEnd={transitionEnd}>
-        <EthereumArtworkMedia item={item} viewer fullscreen chrome={false} />
-      </MediaViewerOverlay> :
+      <ArtworkViewer key={item.id} item={item} active={overlay.active} closing={overlay.closing} suspended={suspended}
+        style={style} onDismiss={close} onTransitionEnd={transitionEnd} /> :
       <RevealOverlayShell name={item.name} imageSrc={ethereumInventoryView(item).image}
         stage={overlay.results.length ? 'revealed' : 'ready'} active={overlay.active} closing={overlay.closing}
         suspended={suspended} style={style} className="reveal-overlay--dense-results"

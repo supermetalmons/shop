@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Mainnet111kArtistLookup } from '../../shared/ethereum/mainnet111kArtists.ts';
 import {
-  REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogMedia, type RevealAssetCatalog,
+  REVEAL_ARTWORK_CATEGORIES, REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogMedia, type RevealAssetCatalog,
 } from '../../shared/ethereum/revealAssetCatalog.ts';
 import { lookupRevealCollectionBlock, type RevealCollectionBlockLookup } from '../../shared/ethereum/revealCollectionBlocks.ts';
 
@@ -15,18 +15,19 @@ function paintingAlternates(catalog: RevealAssetCatalog) {
 
 export function mixedCatalogChanges(predecessor: RevealAssetCatalog, target: RevealAssetCatalog,
   blocks: RevealCollectionBlockLookup, artists?: Mainnet111kArtistLookup) {
-  const addedByFamily = { paintings: 0, videos: 0, '3d': 0, animated: 0 };
+  const addedByFamily: Record<string, number> = {};
   const mediaFilesAdded: Record<string, number> = {};
   const additions: Block[] = [];
   function countMedia(url: string, count = 1) {
     const extension = url.split('.').at(-1)!;
     mediaFilesAdded[extension] = (mediaFilesAdded[extension] ?? 0) + count;
   }
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
     const family = REVEAL_ASSET_FAMILIES[category];
-    const before = predecessor.categories[family].count;
+    const before = predecessor.categories[family]?.count ?? 0;
     const after = target.categories[family];
-    assert.ok(after.count >= before && blocks.counts[category] === after.count, 'Mixed release family counts changed.');
+    if (!after && !before) continue;
+    assert.ok(after && after.count >= before && blocks.counts[category] === after.count, 'Mixed release family counts changed.');
     addedByFamily[family] = after.count - before;
     const groups = new Map<string, { added: number; credits: Map<string, Credit> }>();
     for (let ordinal = before + 1; ordinal <= after.count; ordinal++) {

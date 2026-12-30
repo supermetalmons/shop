@@ -1,6 +1,6 @@
 # 111K reveal operations
 
-This runbook covers Mons deployment and maintenance. Share the standalone [VVV integration guide](111k_reveal.md) with partners.
+This runbook covers Mons deployment and maintenance. Share the [mainnet VVV integration guide](111k_mainnet_vvv.md) and [reveal API](111k_reveal.md) with partners.
 
 ## Operator setup
 
@@ -15,11 +15,9 @@ metadata can be deleted through the retirement procedure below. Registration and
 initialization require the current default catalog. Never rewrite an existing
 catalog identity; use the catalog expansion operation below for live pool changes.
 
-The media root is `https://cdn.lil.org/nft/111k/`. Eggs, paintings, 3D previews,
-and animated previews use PNGs. 3D models use GLBs. Animated originals use MP4
-or GIF, and videos use MP4 with WebP posters. Resolve sparse animation IDs
-through the catalog. Ratios are per asset, including videos.
-Painting alts are variants, not additional allocation slots. The
+Resolve [media paths](111k_mainnet_vvv.md#artwork-media) and display ratios
+from the catalog. Animation IDs can have gaps. Painting alternates share the
+primary artwork's slot. The
 [catalog guide](../ethereum-metadata/reveal-assets/111k_devnet/README.md) documents
 the repeatable importer and source snapshot. Run `npm run check:ethereum-assets`
 before preparing a deployment. A fresh registration reserves the version,
@@ -69,12 +67,25 @@ Use `npm run ethereum:mixed-allocation` for new 111k releases. A signed claim by
 
 ### Define and rehearse a release
 
-Preserve the supplied files unchanged under `.operations/`. Pass a combined `111k.json` or repeat `--source` once per
-supplied family. A single `paintings.json`, `3d.json`, `animated.json` or
-`videos.json` is sufficient. Each file must contain the family's full history,
-including existing painting alternates. The tool identifies families by media
-path and rejects duplicate families. A row with only dimensions can gain a
-collection block. Existing dimensions and recorded labels must stay unchanged.
+Preserve the supplied files unchanged under `.operations/`. Pass a combined
+`111k.json` or repeat `--source` once per supplied family. Include the full
+history of each supplied family. The tool identifies families by media path and
+rejects duplicates. A dimensions-only row may gain a collection block. Preserve
+existing dimensions and recorded labels.
+
+| Export | Required rows | Companion rules |
+| --- | --- | --- |
+| `paintings.json` | `paintings/{id}.png` | Include all existing `paintings/alt/{id}.webp` variants. |
+| `videos.json` | `videos/{id}.webp` and `videos/{id}.mp4` | Use identical pixel dimensions and collection block labels for both files. |
+| `3d.json` | `3d/{id}.png` | Publish the corresponding `3d/{id}.glb`. |
+| `animated.json` | `animated/{id}.png` | Use the root GIF or MP4. The mid MP4 is a separate preview. |
+| `html.json` | `html/{id}.png` | Publish `html/{id}.html`. An optional page row must match the poster dimensions and block exactly. |
+| `relics.json` | `relics/{id}.png` | Preserve the existing relic dimensions. Relics are excluded from artwork allocation. |
+
+For each new artwork, record the actual dimensions and exact block name as
+`[width, height, collectionBlock]`. A poster and its companion count once.
+Before media checks, publish the media and `{family}/json/v0/{id}.json`
+with `collection block` and `attributes`.
 
 For a new catalog, the tool starts with the latest installed catalog's
 complete archived `original-input.json`. It preserves omitted families,
@@ -86,17 +97,15 @@ when every row matches, including manually added GIFs.
 If the deployment trails the installed catalog, review **all** additions since
 its live predecessor, including intervening releases, before promotion.
 
-Both combined and family exports may omit previously cataloged
-`animated/{id}.gif` and `animated/{id}.mp4` rows. The tool restores only
-recorded originals from the verified source. Animation PNG posters and
-both files in each `videos/` MP4 and WebP pair remain required in their
-respective exports. For new animations, verify the root GIF or MP4
-against each PNG poster and block. The [mid MP4](111k_web_assets.md) is a
-separate preview for both formats. When a new GIF has only a poster row,
-pass its reviewed `animated-gif` publication receipt from the CDN project's
-`.cache/111k-receipts/animated/` with `--gif-receipt` once per batch. If no
-receipt is available, add the verified `animated/{id}.gif` rows to a private
-working copy. Posters without a GIF entry use MP4. Count each pair once.
+The tool restores omitted originals under `animated/` and `html/` from the verified input.
+On replay it can also restore a page row recorded in the target when its PNG
+matches exactly. Required rows must still be present.
+
+For new animations, verify the original format against every poster and block.
+For a GIF supplied as a poster alone, pass its reviewed `animated-gif` receipt
+from the CDN project's `.cache/111k-receipts/animated/` with `--gif-receipt`
+once per batch. Without a receipt, add the verified `animated/{id}.gif` rows
+to a private working copy. Posters without a GIF entry use MP4.
 
 1. Discover the active Sepolia storefront from the scoped configuration and registry. Mainnet requires explicit selection. Read `npm run ethereum-reveal-control -- status --deployment-id "$hatch_deployment"`. Check the chain, contract, base URI, deployment block, original registration catalog, effective catalog version and hash, registry revision and any pending operation. Resume matching work with its original journal.
 2. Prepare a policy JSON. Set `batchId`, `deploymentId`, `chainId`, `contractAddress`, `metadataBaseUri`, `deploymentBlock`, `originCatalogVersion` (the registry’s immutable `catalogVersion`), `predecessor` (the effective `catalogVersion` and `manifestSha256`), `targetVersion`, and `quotas`. Use a new catalog version for additions. An owner-only release drawing entirely from existing inventory uses the predecessor version and the corresponding complete source, including retained owner artworks.
@@ -161,8 +170,13 @@ Resolve any conflicting history before retrying. Provisioning requires both
 origin checksums. Allow time for Durable Object code propagation.
 
 Subsequent catalog updates with supported media use the running application.
-Roll out support for new media, code or package formats first. The runner
-never deploys a Worker or sends a marketplace transaction.
+Roll out support for new media, code or package formats first. Confirm the
+[shop and VVV viewers](111k_mainnet_vvv.md#artwork-media) can display each
+format. Check GET and HEAD responses, media types and CORS. For embedded pages,
+verify that the CDN bucket and edge rule expose `Content-Security-Policy` and
+`X-Frame-Options` to browser requests. Test interactive works with their
+dependencies in the actual viewer. The runner never deploys a Worker or
+sends a marketplace transaction.
 
 Confirm the target deployment, active sales and reveals, eligible egg capacity
 and published media companions. For the current Sepolia storefront leave
@@ -627,7 +641,7 @@ The lifecycle upgrade uses the same resumable migration path to restore lost adm
 
 ## Artwork attributes and recovery
 
-Newly revealed paintings, videos, 3D models and animated works include `collection block` first in their initial metadata, before any remote trait request. The value comes from the local catalog or owner-hatching grail catalog. Missing local collection-block coverage prevents a new artwork from being frozen. Unhatched eggs keep their base traits.
+Newly revealed non-egg artworks include `collection block` first in their initial metadata, before any remote trait request. The value comes from the local catalog or owner-hatching grail catalog. Missing local collection-block coverage prevents a new artwork from being frozen. Unhatched eggs keep their base traits.
 
 A successful media publication enrolls each non-egg artwork in the deployment’s durable attribute queue. Alarms dispatch up to four concurrent enrichment jobs. A dedicated publisher fetches `{family}/json/v0/{assetId}.json` from the 111k media CDN using the assigned asset ID. Source responses, staged attributes and enriched metadata are each bounded to 512 KiB so large trait collections retain every attribute. As each job finishes, its slot can take another token while slower requests continue. For newly frozen metadata, enrichment requires the source's collection block to match the local block, retains that attribute once at the front, and appends the remaining source traits after the original base attributes in their source order.
 

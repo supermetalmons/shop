@@ -3,7 +3,7 @@ import { validatedResult } from './httpResponse.js';
 import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import type { EthereumStats, EthereumInventoryResponse } from '../../../../shared/ethereum/api.js';
 import type { EthereumInventoryItem, EthereumItemKind, EthereumMetadata } from '../../../../shared/ethereum/protocol.js';
-import { isEthereumMetadataImage } from '../../../../shared/ethereum/metadataImage.js';
+import { isEthereumHtmlMedia, isEthereumMetadataImage } from '../../../../shared/ethereum/metadataImage.js';
 import { fixedEthereumMetadata } from '../../../../shared/ethereum/fixedMetadata.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
 import {
@@ -82,14 +82,15 @@ function metadataAspectRatio(value: unknown): EthereumMetadata['aspectRatio'] {
 
 function parseMetadata(value: unknown): EthereumMetadata {
   if (!value || typeof value !== 'object' || !('name' in value) || !('image' in value) ||
-    typeof value.name !== 'string' || !isEthereumMetadataImage(value.image)) {
+    typeof value.name !== 'string' || !isEthereumMetadataImage(value.image) ||
+    'category' in value && value.category === 'html' && (!('animation_url' in value) || !isEthereumHtmlMedia(value.image, value.animation_url))) {
     throw new EthereumApiError('unavailable', 'Invalid Ethereum metadata.');
   }
   const aspectRatio = 'aspectRatio' in value && metadataAspectRatio(value.aspectRatio);
   return { name: value.name, image: value.image,
     ...('readyToHatch' in value && value.readyToHatch === true ? { readyToHatch: true as const } : {}),
     ...('category' in value && (value.category === 'egg' || value.category === 'painting' || value.category === 'video' ||
-      value.category === '3d' || value.category === 'animated')
+      value.category === '3d' || value.category === 'animated' || value.category === 'html')
       ? { category: value.category } : {}),
     ...('revealStatus' in value && (value.revealStatus === 'unrevealed' || value.revealStatus === 'revealed')
       ? { revealStatus: value.revealStatus } : {}),

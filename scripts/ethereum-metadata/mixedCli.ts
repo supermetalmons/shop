@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { reserveCliStdout } from '../shared/cliOutput.ts';
+import { MIXED_SOURCE_FAMILIES } from '../shared/ethereumMixedSourceFamilies.ts';
 
 const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
 
@@ -16,7 +17,7 @@ const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
   apply | verify | refresh-scan | refresh-activation | cancel
            --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE] [--package-sha256 HASH] --write
 
-Supply a full 111k.json or repeat --source once per family (paintings.json, 3d.json, animated.json, videos.json).
+Supply a full 111k.json or repeat --source once per family (${MIXED_SOURCE_FAMILIES.map(family => family + '.json').join(', ')}).
 Repeat --gif-receipt for new GIF batches whose exports list only posters.
 Run without --write to read the active predecessor, freeze the inputs, rehearse locally and review catalogChanges and both digests.
 The first review needs the private maintenance binding. Interrupted rehearsals reuse the saved predecessor.

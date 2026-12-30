@@ -1,5 +1,6 @@
 import type { EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
 import type { RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import type { revealCategoryCounts } from './ethereumRevealCatalog.js';
 
 export type RevealOriginUnit = { category: EthereumArtworkCategory; assetId: number };
 export type RevealArtworkReadOptions = { includeCollectionBlock?: boolean };
@@ -16,7 +17,7 @@ export type RevealCatalogUpdateStatus = {
   sourceRevision: number; targetRevision: number; startedAtMs: number; activatedAtMs: number | null;
   phase: 'mapping' | 'staging' | 'ready' | 'active' | 'complete' | 'cancelled';
   total: number; mapped: number; metadataStaged: number; generationSeeded: number; frozen: number; published: number; retrying: number; conflicts: number;
-  mode?: 'empty-rebuild'; categoryCounts?: Record<EthereumArtworkCategory, number>;
+  mode?: 'empty-rebuild'; categoryCounts?: ReturnType<typeof revealCategoryCounts>;
 };
 export type RevealCatalogOperation = {
   batch_id: string; batch_sha256: string; predecessor_json: string; target_json: string; target_manifest_json: string;

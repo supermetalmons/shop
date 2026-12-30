@@ -72,6 +72,29 @@ test('retirement selects only a verified Sepolia batch and its scoped observatio
   for (const name of preserved) assert.equal(readFileSync(name, 'utf8'), source);
 });
 
+test('retirement verifies the sixth export and rejects empty or oversized export lists', t => {
+  const f = fixture(t);
+  const supplied = ['paintings', '3d', 'animated', 'videos', 'relics', 'html'].map((family, i) => {
+    const name = `supplied-input-${i + 1}.json`;
+    const bytes = text({ [`${family}/1.${family === 'videos' ? 'webp' : 'png'}`]: [640, 480] });
+    f.write(join(f.batch, name), bytes);
+    return { name, sha256: digest(bytes) };
+  });
+  const record = (entries: typeof supplied) => {
+    const preflight = text({ ...f.preflight, supplied: entries });
+    f.write(join(f.batch, 'preflight.json'), preflight);
+    f.write(join(f.batch, 'verification.json'), text({ ...f.verification, preflightSha256: digest(preflight) }));
+  };
+  for (const invalid of [[], [...supplied, { ...supplied[5], name: 'supplied-input-7.json' }]]) {
+    record(invalid);
+    assert.throws(f.discover, /Invalid mixed batch target or exports/);
+  }
+  record(supplied);
+  assert.deepEqual(f.discover(), [f.batch]);
+  f.write(join(f.batch, 'supplied-input-6.json'), '{}');
+  assert.throws(f.discover, /checksum changed/);
+});
+
 test('partial public evidence requires a matching receipt and checks every surviving input', t => {
   const f = fixture(t);
   f.write(join(f.batch, 'original-input.json'), source);

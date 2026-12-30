@@ -1,5 +1,5 @@
 import { ethereumMetadataBaseUri, type Ethereum111kConfig } from '../ethereum/config.ts';
-import { isEthereumMetadataImage } from '../ethereum/metadataImage.ts';
+import { isEthereumHtmlMedia, isEthereumMetadataImage } from '../ethereum/metadataImage.ts';
 import {
   ethereumAssetId, ethereumItemDisplayIdMaximum, ethereumMetadataTokenId, ETHEREUM_111K_DROP_ID, ETHEREUM_ITEM_KINDS,
   ETHEREUM_MAX_DELIVERY_ITEMS, ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY,
@@ -34,7 +34,8 @@ function hasValidEthereumMedia(value: Record<string, unknown>): boolean {
   return isEthereumMetadataImage(value.image) &&
     (value.animation_url === undefined || isEthereumMediaUrl(value.animation_url)) &&
     (value.category === undefined || value.category === 'egg' || value.category === 'painting' ||
-      value.category === 'video' || value.category === '3d' || value.category === 'animated') &&
+      value.category === 'video' || value.category === '3d' || value.category === 'animated' ||
+      value.category === 'html' && isEthereumHtmlMedia(value.image, value.animation_url)) &&
     (value.revealStatus === undefined || value.revealStatus === 'revealed' || value.revealStatus === 'unrevealed') &&
     (ratio === undefined || isRecord(ratio) && ethereumCount(ratio.width) && ratio.width > 0 &&
       ethereumCount(ratio.height) && ratio.height > 0);

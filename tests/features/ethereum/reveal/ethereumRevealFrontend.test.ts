@@ -183,6 +183,30 @@ test('3D reveal metadata survives inventory parsing and never becomes a video pr
   assert.deepEqual(preview.imageDimensions, { width: 1, height: 1 });
 });
 
+test('HTML reveals and inventory require matching CDN media and keep the poster as the preview', async t => {
+  const root = 'https://cdn.lil.org/nft/111k/html/';
+  const html = { ...artwork('1', 'html'), image: `${root}7.png`, animation_url: `${root}7.html` };
+  let asset: EthereumRevealedArtwork = html;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(transactionResponse('revealed', [asset])));
+  const inventory = () => parseEthereumInventoryItem({ ...item(), ...asset, revealStatus: 'revealed' }, config, owner);
+  assert.deepEqual((await ethereumRevealApi.transaction(config, hash)).artworks, [html]);
+  const preview = ethereumInventoryView(inventory());
+  assert.equal(preview.previewVideo, undefined);
+  assert.equal(preview.image, html.image);
+  assert.equal(preview.ethereum.animation_url, html.animation_url);
+  assert.equal(preview.ethereum.category, 'html');
+  for (const update of [
+    { animation_url: undefined }, { animation_url: 'https://example.org/7.html' },
+    { animation_url: `${root}7.html?query` }, { animation_url: `${root}8.html` },
+    { image: `${root}7.jpg` }, { image: `${root}07.png`, animation_url: `${root}07.html` },
+    { image: 'https://example.org/7.png', animation_url: 'https://example.org/7.html' },
+  ]) {
+    asset = { ...html, ...update };
+    await assert.rejects(ethereumRevealApi.transaction(config, hash), /invalid response/);
+    assert.throws(inventory, /invalid response/);
+  }
+});
+
 test('animated reveals preserve their category and per-asset ratios through inventory and video previews', async t => {
   const animated = [artwork('1', 'animated'), { ...artwork('102', 'animated'), aspectRatio: { width: 4, height: 3 } }];
   t.mock.method(globalThis, 'fetch', async () => Response.json(transactionResponse('revealed', animated)));

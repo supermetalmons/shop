@@ -3,7 +3,8 @@ import type { DuplicateCorrectionCounts, DuplicateCorrectionLedgerResult } from 
 import { mixedAllocationHash } from '../../../../shared/ethereum/revealMixedAllocation.js';
 import { lookupRevealCollectionBlock } from '../../../../shared/ethereum/revealCollectionBlocks.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
-import { REVEAL_ARTWORK_COUNT, REVEAL_CATEGORIES, revealRandomInteger } from './ethereumRevealCatalog.js';
+import { revealCatalogCategories } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { REVEAL_ARTWORK_COUNT, revealRandomInteger } from './ethereumRevealCatalog.js';
 import type { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
 import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 import { initializeDuplicateReplacementReads } from './ethereumRevealSlotOverrides.js';
@@ -169,7 +170,7 @@ export class EthereumDuplicateCorrectionStore {
 
   private pools(): Pools {
     const pools = this.catalog.reader.pools();
-    if (pools.length !== REVEAL_CATEGORIES.length || pools.some(p => p.total !== p.seeded || p.available > p.total) ||
+    if (pools.length !== revealCatalogCategories(this.catalog.reader.activeCatalog()).length || pools.some(p => p.total !== p.seeded || p.available > p.total) ||
       pools.reduce((n, p) => n + p.total, 0) !== REVEAL_ARTWORK_COUNT) throw new Error('Invalid duplicate correction pool totals.');
     return pools.map(({ category, total, available }) => ({ category, total, available }));
   }

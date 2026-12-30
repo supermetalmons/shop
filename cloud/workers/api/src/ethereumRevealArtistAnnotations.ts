@@ -23,9 +23,12 @@ export type RevealArtistAnnotation = {
 const revisionOffset = 2;
 
 export function initializeRevealArtistAnnotations(sql: RevealSql): void {
+  const previous = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_schema WHERE type='table' AND name='reveal_artist_annotations'").toArray()[0];
+  const upgrade = previous && !previous.sql.includes("'html'");
+  if (upgrade) sql.exec('ALTER TABLE reveal_artist_annotations RENAME TO reveal_artist_annotations_v1');
   sql.exec(`CREATE TABLE IF NOT EXISTS reveal_artist_annotations (
     token_id TEXT PRIMARY KEY REFERENCES assignments(token_id),
-    category TEXT NOT NULL CHECK (category IN ('painting','video','3d','animated')),
+    category TEXT NOT NULL CHECK (category IN ('painting','video','3d','animated','html')),
     asset_id INTEGER NOT NULL,
     assignment_revision INTEGER NOT NULL,
     collection_block TEXT NOT NULL,
@@ -37,6 +40,10 @@ export function initializeRevealArtistAnnotations(sql: RevealSql): void {
     target_sha256 TEXT NOT NULL,
     published INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0,1))
   )`);
+  if (upgrade) {
+    sql.exec('INSERT INTO reveal_artist_annotations SELECT * FROM reveal_artist_annotations_v1');
+    sql.exec('DROP TABLE reveal_artist_annotations_v1');
+  }
   sql.exec('CREATE INDEX IF NOT EXISTS reveal_artist_unpublished ON reveal_artist_annotations(operation_id,token_id) WHERE published=0');
   sql.exec(`CREATE TRIGGER IF NOT EXISTS reveal_artist_annotations_identity BEFORE UPDATE OF token_id,category,asset_id,assignment_revision,
     collection_block,artists_json,operation_id,predecessor_revision,predecessor_sha256,predecessor_etag,target_sha256 ON reveal_artist_annotations

@@ -15,6 +15,7 @@ import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '..
 import { mixedAllocationHash, mixedReleaseBlockData, mixedReleaseBlockHash } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { acknowledgeRevealArtistAnnotation, initializeRevealArtistAnnotations, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
 import { EthereumArtistMetadataOperation } from '../src/ethereumArtistMetadata.ts';
+import { fetchRevealAttributePayload } from '../src/ethereumRevealAttributes.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
 import { bundledCollectionBlocks, bundledRevealOrigin } from '../src/ethereumRevealCollectionBlocks.ts';
 import { emptyPoolOperationKey } from '../src/ethereumRevealEmptyPool.ts';
@@ -545,8 +546,79 @@ async function prepareArtistPackage(t: TestContext, deploymentId = 'mainnet-v1')
     catalogVersion: definition.target.catalogVersion, catalogSha256: definition.target.manifestSha256, mappingSha256: mainnet111kArtists.sha256,
     operationId: 'artist-' + 'b'.repeat(32), packageSha256, frozenThroughMs: 100 };
   const artists = () => store.catalogUpdate.reader.packages.artwork(batchId)!.artists.get(block, 'video', videos.count);
-  return { sql, ledger, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos, choices, freeze, egg };
+  return { sql, ledger, ops, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos, choices, freeze, egg };
 }
+
+test('the first HTML package expands an active mainnet ledger and supports both hatches and future reveals', async t => {
+  const { ops, reader, store, stage, successor, choices, freeze, egg, batchId: predecessor } = await prepareArtistPackage(t);
+  const { mixed, ownerHatching } = store.catalogUpdate;
+  ops.prepare('UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE batch_id=?')
+    .run(mixedAllocationHash(mixed.verify(predecessor)), predecessor);
+  const before = reader().pools();
+  assert.equal(before.some(pool => pool.category === 'html'), false);
+  choices.push(before.filter(pool => pool.category < 'egg').reduce((sum, pool) => sum + pool.total, 0), 0);
+  const ready = freeze(1);
+  assert.equal(ready.category, 'egg');
+  const previousEgg = reader().canonicalMetadata([egg.tokenId])[0];
+  const catalog = structuredClone(reader().activeCatalog());
+  catalog.catalogVersion = '111k-v987654322';
+  catalog.source.sha256 = sha256Text('new HTML works');
+  catalog.categories.eggs.count -= 2;
+  catalog.categories.html = { count: 2, pathTemplate: 'html/{id}.html', imagePathTemplate: 'html/{id}.png', aspectRatio: [4, 3] };
+  const target = computeRevealCatalogDescriptor(catalog);
+  const block = 'Interactive';
+  successor.catalog = encodeRevealCatalog(catalog, target);
+  const blocks = successor.collectionBlocks;
+  blocks.source = catalog.source;
+  Object.assign(blocks.catalogs[0], target);
+  blocks.catalogs[0].counts.html = 2;
+  blocks.ranges.html = [[2, block]];
+  successor.artists.source[block] = ['Interactive artist'];
+  Object.assign(successor.definition, { batchId: 'mainnet-first-html', target, sourceSha256: catalog.source.sha256,
+    collectionBlocksSha256: mixedReleaseBlockHash(blocks, target), ordinaryCount: 0,
+    groups: [{ category: 'html', collectionBlock: block, firstId: 1, lastId: 2, ownerCount: 1 }] });
+  const { batchId, packageSha256 } = await stage(successor);
+  ops.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=?,catalog_update_started_at_ms=2,revision=7').run(batchId);
+  mixed.begin({ batchId, ...reader().packages.get(batchId)! });
+  const attributes = await Promise.all(mixed.pendingTraits(batchId).map(async asset => {
+    const attributesJson = await fetchRevealAttributePayload(asset.category, asset.assetId, new AbortController().signal, async url => {
+      assert.equal(url, `https://cdn.lil.org/nft/111k/html/json/v0/${asset.assetId}.json`);
+      return Response.json({ 'collection block': block, attributes: [] });
+    }, catalog);
+    return { ...asset, attributesJson, sha256: sha256Text(attributesJson) };
+  }));
+  mixed.stageTraits(batchId, attributes);
+  while (mixed.stageInventory(batchId, 4096).generationSeeded < 111_111) {}
+  mixed.seal(batchId);
+  assert.equal(reader().pools().some(pool => pool.category === 'html'), false);
+  mixed.activate(batchId, [ready.tokenId]);
+  ops.prepare(`UPDATE ethereum_reveal_deployments SET effective_catalog_version=?,effective_catalog_sha256=?,
+    effective_package_sha256=?,catalog_revision=2,revision=8`).run(target.catalogVersion, target.manifestSha256, packageSha256);
+  const publications = store.claimPublications(Date.now(), 64);
+  store.completePublications(publications.map(job => ({ job, status: 'published' })), Date.now());
+  mixed.finalize(batchId);
+  assert.equal(reader().canonicalMetadata([egg.tokenId])[0].metadataJson, previousEgg.metadataJson);
+  const pools = reader().pools();
+  assert.equal(pools.find(pool => pool.category === 'html')?.available, 1);
+  assert.equal(pools.reduce((sum, pool) => sum + pool.total, 0), 111_111);
+  assert.equal(store.frozen([ready.tokenId])[0].category, 'egg');
+  const claim = ownerHatching.hatch(ready.tokenId);
+  assert.equal(claim.kind, 'hatched');
+  choices.push(pools.filter(pool => pool.category < 'html').reduce((sum, pool) => sum + pool.total, 0), 0);
+  const revealed = freeze(2);
+  assert.notEqual(revealed.image, claim.artwork.image);
+  for (const artwork of [claim.artwork, revealed]) {
+    assert.equal(artwork.category, 'html');
+    assert.match(artwork.image, /^https:\/\/cdn\.lil\.org\/nft\/111k\/html\/[12]\.png$/);
+    assert.equal(artwork.animation_url, artwork.image.replace('.png', '.html'));
+    assert.deepEqual(artwork.aspectRatio, { width: 4, height: 3 });
+    assert.deepEqual(artwork.attributes, [{ trait_type: 'collection block', value: block },
+      { trait_type: 'artist', value: 'Interactive artist' }, { trait_type: 'type', value: 'html' }]);
+    const [canonical] = reader().canonicalMetadata([artwork.tokenId]);
+    assert.equal(JSON.parse(canonical.metadataJson).animation_url, artwork.animation_url);
+  }
+  assert.equal(mixed.verify(batchId).hatched, 1);
+});
 
 test('artist maintenance rolls back a correction that contradicts immutable published credits', async t => {
   const { sql, ledger, reader, scope, current, artists, restart } = await prepareArtistPackage(t);

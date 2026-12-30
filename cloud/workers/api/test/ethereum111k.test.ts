@@ -4538,12 +4538,12 @@ test('metadata and inventory HTTP responses preserve trait number literals', asy
   } finally { f.close(); }
 });
 
-for (const category of ['video', '3d', 'animated'] as const) test(`artwork metadata preserves ${category} media and exact aspect ratios without unsafe URLs`, async () => {
+for (const category of ['video', '3d', 'animated', 'html'] as const) test(`artwork metadata preserves ${category} media and exact aspect ratios without unsafe URLs`, async () => {
   const f = fixture();
   try {
     const directory = category === 'video' ? 'videos' : category;
     const metadata = { name: '1', image: `https://cdn.lil.org/nft/111k/${directory}/1.${category === 'video' ? 'webp' : 'png'}`,
-      animation_url: `https://cdn.lil.org/nft/111k/${directory}/1.${category === '3d' ? 'glb' : 'mp4'}`,
+      animation_url: `https://cdn.lil.org/nft/111k/${directory}/1.${category === '3d' ? 'glb' : category === 'html' ? 'html' : 'mp4'}`,
       aspectRatio: category === 'video' ? { width: 16, height: 9 } : category === 'animated' ? { width: 466, height: 503 } : { width: 1, height: 1 },
       category, revealStatus: 'revealed' as const };
     f.state.metadataValues.set(`${f.env.ETHEREUM_111K_METADATA_BASE_URI}1.json`, metadata);
@@ -4555,6 +4555,10 @@ for (const category of ['video', '3d', 'animated'] as const) test(`artwork metad
     assert.deepEqual(items[0].aspectRatio, metadata.aspectRatio);
     assert.equal(items[0].category, category);
     assert.equal(items[0].revealStatus, 'revealed');
+    if (category === 'html') {
+      f.metadata.fetch = async () => Response.json({ ...metadata, animation_url: 'https://cdn.lil.org/nft/111k/html/2.html' });
+      assert.equal((await f.request(`${paths.metadata}?kind=artwork&displayId=1`)).response.status, 503);
+    }
     f.metadata.fetch = async () => Response.json({ ...metadata, animation_url: 'javascript:alert(1)',
       aspectRatio: { width: -1, height: 9 }, category: 'unknown', revealStatus: true });
     const unsafe = await f.request(`${paths.metadata}?kind=artwork&displayId=1`);

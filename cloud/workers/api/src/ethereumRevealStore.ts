@@ -10,7 +10,7 @@ import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revea
 import { EthereumRevealEnrichmentStore } from './ethereumRevealEnrichmentStore.js';
 import { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
 import type { RevealArtworkReadOptions, RevealOriginUnit } from './ethereumRevealCatalogTypes.js';
-import { buildNewRevealedArtwork, REVEAL_ARTWORK_COUNT, REVEAL_CATEGORIES, revealCategoryCounts, revealDeploymentCatalog,
+import { buildNewRevealedArtwork, REVEAL_ARTWORK_COUNT, revealCategoryCounts, revealDeploymentCatalog,
   revealCrateSize, revealRandomInteger } from './ethereumRevealCatalog.js';
 
 type SqlValue = string | number | null | ArrayBuffer;
@@ -91,7 +91,7 @@ export class EthereumRevealStore {
     const categoryCounts = revealCategoryCounts(revealDeploymentCatalog(deployment));
     this.transaction(() => {
       this.sql.exec('INSERT INTO settings(id,deployment_json) VALUES(1,?)', serialized);
-      for (const category of REVEAL_CATEGORIES) this.sql.exec('INSERT INTO pools(category,total) VALUES(?,?)', category, categoryCounts[category]);
+      for (const [category, count] of Object.entries(categoryCounts)) this.sql.exec('INSERT INTO pools(category,total) VALUES(?,?)', category, count);
     });
   }
 
@@ -112,7 +112,7 @@ export class EthereumRevealStore {
       for (const pool of this.pools()) {
         const count = Math.min(remaining, pool.total - pool.seeded);
         if (!count) continue;
-        const ids = catalog.categories[REVEAL_ASSET_FAMILIES[pool.category]].assetIds;
+        const ids = catalog.categories[REVEAL_ASSET_FAMILIES[pool.category]]!.assetIds;
         if (ids) this.sql.exec(`INSERT INTO free_slots(category,slot,asset_id) SELECT ?,?+key,value FROM json_each(?)`,
           pool.category, pool.seeded, JSON.stringify(ids.slice(pool.seeded, pool.seeded + count)));
         else this.sql.exec(`WITH RECURSIVE ids(id) AS (SELECT ? UNION ALL SELECT id+1 FROM ids WHERE id < ?)

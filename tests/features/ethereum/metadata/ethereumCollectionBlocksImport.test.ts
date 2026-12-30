@@ -10,8 +10,9 @@ import { buildRevealAssetCatalog, exportRevealCatalogHistory, importRevealAssets
 import { encodeRevealCatalog } from '../../../../scripts/ethereum-metadata/revealCatalogHistory.ts';
 import { parseAssetCliArgs } from '../../../../scripts/ethereum-metadata/assetCli.ts';
 import currentDescriptor from '../../../../shared/ethereum/revealCatalog.json';
-import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
-import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
+import { computeRevealCatalogDescriptor, REVEAL_ARTWORK_CATEGORIES, REVEAL_ASSET_FAMILIES } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks,
+  type RevealCollectionBlockLookup } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 
 const ASSETS = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -63,9 +64,9 @@ test('collection block generation preserves labels and deterministically compres
   assert.deepEqual(first.ranges.animated, [[1, 'gifworks']]);
   assert.equal(first.source.sha256, digest(JSON.stringify(sample())));
   const lookup = selectRevealCollectionBlocks(first, first.catalogs[0]);
-  for (const category of ['painting', 'video', '3d', 'animated'] as const) {
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
     let previousEnd = 0;
-    for (const [end, label] of first.ranges[category]) {
+    for (const [end, label] of first.ranges[category] ?? []) {
       assert.equal(lookupRevealCollectionBlock(lookup, category, previousEnd + 1), label);
       assert.equal(lookupRevealCollectionBlock(lookup, category, end), label);
       previousEnd = end;
@@ -74,23 +75,50 @@ test('collection block generation preserves labels and deterministically compres
   }
 });
 
-test('the saved manifest reproduces all collection blocks and every real range boundary', async () => {
-  const source = JSON.parse(await readFile(new URL(`../../../../${ASSETS}/collection-blocks.source.json`, import.meta.url), 'utf8')) as Record<string, [number, number, string]>;
-  const value: unknown = JSON.parse(await readFile(new URL(`../../../../${ASSETS}/collection-blocks.json`, import.meta.url), 'utf8'));
-  validateRevealCollectionBlocks(value);
-  const lookup = selectRevealCollectionBlocks(value, currentDescriptor);
-  assert.ok(lookup);
-  for (const [category, family, extension] of [['painting', 'paintings', 'png'], ['video', 'videos', 'mp4'], ['3d', '3d', 'png'], ['animated', 'animated', 'png']] as const) {
+function assertSourceLabels(source: ReturnType<typeof sample>, lookup: RevealCollectionBlockLookup) {
+  const rows = Object.entries(source);
+  for (const category of REVEAL_ARTWORK_CATEGORIES) {
+    const family = REVEAL_ASSET_FAMILIES[category];
+    const extension = category === 'video' ? 'mp4' : 'png';
     const primaryPath = new RegExp(`^${family}/([1-9]\\d*)\\.${extension}$`);
     let count = 0;
-    for (const [path, entry] of Object.entries(source)) {
+    for (const [path, entry] of rows) {
       const match = primaryPath.exec(path);
       if (!match) continue;
       assert.equal(lookupRevealCollectionBlock(lookup, category, Number(match[1])), entry[2]);
       count++;
     }
-    assert.equal(lookup.counts[category], count);
+    assert.equal(lookup.counts[category] ?? 0, count, category);
   }
+}
+
+test('the saved manifest reproduces all collection blocks and every real range boundary', async () => {
+  const source = JSON.parse(await readFile(new URL(`../../../../${ASSETS}/collection-blocks.source.json`, import.meta.url), 'utf8'));
+  const value: unknown = JSON.parse(await readFile(new URL(`../../../../${ASSETS}/collection-blocks.json`, import.meta.url), 'utf8'));
+  validateRevealCollectionBlocks(value);
+  const lookup = selectRevealCollectionBlocks(value, currentDescriptor);
+  assert.ok(lookup);
+  assertSourceLabels(source, lookup);
+});
+
+test('the first HTML catalog counts each poster once across block boundaries and preserves older lookups', () => {
+  const previous = build();
+  const rows = sample();
+  rows['html/1.png'] = [800, 600, 'First'];
+  rows['html/2.png'] = [800, 600, 'First'];
+  rows['html/2.html'] = rows['html/2.png'];
+  rows['html/3.png'] = [600, 800, 'Second'];
+  const source = JSON.stringify(rows);
+  const next = catalog(rows, '111k-v6');
+  const blocks = buildRevealCollectionBlocks({ source, frozenSource: source, catalog: next, previous });
+  const lookup = selectRevealCollectionBlocks(blocks, computeRevealCatalogDescriptor(next));
+  assert.ok(lookup);
+  assertSourceLabels(rows, lookup);
+  assert.deepEqual(blocks.ranges.html, [[2, 'First'], [3, 'Second']]);
+  assert.equal(lookupRevealCollectionBlock(lookup, 'html', 4), null);
+  const prior = selectRevealCollectionBlocks(blocks, previous.catalogs[0]);
+  assert.ok(prior);
+  assert.equal(lookupRevealCollectionBlock(prior, 'html', 1), null);
 });
 
 test('generation rejects incomplete, malformed and conflicting labels or changed dimensions', () => {

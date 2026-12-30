@@ -193,6 +193,7 @@ export function prepareMixedRelease(input: {
     for (const [category, family] of Object.entries(REVEAL_ASSET_FAMILIES)) {
       if (category === 'egg') continue;
       const media = targetCatalog.categories[family];
+      if (!media) continue;
       const template = media.imagePathTemplate ?? media.pathTemplate;
       for (let ordinal = 1; ordinal <= media.count; ordinal++) {
         const id = media.assetIds?.[ordinal - 1] ?? ordinal;

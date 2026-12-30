@@ -5,14 +5,14 @@ import { isMainnet111kArtistDeployment } from '../../../../shared/ethereum/mainn
 import type { EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
 import { MAX_REVEAL_METADATA_BYTES, REVEAL_ENRICHMENT_VERSION } from '../../../../shared/ethereum/reveal.js';
 import type { EthereumRevealCatalogPage } from './ethereumCatalogRevision.js';
-import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogAssetOrdinal, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { REVEAL_ASSET_FAMILIES, revealCatalogCategories, revealCatalogAssetId, revealCatalogAssetOrdinal, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { lookupRevealCollectionBlock } from '../../../../shared/ethereum/revealCollectionBlocks.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
 import { EthereumOwnerHatchingReader } from './ethereumOwnerHatchingReader.js';
 import { applyRevealAttributePayload } from './ethereumRevealAttributes.js';
-import { buildRevealedArtwork, REVEAL_CATEGORIES as CATEGORIES, REVEAL_ARTWORK_COUNT as TOTAL } from './ethereumRevealCatalog.js';
+import { buildRevealedArtwork, revealCategoryCounts, REVEAL_ARTWORK_COUNT as TOTAL } from './ethereumRevealCatalog.js';
 import type {
   RevealCatalogAssignmentRow as Assignment,
   RevealCanonicalMappingRow as CanonicalMapping,
@@ -47,9 +47,6 @@ function mappedUnit(unit: RevealOriginUnit, assignmentRevision: number, mapping?
     assignmentRevision: Math.max(assignmentRevision, mapping.target_revision) } : { ...unit, assignmentRevision };
 }
 
-export const revealCatalogCounts = (catalog: RevealAssetCatalog): Record<EthereumArtworkCategory, number> => ({ egg: catalog.categories.eggs.count,
-  painting: catalog.categories.paintings.count, video: catalog.categories.videos.count, '3d': catalog.categories['3d'].count,
-  animated: catalog.categories.animated.count });
 export function validateCatalogPageSize(value: number, maximum = 256): void {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error('Invalid catalog page size.');
 }
@@ -62,7 +59,7 @@ export function* scanCanonicalMetadata(reader: EthereumRevealCatalogReader, toke
 }
 
 export class EthereumRevealCatalogReader {
-  private originCounts: { generation: string | null; catalog: RevealAssetCatalog; counts: Record<EthereumArtworkCategory, number> } | undefined;
+  private originCounts: { generation: string | null; catalog: RevealAssetCatalog; counts: ReturnType<typeof revealCategoryCounts> } | undefined;
   private mappingOriginsAvailable: boolean | undefined;
   private mixedAssetsAvailable = false;
   private twinAnnotationsAvailable = false;
@@ -236,37 +233,38 @@ export class EthereumRevealCatalogReader {
     const catalog = generation ? JSON.parse(this.operation(generation).target_manifest_json) as RevealAssetCatalog
       : origin && getRevealCatalog(origin.catalogVersion);
     if (!catalog) throw new Error('Original catalog is unavailable.');
-    this.originCounts = { generation, catalog, counts: revealCatalogCounts(catalog) };
+    this.originCounts = { generation, catalog, counts: revealCategoryCounts(catalog) };
     return this.originCounts;
   }
 
-  originalCounts(): Record<EthereumArtworkCategory, number> {
+  originalCounts() {
     return this.originalInventory().counts;
   }
 
   ordinal(unit: RevealOriginUnit): number {
     const { catalog, counts } = this.originalInventory();
     let offset = 0;
-    for (const category of CATEGORIES) {
+    for (const category of revealCatalogCategories(catalog)) {
       if (unit.category === category) {
         const ordinal = revealCatalogAssetOrdinal(catalog.categories[REVEAL_ASSET_FAMILIES[category]], unit.assetId);
         if (!ordinal) throw new Error('Unknown allocation asset.');
         return offset + ordinal;
       }
-      offset += counts[category];
+      offset += counts[category] ?? 0;
     }
     throw new Error('Unknown allocation unit.');
   }
 
   originPage(index: number, maximum: number) {
     const { catalog, counts } = this.originalInventory();
-    for (const category of CATEGORIES) {
-      if (index >= 1 && index <= counts[category]) {
+    for (const category of revealCatalogCategories(catalog)) {
+      const total = counts[category] ?? 0;
+      if (index >= 1 && index <= total) {
         const pool = catalog.categories[REVEAL_ASSET_FAMILIES[category]];
-        const count = Math.min(maximum, counts[category] - index + 1);
+        const count = Math.min(maximum, total - index + 1);
         return { category, firstId: revealCatalogAssetId(pool, index), lastId: revealCatalogAssetId(pool, index + count - 1), count };
       }
-      index -= counts[category];
+      index -= total;
     }
     throw new Error('Invalid allocation unit.');
   }
@@ -399,8 +397,8 @@ export class EthereumRevealCatalogReader {
       throw new Error('Empty pool rebuild cannot contain mappings or publications.');
     }
     const catalog: RevealAssetCatalog = JSON.parse(operation.target_manifest_json);
-    for (const category of CATEGORIES) {
-      const family = catalog.categories[REVEAL_ASSET_FAMILIES[category]];
+    for (const category of revealCatalogCategories(catalog)) {
+      const family = catalog.categories[REVEAL_ASSET_FAMILIES[category]]!;
       const expectedId = family.assetIds ? "json_extract(?,'$['||f.slot||']')" : 'f.slot+1';
       if (this.sql.exec(`SELECT 1 FROM reveal_catalog_free f WHERE generation=? AND category=? AND
         (origin_category!=category OR origin_asset_id!=asset_id OR slot<0 OR slot>=? OR asset_id IS NOT (${expectedId})) LIMIT 1`,
@@ -608,7 +606,9 @@ export class EthereumRevealCatalogReader {
   }
 
   verifyGeneration(batchId: string): void {
-    const allocation = this.generationAllocationContext(this.operation(batchId));
+    const operation = this.operation(batchId);
+    const expected = revealCatalogCategories(JSON.parse(operation.target_manifest_json) as RevealAssetCatalog);
+    const allocation = this.generationAllocationContext(operation);
     const overrides = revealSlotOverrideTable(this.sql);
     const categories = this.sql.exec<{ category: EthereumArtworkCategory; total: number; distinct_assets: number }>(
       `WITH units AS (SELECT origin_category AS category,origin_asset_id AS asset_id FROM reveal_catalog_free WHERE generation=?
@@ -622,7 +622,7 @@ export class EthereumRevealCatalogReader {
           ORDER BY g.target_revision DESC LIMIT 1))
       SELECT category,COUNT(*) AS total,COUNT(DISTINCT asset_id) AS distinct_assets FROM effective GROUP BY category`,
       batchId, allocation.baseRevision, allocation.targetRevision, batchId).toArray();
-    const target = Object.fromEntries(CATEGORIES.map(category => [category, 0])) as Record<EthereumArtworkCategory, number>;
+    const target = Object.fromEntries(expected.map(category => [category, 0]));
     for (const row of categories) {
       if (!Object.hasOwn(target, row.category) || row.distinct_assets !== row.total) throw new Error('Catalog effective artwork identity is duplicated.');
       target[row.category] = row.total;
@@ -632,7 +632,7 @@ export class EthereumRevealCatalogReader {
       (SELECT MIN(slot) FROM reveal_catalog_free f WHERE f.generation=p.generation AND f.category=p.category) AS minimum,
       (SELECT MAX(slot) FROM reveal_catalog_free f WHERE f.generation=p.generation AND f.category=p.category) AS maximum
       FROM reveal_catalog_pools p WHERE generation=?`, batchId).toArray();
-    if (pools.length !== CATEGORIES.length || pools.some(row => row.total !== target[row.category] || row.seeded !== row.total ||
+    if (pools.length !== expected.length || pools.some(row => row.total !== target[row.category] || row.seeded !== row.total ||
       row.available !== row.free || row.free > 0 && (row.minimum !== 0 || row.maximum !== row.free - 1)) ||
       pools.reduce((sum, row) => sum + row.total, 0) !== TOTAL) throw new Error('Catalog generation counters are inconsistent.');
     const assigned = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM assignments').toArray()[0].count;
@@ -670,6 +670,6 @@ export class EthereumRevealCatalogReader {
       sourceRevision: row.source_revision, targetRevision: row.target_revision, startedAtMs: row.started_at_ms,
       activatedAtMs: row.activated_at_ms, phase: row.phase, total: row.mapping_count, mapped: progress.mapped,
       metadataStaged: progress.staged, generationSeeded: row.seeded, frozen: row.frozen_count, ...publications,
-      ...(row.mode === 'empty-rebuild' ? { mode: row.mode, categoryCounts: revealCatalogCounts(JSON.parse(row.target_manifest_json) as RevealAssetCatalog) } : {}) };
+      ...(row.mode === 'empty-rebuild' ? { mode: row.mode, categoryCounts: revealCategoryCounts(JSON.parse(row.target_manifest_json) as RevealAssetCatalog) } : {}) };
   }
 }

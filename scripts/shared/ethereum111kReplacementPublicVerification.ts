@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { ethereumMetadataBaseUri } from '../../shared/ethereum/config.ts';
-import { isEthereumMetadataImage } from '../../shared/ethereum/metadataImage.ts';
+import { isEthereumHtmlMedia, isEthereumMetadataImage } from '../../shared/ethereum/metadataImage.ts';
 import { validateRevealAssetCatalog } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { requireRevealHtmlFrame, requireRevealHtmlHeaderExposure } from '../../shared/ethereum/revealMediaPreflight.ts';
 import descriptor from '../../shared/ethereum/revealCatalog.json';
 import catalog from '../ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
 import { loadMetadataTemplates, sha256 } from '../ethereum-metadata/catalog.ts';
@@ -10,7 +11,7 @@ import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 
 type Scope = { chainId: number; metadataBaseUri: string };
 type Options = { fetch?: typeof fetch; wait?: (ms: number) => Promise<void>; onVerified?: (file: string) => Promise<void> };
-type Media = { url: string; kind: 'image' | 'animation' };
+type Media = { url: string; kind: 'image' | 'animation' | 'html' };
 const ORIGIN = 'https://mons.shop';
 const HASH = /^[a-f0-9]{64}$/;
 
@@ -33,7 +34,7 @@ async function mediaRoots(): Promise<URL[]> {
   return [...new Set(roots)].map(root => new URL(root));
 }
 
-function mediaUrl(value: unknown, kind: Media['kind'], roots: URL[]): Media {
+function mediaUrl(value: unknown, kind: 'image' | 'animation', roots: URL[]): Media {
   if (!isEthereumMetadataImage(value) || !value.startsWith('https://') || /[\\%\u0000-\u0020\u007f]/.test(value)) throw new Error('Replacement metadata contains an unsafe media URL.');
   const url = new URL(value);
   if (url.href !== value || url.username || url.password || url.port || url.search || url.hash
@@ -58,7 +59,12 @@ function metadataMedia(value: unknown, roots: URL[]): Media[] {
     if (!ratio || typeof ratio !== 'object' || !Number.isSafeInteger(ratio.width) || !Number.isSafeInteger(ratio.height)
       || ratio.width! < 1 || ratio.height! < 1) throw new Error('Invalid public replacement metadata aspect ratio.');
   }
-  return [mediaUrl(row.image, 'image', roots), ...(row.animation_url === undefined ? [] : [mediaUrl(row.animation_url, 'animation', roots)])];
+  const poster = mediaUrl(row.image, 'image', roots);
+  if (row.category === 'html') {
+    if (!isEthereumHtmlMedia(row.image, row.animation_url)) throw new Error('Invalid public replacement HTML artwork pair.');
+    return [poster, { url: row.animation_url, kind: 'html' }];
+  }
+  return [poster, ...(row.animation_url === undefined ? [] : [mediaUrl(row.animation_url, 'animation', roots)])];
 }
 
 async function concurrent<T>(items: readonly T[], work: (value: T) => Promise<void>): Promise<void> {
@@ -146,10 +152,15 @@ export async function read111kReplacementPublicSamples(scope: Scope, expected: R
     try {
       const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
       const validType = item.kind === 'image' ? type.startsWith('image/')
+        : item.kind === 'html' ? type === 'text/html'
         : /\.gif$/i.test(item.url) ? type === 'image/gif'
         : item.url.endsWith('.glb') ? ['model/gltf-binary', 'application/octet-stream'].includes(type) : type === 'video/mp4';
       const length = response.headers.get('content-length');
       if (!validType || length !== null && (!/^\d+$/.test(length) || Number(length) <= 0)) throw new Error(`Public replacement media is unavailable or has invalid headers: ${item.url}`);
+      if (item.kind === 'html') {
+        requireRevealHtmlFrame(response.headers, item.url, ORIGIN);
+        requireRevealHtmlHeaderExposure(response.headers);
+      }
     } finally { await cancelResponseBody(response); }
   }));
 }

@@ -8,12 +8,13 @@ import { getMainnet111kArtists, type Mainnet111kArtistLookup, isMainnet111kArtis
 import { lookupRevealCollectionBlock, type RevealCollectionBlockLookup } from '../../../../shared/ethereum/revealCollectionBlocks.js';
 import { bundledRevealOrigin, revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 
-export function revealCategoryCounts(catalog: { categories: Record<'eggs' | 'paintings' | 'videos' | '3d' | 'animated', { count: number }> }) { return {
+export function revealCategoryCounts(catalog: RevealAssetCatalog) { return {
   egg: catalog.categories.eggs.count,
   painting: catalog.categories.paintings.count,
   video: catalog.categories.videos.count,
   '3d': catalog.categories['3d'].count,
   animated: catalog.categories.animated.count,
+  ...(catalog.categories.html && { html: catalog.categories.html.count }),
 } as const; }
 
 export function revealDeploymentCatalog(deployment: Pick<EthereumRevealDeployment, 'catalogVersion' | 'effectiveCatalogVersion' | 'effectiveCatalogSha256'>): RevealAssetCatalog {
@@ -35,7 +36,6 @@ export function isSupportedRevealDeployment(deployment: EthereumRevealDeployment
   return Boolean(getRevealCatalog(deployment.effectiveCatalogVersion ?? deployment.catalogVersion, deployment.effectiveCatalogSha256 ?? undefined));
 }
 export const REVEAL_ARTWORK_COUNT = ethereumItemDisplayIdMaximum('artwork');
-export const REVEAL_CATEGORIES = ['egg', 'painting', 'video', '3d', 'animated'] as const;
 const collectionBlockLookups = new WeakMap<RevealAssetCatalog, RevealCollectionBlockLookup | null>();
 
 export function revealCrateSize(crateTokenId: string): number {
