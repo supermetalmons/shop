@@ -35,7 +35,7 @@ the resulting catalog before registration. For an existing deployment, use mixed
 
 Each registered chain/contract has an independent 111111-asset pool and permanently owns one metadata prefix. The first mainnet deployment already owns the clean `111k/` root under internal ID `mainnet-v1`; follow the [mainnet operations and recovery guide](111k_mainnet.md) for that registered collection. Other new prefixes are `111k-sepolia/<deploymentId>/` and `111k/<deploymentId>/`; retired identities continue to reserve their prefixes after testnet data is purged. Deployment IDs are globally unique across networks. A dedicated URI suffix must equal its deployment ID; the mainnet root retains its ID only in the registry and release manifest. Choose a new ID for each replacement and keep its identity in one manifest throughout registration, status checks, and activation. The [testnet guide](111k_testnet.md) records the current deployment. Never reuse a registered prefix for a replacement contract. Apply OPS migrations before publication or reveal operations.
 
-The relic collection contains 344984 metadata objects, including relic tokens 117172–117189 and terminal relic receipts 3000001–3000018. Every relic receipt uses `https://cdn.lil.org/nft/111k/placeholder.png`. Publish the complete collection to each replacement prefix before deployment and registration; a selected-object preview cannot qualify. New relic publications use `https://cdn.lil.org/nft/111k/relics/1.png` through `18.png`. Registered live relics can migrate through the [dedicated image maintenance procedure](111k_metadata.md#updating-live-relic-images); frozen publication records retain their original image URLs. Owner allocation reserves relic crate supply before sales; claiming does not change the reserved supply. Opening a relic creates 111 ordinary crates, so the artwork reveal pool and receipt assignments retain their existing sizes and behavior.
+The relic collection contains 344984 metadata objects, including relic tokens 117172–117189 and terminal relic receipts 3000001–3000018. Every relic receipt uses `https://cdn.lil.org/nft/111k/placeholder.png`. Publish the complete collection to each replacement prefix before deployment and registration; a selected-object preview cannot qualify. New relic publications use `https://cdn.lil.org/nft/111k/relics/1.png` through `18.png`. See [relic metadata verification](111k_metadata.md#relic-metadata-verification) for the completed image and name updates. Owner allocation reserves relic crate supply before sales; claiming does not change the reserved supply. Opening a relic creates 111 ordinary crates, so the artwork reveal pool and receipt assignments retain their existing sizes and behavior.
 
 For a fresh prefix, publish and verify the complete generated, validated placeholder collection. Set the deployment ID once and derive its prefix. Do not rerun an upload after that prefix is registered:
 
@@ -327,7 +327,7 @@ Keep assignments, raw observations and operation journals private.
 
 ### Historical cutoff migration
 
-Before the first rollout, stop starting legacy operator jobs on **mainnet and active Sepolia**. Keep sales, reveals and holder claims online. Compare outstanding ordinary claims with free non-egg inventory and resolve any existing shortfall.
+New allocation writes use [mixed allocation](#mixed-allocation) exclusively. Historical owner batches support status and verification, and the holder claim API remains active. When restoring an older deployment, check for unfinished operations on **mainnet and active Sepolia**. Keep sales, reveals and holder claims online. Compare outstanding ordinary claims with free non-egg inventory and resolve any existing shortfall.
 
 - Check the registry update pointer and latest cutoff coordinator journal. Resolve unactivated cutoffs and finish publication, observation and cleanup for activated cutoffs under the old Worker.
 - Check each deployment’s coordinator for unfinished standalone owner batches. If `owner_hatching_preparations` exists, run this read-only count in its SQLite ledger:
@@ -343,33 +343,40 @@ Before the first rollout, stop starting legacy operator jobs on **mainnet and ac
 
 `ethereum:catalog-history inspect|verify --bundle DIR` verifies a frozen historical cutoff bundle. Add `--deployment-id ID --expected-revision N` to inspect or verify the original deployment. `ethereum:owner-hatch-history status|verify` takes the historical deployment, batch and original revision (`verify` requires `--write` to advance its audit cursor). Use the mixed command and the original release journal for the November v10 batch. Its frozen archive can also be rehearsed locally with `npm run ethereum:mixed-allocation -- rehearse --bundle releases/111k-catalog-v10`. Existing claims continue on the same holder API.
 
-## Online mainnet duplicate painting correction
+<a id="online-mainnet-duplicate-painting-correction"></a>
 
-The [reviewed definition](../../releases/111k-mainnet-duplicate-correction-2026-11-19/definition.json) binds the duplicate groups, keeper preference, eligible egg media and mainnet v10 deployment. Each group lists the highest-resolution painting first, breaking ties by lowest ID. A revealed or committed copy takes precedence. Only surplus free painting slots can move. The private ledger draws one unused egg per exchanged slot. This is an allocation correction within the existing catalog.
+## Mainnet duplicate painting correction
 
-Use the private maintenance service from the reviewed Worker release. Run the API deployment gate and allow the Durable Object code update interval before applying. Keep the collection active. Obtain the registry revision with a scoped status read. Use the same private journal and original revision across retries.
+The [completed correction](../../releases/111k-mainnet-duplicate-correction-2026-11-19/README.md)
+exchanged 268 free painting slots for eggs. Keep the committed slot overrides,
+correction ledger, original journal and catalog identity. Later catalog
+expansions must continue resolving the corrected slots.
+
+Use the historical commands to inspect or verify the recorded operation.
 
 ```sh
 npm run ethereum:duplicate-correction -- inspect --deployment-id mainnet-v1
-npm run ethereum:duplicate-correction -- apply --deployment-id mainnet-v1 --expected-revision "$revision" --journal "$journal" --write
-npm run ethereum:duplicate-correction -- verify --deployment-id mainnet-v1 --journal "$journal"
+npm run ethereum:duplicate-correction -- verify --deployment-id mainnet-v1
 ```
 
-The atomic exchange uses the then-current free inventory and owner commitments. A conflicting unresolved reservation leaves the pool intact for a retry after it settles. After a committed exchange resume the same journal forward; subsequent Workers must understand the stored slot replacements. Check healthy public reads across the five-minute scheduler interval, verify again, and retain aggregate counts, the definition digest, frozen painting identity proof and application version. Selected egg identities and assignments stay private.
+Supply `--journal "$journal"` to check the original private journal as well.
+The service no longer accepts requests to change assignments.
 
 ## Mainnet twin metadata
 
-The November 2026 amendment marks published NFTs from the reviewed duplicate painting groups. Within a group with at least two published copies, the lowest numeric ERC-721 token ID gets `{"trait_type":"good twin","value":true}`. Each other published copy gets `{"trait_type":"evil twin","value":true}`. Singletons and unopened inventory keep their existing metadata.
+The [completed amendment](../../releases/111k-mainnet-twin-traits-2026-11-19/README.md)
+added boolean traits to 94 already published NFTs in 47 pairs. Within each
+pair the lower numeric ERC-721 token ID carries `good twin` and the other
+carries `evil twin`. Keep these annotations when reading or enriching metadata.
 
-The manifest belongs in `.operations/`. It freezes the reviewed token/painting identities, role, original CDN SHA-256 and ETag, plus the original registry revision. Deploy boolean-compatible readers and the private maintenance operation before preparing the cohort. Keep sales, reveals and holder claims active. The ledger validates group membership and role order against the confirmed painting correction, then records the canonical amendment and publishes only those documents using conditional writes.
+Use the original private manifest in `.operations/` to verify the frozen
+cohort and its published metadata. Keep individual records and source
+documents private.
 
 ```sh
 npm run ethereum:twin-metadata -- inspect --manifest "$manifest"
-npm run ethereum:twin-metadata -- apply --manifest "$manifest" --write
 npm run ethereum:twin-metadata -- verify --manifest "$manifest"
 ```
-
-Resume an interrupted publication with the same manifest. Verification checks every target in storage. Compare each public CDN document with the frozen original plus its one appended boolean, check the scoped metadata API and singleton controls, and repeat after the scheduler interval. Keep individual token records and source documents in the private operations directory.
 
 ## Mainnet artwork artist credits
 

@@ -25,7 +25,7 @@ export default {
     name: `pre111k-access-${name}`, main, compatibility_date: production.compatibility_date,
     compatibility_flags: production.compatibility_flags, ratelimits: production.ratelimits,
     vars: { ...production.vars, ETHEREUM_PRE111K_MAINNET_CONTRACT_ADDRESS: '', ETHEREUM_PRE111K_SEPOLIA_CONTRACT_ADDRESS: '',
-      ETHEREUM_PRE111K_MAINNET_ENABLED: 'true', ETHEREUM_PRE111K_MAINNET_PRICE_WEI: 'invalid',
+      ETHEREUM_PRE111K_MAINNET_PRICE_WEI: 'invalid',
       ETHEREUM_PRE111K_SEPOLIA_PRICE_WEI: '1700000000000001',
       ETHEREUM_PRE111K_ACCESS_CODES: name === 'configured' ? '["RUNTIMEONE","RUNTIMETWO"]' : '' },
   } })) });

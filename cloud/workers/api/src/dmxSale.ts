@@ -128,10 +128,8 @@ async function handleSale({ request, env, dependencies, metrics }: WorkerRouteCo
     const value = cache && env.ETHEREUM_PUBLIC_READ_CACHE_ENABLED !== 'false'
       ? validatedResult(route, undefined, await readCached(cache.getByName(dmxSaleCacheName(base)).dmxSaleConfig(chainId), signal))
       : await withEthereumReadProvider(context, selected => readDmxSaleConfig(selected, base, env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH));
-    if (storefrontRequest && value.controllerAddress && value.controllerAddress !== controllerAddress) {
-      const visible = await env.OPS_DB.prepare('SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?')
-        .bind(value.controllerAddress).first<number>('visible');
-      if (visible !== 1) return apiResponse(route, undefined, { ...base, v3: undefined, controllerAddress: null, storefrontVisible: false });
+    if (chainId === 1 && (value.controllerAddress !== controllerAddress || value.v3 !== base.v3)) {
+      throw new EthereumApiError('failed-precondition', 'DMX sale configuration does not match the active controller.');
     }
     const stripe = dmxStripeProduct(env, chainId);
     return apiResponse(route, undefined, { ...value, ...(storefrontRequest && { storefrontVisible: true }),

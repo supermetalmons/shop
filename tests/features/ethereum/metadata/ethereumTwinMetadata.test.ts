@@ -14,18 +14,17 @@ const result = (phase: TwinMetadataMaintenanceResult['phase'], published: number
   published, registryRevision: 15, catalogRevision: 3, checked: 0, next: null,
 });
 
-test('resuming twin publication preserves the cohort and verifies every page without writes', async () => {
-  const calls: string[] = [];
-  const applied = await runTwinMetadata('apply', cohort, async request => {
-    calls.push(request.action);
-    assert.equal(request.rows, undefined);
-    return request.action === 'inspect' ? result('publishing', 1) : result('complete', 3);
+test('historical twin inspection and verification send no private rows and check every page', async () => {
+  const state = await runTwinMetadata('inspect', cohort, async request => {
+    assert.equal(request.action, 'inspect');
+    assert.equal('rows' in request, false);
+    return result('complete', 3);
   });
-  assert.equal(applied.published, 3);
-  assert.deepEqual(calls, ['inspect', 'advance']);
+  assert.equal(state.published, 3);
   const offsets: number[] = [];
   const verified = await runTwinMetadata('verify', cohort, async request => {
     assert.equal(request.action, 'verify');
+    assert.equal('rows' in request, false);
     offsets.push(request.after!);
     return { ...result('complete', 3), checked: request.after === 0 ? 2 : 1, next: request.after === 0 ? 2 : null };
   });

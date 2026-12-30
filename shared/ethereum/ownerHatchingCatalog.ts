@@ -102,14 +102,6 @@ export function getOwnerHatchingGrail(category: EthereumArtworkCategory, assetId
   return category === 'animated' ? byId.get(assetId) : undefined;
 }
 
-export function getStandaloneOwnerHatchingBatch(sourceSha256: string | undefined) {
-  const batch = supplement.batches.find(value => value.source.sha256 === sourceSha256);
-  if (batch && 'allocation' in batch && batch.allocation === 'mixed') {
-    throw new Error('This source requires mixed allocation.');
-  }
-  return batch;
-}
-
 export function requireOrdinaryCatalogTarget(chainId: number, target: RevealAssetCatalogDescriptor): void {
   if (chainId === 1 && validatedCatalog.batches.some(batch => batch.allocation === 'mixed' && sameRevealCatalog(batch.target, target))) {
     throw new Error('This mainnet catalog requires mixed allocation.');

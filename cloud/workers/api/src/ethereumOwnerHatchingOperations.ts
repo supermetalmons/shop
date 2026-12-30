@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
-import { getStandaloneOwnerHatchingBatch, ownerHatchingCatalogSha256 } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
+import type { MixedAllocationMaintenanceRequest } from '../../../../shared/ethereum/mixedAllocationMaintenance.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
-import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
+import { parseHistoricalOwnerHatchingRequest, redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 import { mixedAllocationCounts, mixedAllocationHash } from '../../../../shared/ethereum/revealMixedAllocation.js';
 import { validateRevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
@@ -18,11 +18,20 @@ import { hasHatchVerificationPass, MixedHatchVerification, type HatchVerificatio
 import type { EthereumOwnerHatchingReader } from './ethereumOwnerHatchingReader.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 
-type SavedRequest = OwnerHatchingMaintenanceRequest & { mixedReleaseSha256?: string; ordinaryCount?: number };
-type OperationIdentity = Pick<OwnerHatchingMaintenanceRequest, 'deploymentId' | 'expectedRevision' | 'batchId'>;
+type OperationIdentity = Omit<OwnerHatchingMaintenanceRequest, 'action'>;
+type OperationRequest = OperationIdentity & { action: Exclude<MixedAllocationMaintenanceRequest['action'], 'cancel'> };
+type SavedRequest = OperationIdentity & {
+  action: 'begin';
+  sourceSha256: string;
+  readyCount: number;
+  mixedReleaseSha256?: string;
+  ordinaryCount?: number;
+  grailIds?: number[];
+  freshEggIds?: number[];
+};
 
 function targetCount(request: SavedRequest): number {
-  return request.mixedReleaseSha256 ? request.readyCount! - (request.ordinaryCount ?? request.freshEggIds?.length ?? 0) : request.grailIds!.length;
+  return request.mixedReleaseSha256 ? request.readyCount - (request.ordinaryCount ?? request.freshEggIds?.length ?? 0) : request.grailIds!.length;
 }
 
 function serializeBegin(request: SavedRequest): string {
@@ -53,7 +62,7 @@ export function ownerHatchingProgress(deploymentId: string, row: Preparation, re
   activation: Pick<Activation, 'checked' | 'selected'> | undefined, staged: number): OwnerHatchingMaintenanceResult {
   const request = JSON.parse(row.request_json) as SavedRequest;
   const prepared = reader.batchStatus(row.batch_id);
-  return { deploymentId, batchId: row.batch_id, phase: row.phase, readyCount: request.readyCount!,
+  return { deploymentId, batchId: row.batch_id, phase: row.phase, readyCount: request.readyCount,
     grailCount: targetCount(request), candidates: row.candidates, scanned: row.scanned, total: row.total, staged,
     activationChecked: activation?.checked ?? 0, activationSelected: prepared?.readyCount ?? activation?.selected ?? 0,
     published: prepared?.published ?? 0, hatched: prepared?.hatched ?? 0,
@@ -68,36 +77,39 @@ export class EthereumOwnerHatchingOperations {
   private readonly verification?: MixedHatchVerification;
 
   constructor(private readonly options: Options, private readonly mixed?: MixedAllocationInput) {
-    if (mixed) {
-      validateRevealAssetCatalog(mixed.targetCatalog, mixed.definition.target);
-      this.mixedReleaseSha256 = mixedAllocationHash(mixed.definition);
-    }
+    if (!mixed) return;
+    validateRevealAssetCatalog(mixed.targetCatalog, mixed.definition.target);
+    this.mixedReleaseSha256 = mixedAllocationHash(mixed.definition);
     this.verification = options.transaction(() => {
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_preparations (
         batch_id TEXT PRIMARY KEY,request_json TEXT NOT NULL,block_number INTEGER NOT NULL,block_hash TEXT NOT NULL,
         total INTEGER NOT NULL,scanned INTEGER NOT NULL DEFAULT 0,catalog_revision INTEGER NOT NULL,
         phase TEXT NOT NULL DEFAULT 'scanning',candidates INTEGER NOT NULL DEFAULT 0,
         verification_cursor TEXT,verification_passes INTEGER NOT NULL DEFAULT 0,observation_until_ms INTEGER)`);
-      if (mixed && !options.sql.exec("SELECT 1 FROM pragma_table_info('owner_hatching_preparations') WHERE name='verification_hatched'").toArray().length) {
+      if (!options.sql.exec("SELECT 1 FROM pragma_table_info('owner_hatching_preparations') WHERE name='verification_hatched'").toArray().length) {
         options.sql.exec('ALTER TABLE owner_hatching_preparations ADD COLUMN verification_hatched INTEGER');
       }
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_candidates (
         batch_id TEXT NOT NULL REFERENCES owner_hatching_preparations(batch_id),token_id TEXT NOT NULL,
         PRIMARY KEY(batch_id,token_id))`);
-      options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_trait_staging (
-        batch_id TEXT NOT NULL REFERENCES owner_hatching_preparations(batch_id),asset_id INTEGER NOT NULL,
-        attributes_json TEXT NOT NULL,PRIMARY KEY(batch_id,asset_id))`);
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_activation (
         batch_id TEXT PRIMARY KEY REFERENCES owner_hatching_preparations(batch_id),
         block_number INTEGER NOT NULL,block_hash TEXT NOT NULL,checked INTEGER NOT NULL DEFAULT 0,selected INTEGER NOT NULL DEFAULT 0)`);
       options.sql.exec(`CREATE TABLE IF NOT EXISTS owner_hatching_activation_candidates (
         batch_id TEXT NOT NULL REFERENCES owner_hatching_activation(batch_id),position INTEGER NOT NULL,token_id TEXT NOT NULL,
         live INTEGER CHECK(live IN (0,1)),PRIMARY KEY(batch_id,position),UNIQUE(batch_id,token_id))`);
-      return mixed ? new MixedHatchVerification(options.sql) : undefined;
+      return new MixedHatchVerification(options.sql);
     });
   }
 
+  private hasTable(name: string): boolean {
+    return this.options.sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", name).toArray().length > 0;
+  }
+
   private read(batchId: string): Preparation {
+    if (!this.mixed && !this.hasTable('owner_hatching_preparations')) {
+      throw new Error('Unknown owner hatching batch.');
+    }
     const row = this.options.sql.exec<Preparation>('SELECT * FROM owner_hatching_preparations WHERE batch_id=?', batchId).toArray()[0];
     if (!row) throw new Error('Unknown owner hatching batch.');
     return row;
@@ -123,24 +135,35 @@ export class EthereumOwnerHatchingOperations {
     const row = this.read(batchId);
     const request = JSON.parse(row.request_json) as SavedRequest;
     const staged = this.mixed ? this.options.store.catalogUpdate.mixed.status(batchId).metadataStaged
-      : row.phase === 'complete' ? targetCount(request) : this.options.sql.exec<{ count: number }>(
-      'SELECT COUNT(*) AS count FROM owner_hatching_trait_staging WHERE batch_id=?', batchId).toArray()[0].count;
+      : row.phase === 'complete' ? targetCount(request)
+      : this.hasTable('owner_hatching_trait_staging') ? this.options.sql.exec<{ count: number }>(
+        'SELECT COUNT(*) AS count FROM owner_hatching_trait_staging WHERE batch_id=?', batchId).toArray()[0].count : 0;
     return ownerHatchingProgress(deployment.deploymentId, row, this.options.store.catalogUpdate.ownerHatching.reader,
       this.activation(batchId), staged);
   }
 
-  async run(deployment: EthereumRevealDeployment, request: OwnerHatchingMaintenanceRequest): Promise<OwnerHatchingMaintenanceResult> {
+  async run(deployment: EthereumRevealDeployment, request: OperationRequest): Promise<OwnerHatchingMaintenanceResult> {
     if (request.deploymentId !== deployment.deploymentId || this.mixed && this.mixed.batchId !== request.batchId) {
       throw new Error('Owner hatching deployment or batch does not match.');
     }
+    if (!this.mixed) {
+      const historical = parseHistoricalOwnerHatchingRequest(request);
+      const row = this.read(historical.batchId);
+      const saved = this.originalRequest(row, historical);
+      if (historical.action === 'verify') {
+        await this.options.requireCurrent();
+        await this.verify(deployment, this.read(historical.batchId), saved);
+      }
+      return this.status(deployment, historical.batchId);
+    }
     if (request.action === 'begin') {
-      if (this.mixed && Object.keys(request).some(key => !['action', 'batchId', 'expectedRevision', 'deploymentId'].includes(key))) {
+      if (Object.keys(request).some(key => !['action', 'batchId', 'expectedRevision', 'deploymentId'].includes(key))) {
         throw new Error('Mixed allocation derives its rewards from the frozen release.');
       }
-      await this.begin(deployment, this.mixed ? { ...request, mixedReleaseSha256: this.mixedReleaseSha256,
+      await this.begin(deployment, { ...request, action: 'begin', mixedReleaseSha256: this.mixedReleaseSha256,
         sourceSha256: this.mixed.definition.sourceSha256, readyCount: mixedAllocationCounts(this.mixed.definition).readyCount,
         ...(this.mixed.definition.version === 2 ? { ordinaryCount: this.mixed.definition.ordinaryCount } : {}),
-      } : request);
+      }, this.mixed);
     }
     let row = this.read(request.batchId);
     const saved = this.originalRequest(row, request);
@@ -152,35 +175,32 @@ export class EthereumOwnerHatchingOperations {
     }
     if (row.phase === 'cancelled') throw new Error('This mixed allocation was cancelled.');
     if (request.action === 'verify') await this.verify(deployment, row, saved);
-    if (request.action === 'refresh-scan') await this.refreshScan(deployment, row, saved.readyCount!);
+    if (request.action === 'refresh-scan') await this.refreshScan(deployment, row, saved.readyCount);
     if (request.action === 'refresh-activation') await this.refreshActivation(deployment, row);
     if (request.action === 'complete' && row.phase === 'complete') this.enrichmentPending(this.status(deployment, request.batchId));
     if (row.phase !== 'complete') {
       if (request.action === 'scan') await this.scan(deployment, row);
-      if (request.action === 'stage') await this.stage(row, saved);
+      if (request.action === 'stage') await this.stage(row, saved, this.mixed);
       if (request.action === 'activate') await this.activate(deployment, row, saved);
       if (request.action === 'complete') {
         row = this.read(request.batchId);
         const status = this.status(deployment, request.batchId);
-        if (this.verification && row.verification_passes >= 2 && this.needsMixedVerification(row, status)) {
+        if (row.verification_passes >= 2 && this.needsMixedVerification(row, status)) {
           this.options.sql.exec("UPDATE owner_hatching_preparations SET verification_cursor='0' WHERE batch_id=?", row.batch_id);
           await this.options.wake();
           return this.status(deployment, request.batchId);
         }
-        if (this.mixed && row.verification_passes >= 2 && row.verification_cursor !== null) return status;
+        if (row.verification_passes >= 2 && row.verification_cursor !== null) return status;
         if (row.verification_passes < 2 || row.verification_cursor !== null || row.observation_until_ms === null ||
           Date.now() < row.observation_until_ms || status.published !== status.readyCount || status.conflicts || status.retrying ||
           status.pendingEnrichment || status.failedEnrichment) {
           throw new Error('Owner hatching requires complete publication, trait enrichment and two verification passes separated by a scheduler interval.');
         }
-        if (this.mixed) {
-          const updates = this.options.store.catalogUpdate;
-          updates.mixed.finalize(request.batchId);
-          if (updates.prune(request.batchId).remaining) return status;
-        }
+        const updates = this.options.store.catalogUpdate;
+        updates.mixed.finalize(request.batchId);
+        if (updates.prune(request.batchId).remaining) return status;
         this.options.transaction(() => {
           this.options.sql.exec('DELETE FROM owner_hatching_candidates WHERE batch_id=?', request.batchId);
-          this.options.sql.exec('DELETE FROM owner_hatching_trait_staging WHERE batch_id=?', request.batchId);
           this.options.sql.exec('DELETE FROM owner_hatching_activation_candidates WHERE batch_id=?', request.batchId);
           this.options.sql.exec("UPDATE owner_hatching_preparations SET phase='complete' WHERE batch_id=?", request.batchId);
         });
@@ -191,7 +211,7 @@ export class EthereumOwnerHatchingOperations {
 
   private originalRequest(row: Preparation, identity: OperationIdentity): SavedRequest {
     const saved: SavedRequest = JSON.parse(row.request_json);
-    if (saved.deploymentId !== identity.deploymentId || saved.expectedRevision !== identity.expectedRevision ||
+    if (saved.deploymentId !== identity.deploymentId || saved.batchId !== identity.batchId || saved.expectedRevision !== identity.expectedRevision ||
       saved.mixedReleaseSha256 !== this.mixedReleaseSha256) {
       throw new Error('Resume owner hatching with its original operation identity.');
     }
@@ -222,24 +242,23 @@ export class EthereumOwnerHatchingOperations {
     });
   }
 
-  private async begin(deployment: EthereumRevealDeployment, request: SavedRequest): Promise<void> {
+  private async begin(deployment: EthereumRevealDeployment, request: SavedRequest, release: MixedAllocationInput): Promise<void> {
     const serialized = serializeBegin(request);
     const alreadyPrepared = () => {
       const previous = this.options.sql.exec<Pick<Preparation, 'request_json'>>(
         'SELECT request_json FROM owner_hatching_preparations WHERE batch_id=?', request.batchId).toArray()[0];
       if (!previous) return false;
       const frozen = JSON.parse(previous.request_json) as SavedRequest;
-      if (serializeBegin(frozen) !== serializeBegin({ ...request, catalogSha256: frozen.catalogSha256 }) ||
-        request.catalogSha256 !== frozen.catalogSha256 && request.catalogSha256 !== ownerHatchingCatalogSha256) {
+      if (serializeBegin(frozen) !== serialized) {
         throw new Error('Owner hatching batch inputs changed.');
       }
       return true;
     };
     if (alreadyPrepared()) return;
     const updates = this.options.store.catalogUpdate;
-    const predecessor = this.mixed?.definition.predecessor ?? this.ownerSupplementPredecessor(request);
+    const predecessor = release.definition.predecessor;
     const effective = updates.reader.effectiveCatalog();
-    if (!effective || !this.mixed && !effective.generation || predecessor.catalogVersion !== effective.catalogVersion ||
+    if (!effective || predecessor.catalogVersion !== effective.catalogVersion ||
       predecessor.manifestSha256 !== effective.manifestSha256) throw new Error('Owner hatching requires its catalog predecessor.');
     await this.options.requireCurrent(request.expectedRevision);
     const captured = request.readyCount === 0 ? { blockNumber: 0, blockHash: '', total: 0 } : await this.scanSnapshot(deployment);
@@ -247,23 +266,11 @@ export class EthereumOwnerHatchingOperations {
     this.options.transaction(() => {
       if (alreadyPrepared()) return;
       if (updates.reader.effectiveCatalog()?.catalogRevision !== effective.catalogRevision) throw new Error('Catalog changed during owner hatching preparation.');
-      if (this.mixed) updates.mixed.begin(this.mixed);
+      updates.mixed.begin(release);
       this.options.sql.exec(`INSERT INTO owner_hatching_preparations(batch_id,request_json,block_number,block_hash,total,catalog_revision,phase)
         VALUES(?,?,?,?,?,?,?)`, request.batchId, serialized, captured.blockNumber, captured.blockHash, captured.total, effective.catalogRevision,
         request.readyCount === 0 ? 'staging' : 'scanning');
     });
-  }
-
-  private ownerSupplementPredecessor(request: OwnerHatchingMaintenanceRequest) {
-    const updates = this.options.store.catalogUpdate;
-    const source = getStandaloneOwnerHatchingBatch(request.sourceSha256);
-    if (!source || request.catalogSha256 !== ownerHatchingCatalogSha256 ||
-      request.grailIds!.some(id => !source.artworks.some(asset => asset.assetId === id) ||
-        updates.ownerHatching.reader.reservedGrail({ category: 'animated', assetId: id })) ||
-      request.freshEggIds!.some(id => !updates.reader.freshOwnerEggAvailable(id))) {
-      throw new Error('Owner hatching catalog or fresh egg inventory does not match.');
-    }
-    return source.predecessor;
   }
 
   private async scan(deployment: EthereumRevealDeployment, row: Preparation): Promise<void> {
@@ -296,7 +303,7 @@ export class EthereumOwnerHatchingOperations {
 
   private canRefreshScan(row: Preparation, count: number): boolean {
     if (row.phase === 'scanning') return true;
-    if (!this.mixed || row.scanned !== row.total) return false;
+    if (row.scanned !== row.total) return false;
     if (row.phase === 'staging') return row.candidates < count;
     if (row.phase !== 'activating') return false;
     const unchecked = this.options.sql.exec(`SELECT 1 FROM owner_hatching_candidates c
@@ -323,29 +330,9 @@ export class EthereumOwnerHatchingOperations {
     });
   }
 
-  private async stage(row: Preparation, request: OwnerHatchingMaintenanceRequest): Promise<void> {
+  private async stage(row: Preparation, request: SavedRequest, release: MixedAllocationInput): Promise<void> {
     if (row.phase !== 'staging') return;
-    if (row.candidates < request.readyCount!) throw new Error('The frozen snapshot has too few eligible eggs; no allocation was made.');
-    if (this.mixed) return this.stageMixed(row, this.mixed);
-    const staged = new Set(this.options.sql.exec<{ asset_id: number }>(
-      'SELECT asset_id FROM owner_hatching_trait_staging WHERE batch_id=?', row.batch_id).toArray().map(value => value.asset_id));
-    const remaining = request.grailIds!.filter(id => !staged.has(id)).slice(0, 8);
-    const payloads = await Promise.all(remaining.map(async assetId => ({ assetId, attributesJson: await fetchRevealAttributePayload(
-      'animated', assetId, AbortSignal.timeout(20_000), fetch, this.options.store.catalogUpdate.reader.activeCatalog(), true) })));
-    await this.options.requireCurrent();
-    this.options.transaction(() => {
-      const current = this.read(row.batch_id);
-      if (current.phase !== 'staging') return;
-      this.requirePreparationCatalog(current);
-      for (const payload of payloads) this.options.sql.exec(
-        'INSERT OR IGNORE INTO owner_hatching_trait_staging(batch_id,asset_id,attributes_json) VALUES(?,?,?)', row.batch_id, payload.assetId, payload.attributesJson);
-      if (staged.size + payloads.length === request.grailIds!.length) {
-        this.options.sql.exec("UPDATE owner_hatching_preparations SET phase='prepared' WHERE batch_id=?", row.batch_id);
-      }
-    });
-  }
-
-  private async stageMixed(row: Preparation, release: MixedAllocationInput): Promise<void> {
+    if (row.candidates < request.readyCount) throw new Error('The frozen snapshot has too few eligible eggs; no allocation was made.');
     const mixed = this.options.store.catalogUpdate.mixed;
     const pending = mixed.pendingTraits(row.batch_id);
     const traits = await Promise.all(pending.map(async asset => {
@@ -368,6 +355,7 @@ export class EthereumOwnerHatchingOperations {
   }
 
   private activation(batchId: string): Activation | undefined {
+    if (!this.mixed && !this.hasTable('owner_hatching_activation')) return;
     return this.options.sql.exec<Activation>('SELECT * FROM owner_hatching_activation WHERE batch_id=?', batchId).toArray()[0];
   }
 
@@ -432,9 +420,7 @@ export class EthereumOwnerHatchingOperations {
         const candidates = this.options.sql.exec<{ token_id: string }>(`SELECT c.token_id FROM owner_hatching_candidates c WHERE c.batch_id=?
           AND NOT EXISTS(SELECT 1 FROM owner_hatching_activation_candidates a WHERE a.batch_id=c.batch_id AND a.token_id=c.token_id)
           ORDER BY CAST(c.token_id AS INTEGER)`, row.batch_id).toArray().map(value => value.token_id);
-        if (!candidates.length) throw new Error(this.mixed
-          ? 'Not enough eligible minted eggs remain. Run refresh-scan --write with the original journal when eligibility increases.'
-          : 'Not enough eligible minted eggs remain in the activation snapshot.');
+        if (!candidates.length) throw new Error('Not enough eligible minted eggs remain. Run refresh-scan --write with the original journal when eligibility increases.');
         const size = Math.min(ACTIVATION_PAGE_SIZE, count - selected.length, candidates.length);
         page = Array.from({ length: size }, (_, index) => {
           const pick = (this.options.randomInteger ?? revealRandomInteger)(candidates.length);
@@ -452,10 +438,10 @@ export class EthereumOwnerHatchingOperations {
     });
   }
 
-  private async activate(deployment: EthereumRevealDeployment, row: Preparation, request: OwnerHatchingMaintenanceRequest): Promise<void> {
+  private async activate(deployment: EthereumRevealDeployment, row: Preparation, request: SavedRequest): Promise<void> {
     const owner = this.options.store.catalogUpdate.ownerHatching;
     if (owner.reader.batchStatus(row.batch_id)) return;
-    if (this.mixed && request.readyCount === 0) {
+    if (request.readyCount === 0) {
       if (row.phase !== 'prepared') return;
       this.options.transaction(() => {
         this.requirePreparationCatalog(row);
@@ -480,12 +466,12 @@ export class EthereumOwnerHatchingOperations {
       });
       return;
     } else if (row.phase !== 'activating') throw new Error('Owner hatching preparation is incomplete.');
-    const work = this.activationPage(row, request.readyCount!);
+    const work = this.activationPage(row, request.readyCount);
     if (!work) return;
     const { activation, page } = work;
     const snapshot = { blockNumber: activation.block_number, blockHash: activation.block_hash };
     const pageIds = page.map(candidate => candidate.token_id);
-    const finalCohort = this.mixed && work.selected.length + pageIds.length >= request.readyCount!
+    const finalCohort = work.selected.length + pageIds.length >= request.readyCount
       ? [...work.selected, ...pageIds] : null;
     const { live, cutoff } = await withEthereumReadProvider(this.context(deployment), async context => {
       const cutoff = finalCohort ? await ethereumBlockSnapshot(context) : snapshot;
@@ -512,20 +498,11 @@ export class EthereumOwnerHatchingOperations {
         if (missing.length) this.options.sql.exec(`UPDATE owner_hatching_activation_candidates SET live=0
           WHERE batch_id=? AND token_id IN (SELECT value FROM json_each(?))`, row.batch_id, JSON.stringify(missing));
       }
-      const selected = this.selectedCandidates(row.batch_id, request.readyCount!);
+      const selected = this.selectedCandidates(row.batch_id, request.readyCount);
       this.options.sql.exec('UPDATE owner_hatching_activation SET checked=?,selected=?,block_number=?,block_hash=? WHERE batch_id=?',
         activation.checked + page.length, selected.length, cutoff.blockNumber, cutoff.blockHash, row.batch_id);
-      if (selected.length < request.readyCount!) return false;
-      if (this.mixed) {
-        if (!finalCohort || !selected.every(id => live.has(id))) return false;
-        this.options.store.catalogUpdate.mixed.activate(row.batch_id, selected);
-      } else {
-        const grails = this.options.sql.exec<{ asset_id: number; attributes_json: string }>(
-          'SELECT asset_id,attributes_json FROM owner_hatching_trait_staging WHERE batch_id=? ORDER BY asset_id', row.batch_id).toArray();
-        owner.prepare({ batchId: row.batch_id, sourceSha256: request.sourceSha256!, candidateTokenIds: selected,
-          readyCount: request.readyCount!, grails: grails.map(value => ({ category: 'animated', assetId: value.asset_id, attributesJson: value.attributes_json })),
-          freshEggIds: request.freshEggIds! });
-      }
+      if (selected.length < request.readyCount || !finalCohort || !selected.every(id => live.has(id))) return false;
+      this.options.store.catalogUpdate.mixed.activate(row.batch_id, selected);
       this.options.sql.exec("UPDATE owner_hatching_preparations SET phase='publishing' WHERE batch_id=?", row.batch_id);
       return true;
     });

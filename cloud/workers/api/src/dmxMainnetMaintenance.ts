@@ -4,14 +4,9 @@ import { bytesToHex } from 'viem';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.js';
 import { checkDmxStagedCheckout } from './dmxStagedCheckout.js';
 import { dmxStripeAllocatorName } from './dmxStripeAllocation.js';
-import { readDmxStripeDrainPage } from './dmxStripeDrain.js';
 import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
 
 export class DmxMainnetMaintenance extends WorkerEntrypoint<Env> {
-  async reserveV3Funding(input: {rawTransaction: string}) {
-    return this.env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(1)).reserveV3Funding(input);
-  }
-
   async v3Readiness() {
     return {
       controllerAddress: this.env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS,
@@ -21,16 +16,6 @@ export class DmxMainnetMaintenance extends WorkerEntrypoint<Env> {
       stripeEnabled: !await mainnetCheckoutPaused(this.env),
       stripeUnitAmountCents: Number(this.env.ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS),
     };
-  }
-
-  async v2DrainSnapshot() {
-    if (!await mainnetCheckoutPaused(this.env)) throw new Error('Disable Stripe admission before verifying the V2 drain.');
-    return this.env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(1)).drainSnapshot();
-  }
-
-  async v2DrainSessions(cursor: string | null) {
-    if (!await mainnetCheckoutPaused(this.env)) throw new Error('Disable Stripe admission before verifying the V2 drain.');
-    return readDmxStripeDrainPage(this.env, cursor);
   }
 
   async feeCommitments() {

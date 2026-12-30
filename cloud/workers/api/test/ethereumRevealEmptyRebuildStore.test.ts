@@ -14,7 +14,7 @@ import installedCollectionBlocks from '../../../../scripts/ethereum-metadata/rev
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { mixedReleaseBlockHash, type MixedAllocationGroup } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { appendTwinTrait, type TwinRole } from '../../../../shared/ethereum/twinMetadataTrait.ts';
-import { initializeDuplicateReplacementReads } from '../src/ethereumRevealSlotOverrides.ts';
+import { initializeDuplicateReplacementReads } from './historicalDuplicateCorrection.ts';
 import { registerRevealCollectionBlocksFixture } from './revealCollectionBlocksFixture.ts';
 
 const originalCollectionBlocks = structuredClone(installedCollectionBlocks);
@@ -270,17 +270,26 @@ function correctedInventory(t: TestContext) {
   return f;
 }
 
-test('a corrected free painting stays an egg across draw, freeze, publication, restart and a later owner hatch', t => {
+function withReplacement(t: TestContext, paintingId: number) {
   const f = correctedInventory(t);
   const catalog = f.store.catalogUpdate;
-  const origin = { category: 'painting' as const, assetId: 1 };
   const eggId = catalog.reader.freshEggBounds().lastIssued + 1;
-  const insert = () => { f.database.prepare('INSERT INTO reveal_duplicate_replacements VALUES(?,?,?)').run(origin.category, origin.assetId, eggId); };
-  const before = catalog.reader.pools();
-  assert.throws(() => catalog.replaceFreePaintingWithEgg(origin, eggId, () => { insert(); throw new Error('injected'); }), /injected/);
-  assert.deepEqual(catalog.reader.pools(), before);
-  assert.equal(catalog.reader.freshOwnerEggAvailable(eggId), true);
-  catalog.replaceFreePaintingWithEgg(origin, eggId, insert);
+  const slot = f.database.prepare("SELECT slot FROM reveal_catalog_free WHERE generation=? AND category='painting' AND asset_id=?")
+    .get(operationId, paintingId)!.slot;
+  const origin = catalog.takeFree('painting', Number(slot));
+  f.database.prepare("INSERT INTO reveal_duplicate_replacements VALUES('painting',?,?)").run(paintingId, eggId);
+  for (const [category, delta] of [['painting', -1], ['egg', 1]] as const) {
+    f.database.prepare('UPDATE reveal_catalog_pools SET total=total+?,seeded=seeded+? WHERE generation=? AND category=?')
+      .run(delta, delta, operationId, category);
+  }
+  catalog.releaseFree(origin);
+  return { ...f, origin, eggId };
+}
+
+test('a corrected free painting stays an egg across draw, freeze, publication, restart and a later owner hatch', t => {
+  const f = withReplacement(t, 1);
+  const { origin, eggId } = f;
+  const catalog = f.store.catalogUpdate;
   assert.equal(catalog.reader.freshOwnerEggAvailable(eggId), false);
   const inventory = catalog.reader.requireFreshEggInventory(1);
   assert.ok(inventory.used.has(eggId));
@@ -326,14 +335,9 @@ test('a corrected free painting stays an egg across draw, freeze, publication, r
 });
 
 test('the next mixed allocation can exchange a corrected egg and preserves its retired painting and fresh egg history', t => {
-  const f = correctedInventory(t);
+  const f = withReplacement(t, target.categories.paintings.count);
+  const { origin, eggId } = f;
   const updates = f.store.catalogUpdate;
-  const origin = { category: 'painting' as const, assetId: target.categories.paintings.count };
-  const eggId = updates.reader.freshEggBounds().lastIssued + 1;
-  updates.replaceFreePaintingWithEgg(origin, eggId, () => {
-    f.database.prepare('INSERT INTO reveal_duplicate_replacements VALUES(?,?,?)').run(origin.category, origin.assetId, eggId);
-  });
-
   const next = getRevealCatalog('111k-v10')!;
   const descriptor = computeRevealCatalogDescriptor(next);
   const sourceBlocks: unknown = installedCollectionBlocks;

@@ -103,7 +103,7 @@ function fixture(t: TestContext, ordinaryTraits: Array<{ trait_type: string; val
   };
   reopen();
   t.after(() => database.close());
-  const input: OwnerHatchingBatchInput = { batchId: 'batch-1', sourceSha256: 'a'.repeat(64), candidateTokenIds: ['1', '2', '3', '4'],
+  const input: OwnerHatchingBatchInput = { batchId: 'batch-1', sourceSha256: 'a'.repeat(64), candidateTokenIds: ['1', '4'],
     readyCount: 2, grails: [{ category: 'animated', assetId: 422, attributesJson: '[{"trait_type":"collection block","value":"DROWEE"}]' }],
     freshEggIds: [55_304] };
   return { database, sql, input, get store() { return store; }, reopen,
@@ -138,7 +138,12 @@ test('preparation is private, deterministic on retry, and consumes no ordinary r
   assert.equal(JSON.parse(ready.metadataJson).readyToHatch, true);
   assert.equal(ready.category, 'egg');
   assert.equal(ready.metadataRevision, 4);
-  assert.deepEqual(f.reopen().prepare({ ...f.input, candidateTokenIds: ['4', '3', '2', '1'] }, 2000), result);
+  const { sourceSha256, readyCount, candidateTokenIds, grails, freshEggIds } = f.input;
+  const original = digest(JSON.stringify({ sourceSha256, readyCount, candidateTokenIds, grails, frozenOrder: true, freshEggIds }));
+  assert.equal(f.database.prepare('SELECT input_sha256 FROM owner_hatching_batches').get()!.input_sha256, original);
+  assert.deepEqual(f.reopen().prepare(f.input, 2000), result);
+  assert.throws(() => f.store.prepare({ ...f.input, candidateTokenIds: ['4', '1'] }), /replay changed/);
+  assert.throws(() => f.store.prepare({ ...f.input, candidateTokenIds: ['1', '4', '2'] }), /Invalid owner hatching batch/);
   assert.throws(() => f.store.prepare({ ...f.input, sourceSha256: 'b'.repeat(64) }), /replay changed/);
 });
 
@@ -158,12 +163,13 @@ test('mixed activation writes each canonical egg before reading the next and rol
     if (index < 32) original.expectedJsons[0] = JSON.stringify({ name: tokenId, description: padding });
     return original;
   });
-  assert.throws(() => f.store.prepare(input, 1000, { frozenOrder: true }), /Not enough eligible/);
+  assert.throws(() => f.store.prepare(input, 1000), /Not enough eligible/);
   assert.equal(countWrites.get()!.count, 0);
   assert.equal(f.store.reader.batchStatus(input.batchId), null);
   fail = false;
-  assert.equal(f.store.prepare(input, 1000, { frozenOrder: true }).readyCount, tokenIds.length);
-  assert.equal(f.store.prepare(input, 2000, { frozenOrder: true }).readyCount, tokenIds.length);
+  assert.equal(f.store.prepare(input, 1000).readyCount, tokenIds.length);
+  assert.equal(f.store.prepare({ ...input, candidateTokenIds: tokenIds.toReversed() }, 2000).readyCount, tokenIds.length);
+  assert.throws(() => f.store.prepare({ ...input, grails: input.grails.toReversed() }, 2000), /replay changed/);
 });
 
 test('bulk owner reads preserve canonical payloads and slot order across bounded pages', t => {
@@ -477,7 +483,7 @@ test('base hatch publication remains immediate while batch enrichment is pending
 
 test('busy enrichment defers only enrichment wakes and retains durable claim recovery', t => {
   const f = fixture(t);
-  f.store.prepare({ ...f.input, readyCount: 3, grails: [], freshEggIds: [55_304, 55_305, 55_306] }, 1000);
+  f.store.prepare({ ...f.input, candidateTokenIds: ['1', '2', '4'], readyCount: 3, grails: [], freshEggIds: [55_304, 55_305, 55_306] }, 1000);
   for (const tokenId of f.store.reader.readyTokenIds()) assert.equal(f.store.hatch(tokenId, 2000).kind, 'hatched');
   assert.equal(f.store.reader.nextWake(2000, true), 2000);
   f.store.completePublications(f.store.claimPublications(2000).map(job => ({ job, status: 'published' })), 2000);
@@ -533,7 +539,7 @@ test('additive batches cannot reuse ready tokens, grails, fresh eggs, or retired
   const f = fixture(t);
   f.store.prepare(f.input, 1000);
   assert.throws(() => f.store.prepare({ ...f.input, batchId: 'batch-2' }), /unavailable assets/);
-  const second = { ...f.input, batchId: 'batch-2', grails: [{ category: 'animated' as const, assetId: 423 }], freshEggIds: [55_305] };
+  const second = { ...f.input, batchId: 'batch-2', candidateTokenIds: ['2', '3'], grails: [{ category: 'animated' as const, assetId: 423 }], freshEggIds: [55_305] };
   f.store.prepare(second, 2000);
   assert.deepEqual(f.store.reader.readyTokenIds(), ['1', '2', '3', '4']);
   assert.throws(() => f.store.prepare({ ...second, batchId: 'batch-3', grails: [], freshEggIds: [55_306, 55_307] }), /Not enough/);

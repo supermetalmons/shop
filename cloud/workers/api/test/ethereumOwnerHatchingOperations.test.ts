@@ -9,7 +9,7 @@ import type { MixedAllocationArtwork, MixedAllocationDefinition } from '../../..
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { ownerHatchingCatalogSha256 } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
-import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceRequest } from '../../../../shared/ethereum/ownerHatchingMaintenance.ts';
+import { parseHistoricalOwnerHatchingRequest } from '../../../../shared/ethereum/ownerHatchingMaintenance.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { EthereumOwnerHatchingOperations } from '../src/ethereumOwnerHatchingOperations.ts';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
@@ -24,8 +24,9 @@ const deployment: EthereumRevealDeployment = {
   activatedAtMs: 0, provisionedAtMs: 0, lastError: null, effectiveCatalogVersion: descriptor.catalogVersion,
   effectiveCatalogSha256: descriptor.manifestSha256,
 };
-const begin: OwnerHatchingMaintenanceRequest = {
-  action: 'begin', deploymentId: deployment.deploymentId, batchId: 'drowee-fixture', expectedRevision: 9,
+type OperationAction = Parameters<EthereumOwnerHatchingOperations['run']>[1]['action'];
+const begin = {
+  action: 'begin' as const, deploymentId: deployment.deploymentId, batchId: 'drowee-fixture', expectedRevision: 9,
   sourceSha256: supplement.batches[0].source.sha256, catalogSha256: ownerHatchingCatalogSha256,
   readyCount: 18, grailIds: Array.from({ length: 9 }, (_, index) => 422 + index),
   freshEggIds: Array.from({ length: 9 }, (_, index) => 55304 + index),
@@ -35,7 +36,7 @@ const blockHash = (block: number) => `0x${block.toString(16).padStart(64, '0')}`
 const OWNER = `0x${'22'.repeat(20)}`;
 const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
 
-function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequest> = {}) {
+function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
   const request = { ...begin, ...overrides };
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys=ON');
@@ -85,7 +86,6 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
   };
   const owner = {
     reader: {
-      reservedGrail: () => false,
       hasProtectedEgg: (id: number) => state.protected.has(id),
       batchStatus: (batchId: string) => state.prepared?.batchId === batchId ? { readyCount: state.prepared.readyCount, published: state.published,
         hatched: Number(database.prepare("SELECT COUNT(*) AS n FROM owner_hatching_tokens WHERE batch_id=? AND status='hatched'").get(batchId)!.n),
@@ -99,7 +99,7 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
       state.prepareCalls++;
       assert.equal(input.candidateTokenIds.length, input.readyCount);
       assert.ok(input.candidateTokenIds.every(id => owner.eligibleCandidate(id)));
-      assert.equal(input.grails.length, request.grailIds!.length);
+      assert.equal(input.grails.length, request.grailIds.length);
       for (const [index, id] of input.candidateTokenIds.slice(0, input.readyCount).entries()) {
         database.prepare("INSERT INTO owner_hatching_tokens(batch_id,token_id,grail_asset_id,status) VALUES(?,?,?,'ready')")
           .run(input.batchId, id, input.grails[index]?.assetId ?? null);
@@ -110,12 +110,31 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
       state.prepared = structuredClone(input);
     },
   };
+  const identity = { batchId: request.batchId, deploymentId: request.deploymentId, expectedRevision: request.expectedRevision };
+  const base = mixedReleaseFixture();
+  const release = { ...base, definition: { ...base.definition, version: 2 as const,
+    deploymentId: identity.deploymentId, batchId: identity.batchId, chainId: deployment.chainId,
+    contractAddress: deployment.contractAddress, metadataBaseUri: deployment.metadataBaseUri,
+    deploymentBlock: deployment.deploymentBlock, originCatalogVersion: deployment.catalogVersion,
+    ordinaryCount: request.freshEggIds.length, groups: [{ ...base.definition.groups[0], ownerCount: request.grailIds.length,
+      firstId: request.grailIds[0], lastId: request.grailIds.at(-1)! }] } };
+  const staged = new Map<number, string>();
   const store = { catalogUpdate: {
     ownerHatching: owner,
+    mixed: {
+      begin() {}, checkFreshMediaPage: async () => false, status: () => ({ metadataStaged: staged.size }),
+      pendingTraits: () => request.grailIds.filter(id => !staged.has(id)).slice(0, 8).map(assetId => ({ category: 'animated', assetId })),
+      stageTraits: (_batch: string, rows: Array<{ assetId: number; attributesJson: string }>) => {
+        for (const row of rows) staged.set(row.assetId, row.attributesJson);
+      },
+      stageInventory: () => ({ generationSeeded: 111111 }), seal() {}, verify() {}, finalize() {},
+      activate: (batchId: string, candidateTokenIds: string[]) => owner.prepare({ batchId, candidateTokenIds,
+        sourceSha256: release.definition.sourceSha256, readyCount: request.readyCount,
+        grails: request.grailIds.map(assetId => ({ category: 'animated', assetId })), freshEggIds: request.freshEggIds }),
+    },
+    prune: () => ({ remaining: 0 }),
     reader: {
       effectiveCatalog: () => ({ ...descriptor, generation: 'mainnet-v9-generation', catalogRevision: state.catalogRevision }),
-      activeCatalog: () => getRevealCatalog('111k-v9'),
-      freshOwnerEggAvailable: (id: number) => id >= 55304 && id <= 76700,
       canonicalMetadata: (tokenIds: string[]) => tokenIds.map(tokenId => ({ tokenId, assetId: Number(tokenId),
         category: state.nonEgg.has(tokenId) ? 'painting' : 'egg' })),
       pools: () => [{ available: 111111 - state.assigned - (state.conservation ? 0 : 1), total: 111111 }],
@@ -146,7 +165,7 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
     },
     wake: async () => { state.wakeCalls++; },
   }, mixed);
-  let operations = reopen();
+  let operations = reopen(release);
   t.mock.method(Date, 'now', () => state.now);
   t.mock.method(console, 'log', () => {});
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -192,9 +211,8 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
     };
     return Response.json(Array.isArray(payload) ? payload.map(respond) : respond(payload));
   });
-  const run = (action: OwnerHatchingMaintenanceRequest['action'], overrides: Partial<OwnerHatchingMaintenanceRequest> = {}) => operations.run(deployment,
-    action === 'begin' ? { ...request, ...overrides } : { action, deploymentId: request.deploymentId,
-      batchId: request.batchId, expectedRevision: request.expectedRevision, ...overrides });
+  const run = (action: OperationAction, overrides: Partial<typeof begin> = {}) =>
+    operations.run(deployment, { ...identity, action, ...overrides });
   const prepared = async () => {
     await run('begin');
     let result = await run('status');
@@ -210,18 +228,30 @@ function fixture(t: TestContext, overrides: Partial<OwnerHatchingMaintenanceRequ
   const activate = async () => { await prepared(); return finishActivation(); };
   const complete = async () => {
     await activate();
-    state.published = request.readyCount!;
+    state.published = request.readyCount;
     while ((await run('verify')).verificationCursor !== null) {}
     state.now += 300_000;
     while ((await run('verify')).verificationCursor !== null) {}
     return run('complete');
   };
-  return { state, database, store, open: reopen, run, prepared, activate, finishActivation, complete, reopen: () => { operations = reopen(); },
+  const history = (phase: 'publishing' | 'complete' = 'complete') => {
+    const candidateTokenIds = Array.from({ length: request.readyCount }, (_, index) => String(index + 1));
+    owner.prepare({ batchId: request.batchId, candidateTokenIds, readyCount: request.readyCount, sourceSha256: request.sourceSha256,
+      grails: request.grailIds.map(assetId => ({ category: 'animated', assetId })), freshEggIds: request.freshEggIds });
+    database.prepare(`INSERT INTO owner_hatching_preparations(batch_id,request_json,block_number,block_hash,total,scanned,
+      catalog_revision,phase,candidates,verification_passes) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(request.batchId, JSON.stringify(request),
+        state.head, blockHash(state.head), state.minted, state.minted, 1, phase, state.minted, phase === 'complete' ? 2 : 0);
+    if (phase === 'complete') state.published = request.readyCount;
+    operations = reopen();
+    return run('status');
+  };
+  return { state, database, store, open: reopen, run, prepared, activate, finishActivation, complete, history, staged,
+    reopen: () => { operations = reopen(release); }, reopenHistory: () => { operations = reopen(); },
     row: () => database.prepare('SELECT * FROM owner_hatching_preparations WHERE batch_id=?').get(request.batchId)!,
     activation: () => database.prepare('SELECT * FROM owner_hatching_activation WHERE batch_id=?').get(request.batchId)!,
     draws: () => database.prepare('SELECT position,token_id,live FROM owner_hatching_activation_candidates WHERE batch_id=? ORDER BY position')
       .all(request.batchId).map(row => ({ ...row })),
-    evidence: () => Object.fromEntries(['owner_hatching_preparations', 'owner_hatching_candidates', 'owner_hatching_trait_staging',
+    evidence: () => Object.fromEntries(['owner_hatching_preparations', 'owner_hatching_candidates',
       'owner_hatching_activation', 'owner_hatching_activation_candidates', 'owner_hatching_tokens', 'owner_hatching_grails',
       'owner_hatching_fresh_eggs'].map(table => [table, database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])),
     count: (table: string) => Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()!.count) };
@@ -235,7 +265,8 @@ function holdNextRpc(t: TestContext, method = 'eth_call') {
   t.after(() => release());
   let hold = true;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const payload = JSON.parse(String(init?.body));
+    if (!init?.body) return originalFetch(input, init);
+    const payload = JSON.parse(String(init.body));
     const rows = Array.isArray(payload) ? payload : [payload];
     const defer = hold && rows.some((row: { method: string }) => row.method === method);
     if (defer) hold = false;
@@ -247,7 +278,7 @@ function holdNextRpc(t: TestContext, method = 'eth_call') {
 }
 
 const cohort = (readyCount: number) => ({ readyCount,
-  freshEggIds: Array.from({ length: readyCount - begin.grailIds!.length }, (_, index) => 55304 + index) });
+  freshEggIds: Array.from({ length: readyCount - begin.grailIds.length }, (_, index) => 55304 + index) });
 
 test('owner hatching maintenance parsing accepts exact identities and rejects malformed or secret-bearing inputs', () => {
   const request = { action: 'status', deploymentId: begin.deploymentId, batchId: begin.batchId, expectedRevision: begin.expectedRevision };
@@ -256,6 +287,36 @@ test('owner hatching maintenance parsing accepts exact identities and rejects ma
     { ...request, grailIds: [] }, { ...request, batchId: '../other' }]) {
     assert.throws(() => parseHistoricalOwnerHatchingRequest(invalid));
   }
+});
+
+test('historical operations reject all allocation steps directly on the coordinator', async t => {
+  const f = fixture(t);
+  const history = f.open();
+  for (const action of ['begin', 'stage', 'scan', 'activate', 'complete', 'refresh-scan', 'refresh-activation'] as const) {
+    await assert.rejects(history.run(deployment, { ...begin, action }), /Use mixed allocation/);
+  }
+  assert.equal(f.count('owner_hatching_preparations'), 0);
+  assert.equal(f.database.prepare("SELECT 1 FROM sqlite_schema WHERE name='owner_hatching_trait_staging'").get(), undefined);
+  assert.equal(f.state.rpcCalls, 0);
+});
+
+test('historical status can count existing staged traits without changing the old ledger', async t => {
+  const f = fixture(t);
+  f.database.exec(`CREATE TABLE owner_hatching_trait_staging(batch_id TEXT,asset_id INTEGER,attributes_json TEXT);
+    DROP TABLE owner_hatching_activation_candidates;
+    DROP TABLE owner_hatching_activation`);
+  f.database.prepare(`INSERT INTO owner_hatching_preparations(batch_id,request_json,block_number,block_hash,total,scanned,
+    catalog_revision,phase,candidates) VALUES(?,?,?,?,240,240,1,'staging',240)`).run(begin.batchId, JSON.stringify(begin), 500, blockHash(500));
+  f.database.prepare('INSERT INTO owner_hatching_trait_staging VALUES(?,?,?)').run(begin.batchId, 422, '[]');
+  const changes = f.database.prepare('SELECT total_changes() AS n').get()!.n;
+  const history = f.open();
+  const identity = { deploymentId: deployment.deploymentId, expectedRevision: begin.expectedRevision, batchId: begin.batchId };
+  const result = await history.run(deployment, { ...identity, action: 'status' });
+  assert.equal(result.staged, 1);
+  assert.equal(result.activationSelected, 0);
+  await assert.rejects(history.run(deployment, { ...identity, action: 'verify' }), /has not activated/);
+  assert.equal(f.database.prepare('SELECT total_changes() AS n').get()!.n, changes);
+  assert.equal(f.state.rpcCalls, 0);
 });
 
 test('snapshot scanning pages every minted token and includes only unprotected current eggs', async t => {
@@ -341,7 +402,7 @@ test('explicit scan refresh recovers a permanent reorg and rebuilds candidates b
   assert.equal(refreshed.candidates, 0);
   assert.equal(refreshed.total, 360);
   assert.equal(f.count('owner_hatching_candidates'), 0);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 0);
   assert.equal(f.count('owner_hatching_activation'), 0);
   assert.equal(f.state.randomCalls, 0);
   assert.equal(f.state.prepareCalls, 0);
@@ -438,7 +499,7 @@ for (const phase of ['staging', 'prepared', 'activating', 'publishing', 'observi
     else {
       await f.activate();
       if (phase === 'observing') {
-        f.state.published = begin.readyCount!;
+        f.state.published = begin.readyCount;
         while ((await f.run('verify')).verificationCursor !== null) {}
       } else if (phase === 'allocated-scanning') {
         f.database.prepare("UPDATE owner_hatching_preparations SET phase='scanning' WHERE batch_id=?").run(begin.batchId);
@@ -452,17 +513,16 @@ for (const phase of ['staging', 'prepared', 'activating', 'publishing', 'observi
   });
 }
 
-test('a frozen batch resumes after additive catalog support changes without changing its original evidence', async t => {
+test('mixed batches resume with reordered keys and preserve the original evidence', async t => {
   const f = fixture(t);
   await f.run('begin');
-  const frozen = JSON.parse(String(f.row().request_json)) as OwnerHatchingMaintenanceRequest;
-  frozen.catalogSha256 = 'b'.repeat(64);
+  const frozen = JSON.parse(String(f.row().request_json));
   const historical = JSON.stringify(Object.fromEntries(Object.entries(frozen).reverse()));
   f.database.prepare('UPDATE owner_hatching_preparations SET request_json=? WHERE batch_id=?').run(historical, begin.batchId);
   const replayed = await f.run('begin');
   assert.equal(replayed.scanned, 0);
   assert.equal(f.row().request_json, historical);
-  await assert.rejects(f.run('begin', { catalogSha256: 'c'.repeat(64) }), /inputs changed/);
+  await assert.rejects(f.run('begin', { catalogSha256: 'c'.repeat(64) }), /frozen release/);
   await assert.rejects(f.run('begin', { expectedRevision: 10 }), /inputs changed/);
 });
 
@@ -480,16 +540,17 @@ test('new batches enforce the registry revision while frozen batches retain thei
   await assert.rejects(f.run('scan', { expectedRevision: f.state.registryRevision }), /original operation identity/);
 });
 
-test('staging retries traits without partial pages and activation rechecks minting exactly once', async t => {
+test('mixed staging retries whole trait pages and activates only the verified cohort', async t => {
   const f = fixture(t);
   await f.run('begin');
   while ((await f.run('scan')).phase === 'scanning') {}
   f.state.traitsFail = true;
   await assert.rejects(f.run('stage'), /Trait source unavailable \(http-503\)/);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 0);
   f.state.traitsFail = false;
   assert.equal((await f.run('stage')).staged, 8);
   f.reopen();
+  assert.equal((await f.run('stage')).staged, 9);
   assert.equal((await f.run('stage')).phase, 'prepared');
   const traitRequests = f.state.traitIds.length;
   await f.run('stage');
@@ -506,10 +567,10 @@ test('staging retries traits without partial pages and activation rechecks minti
   await f.run('activate');
   assert.equal(f.state.prepareCalls, 1);
   assert.equal(f.state.wakeCalls, 1);
-  await assert.rejects(f.run('begin', { sourceSha256: 'f'.repeat(64) }), /inputs changed/);
+  await assert.rejects(f.run('begin', { sourceSha256: 'f'.repeat(64) }), /frozen release/);
 });
 
-test('activation selects 350 eggs from 10000 candidates with at most 100 token checks per call', async t => {
+test('activation draws at most 100 candidates per page and rechecks the whole mixed cohort at the cutoff', async t => {
   const f = fixture(t, cohort(350));
   f.state.minted = 10_000;
   await f.prepared();
@@ -526,8 +587,8 @@ test('activation selects 350 eggs from 10000 candidates with at most 100 token c
     const before = f.state.tokenCalls.length;
     const result = await f.run('activate');
     const page = f.state.tokenCalls.slice(before);
-    assert.equal(page.length, 1);
-    assert.ok(page[0].ids.length <= 100);
+    if (result.phase !== 'publishing') assert.ok(page.length === 1 && page[0].ids.length <= 100);
+    else assert.deepEqual(page.flatMap(call => call.ids), f.state.prepared!.candidateTokenIds);
     assert.equal(result.activationSelected, result.activationChecked);
     progress.push(result.activationChecked);
     if (result.phase === 'publishing') break;
@@ -538,11 +599,11 @@ test('activation selects 350 eggs from 10000 candidates with at most 100 token c
     f.reopen();
   }
   assert.deepEqual(progress, [100, 200, 300, 350]);
-  const checked = f.state.tokenCalls.flatMap(call => call.ids);
+  const checked = f.state.prepared!.candidateTokenIds;
   assert.equal(checked.length, 350);
   assert.equal(new Set(checked).size, 350);
-  assert.ok(f.state.tokenCalls.every(call => JSON.stringify(call.block) === JSON.stringify({ blockHash: blockHash(502), requireCanonical: true })));
-  assert.deepEqual(f.state.prepared!.candidateTokenIds, checked);
+  assert.deepEqual(checked, f.draws().map(row => row.token_id));
+  assert.deepEqual(f.state.tokenCalls.at(-1)?.block, { blockHash: blockHash(505), requireCanonical: true });
   assert.equal(f.state.randomCalls, 350);
   assert.equal(f.state.prepareCalls, 1);
   assert.equal(f.state.wakeCalls, 1);
@@ -631,7 +692,7 @@ test('exhausted activation retains its checked evidence without partially alloca
   assert.equal(result.activationChecked, 160);
   assert.equal(result.activationSelected, 140);
   const evidence = f.draws();
-  const calls = f.state.rpcCalls, randomCalls = f.state.randomCalls;
+  const calls = f.state.rpcCalls, randomCalls = f.state.randomCalls, tokenCalls = f.state.tokenCalls.length;
   f.reopen();
   await assert.rejects(f.run('activate'), /Not enough eligible minted eggs remain/);
   assert.deepEqual(f.draws(), evidence);
@@ -642,7 +703,7 @@ test('exhausted activation retains its checked evidence without partially alloca
   assert.equal(f.count('owner_hatching_grails'), 0);
   for (const tokenId of claimed) f.state.claimed.delete(tokenId);
   assert.equal((await f.run('activate')).phase, 'publishing');
-  assert.equal(f.state.tokenCalls.length, 4);
+  assert.deepEqual(f.state.tokenCalls.slice(tokenCalls).flatMap(call => call.ids), f.state.prepared!.candidateTokenIds);
   assert.equal(f.state.randomCalls, randomCalls);
 });
 
@@ -684,7 +745,7 @@ test('explicit activation refresh recovers a permanent reorg at 100 of 150 witho
   f.state.head = 503;
   await assert.rejects(f.run('activate'), /Ethereum changed/);
   const pending = f.draws(), activation = f.activation(), preparation = f.row();
-  const staged = f.evidence().owner_hatching_trait_staging;
+  const staged = new Map(f.staged);
   assert.equal(pending.length, 150);
   assert.equal(activation.checked, 100);
   assert.equal(activation.selected, 100);
@@ -705,7 +766,7 @@ test('explicit activation refresh recovers a permanent reorg at 100 of 150 witho
   assert.deepEqual({ ...f.activation() }, { ...activation, block_number: 503, block_hash: blockHash(503), checked: 0, selected: 0 });
   assert.deepEqual(f.draws(), pending.map(row => ({ ...row, live: null })));
   assert.deepEqual(f.row(), preparation);
-  assert.deepEqual(f.evidence().owner_hatching_trait_staging, staged);
+  assert.deepEqual(f.staged, staged);
   assert.equal(JSON.parse(String(f.row().request_json)).expectedRevision, begin.expectedRevision);
   assert.equal(f.state.randomCalls, randomCalls);
   assert.equal(f.state.tokenCalls.length, calls);
@@ -727,7 +788,7 @@ test('explicit activation refresh recovers a permanent reorg at 100 of 150 witho
   assert.equal(activated.phase, 'publishing');
   assert.equal(activated.activationChecked, 150);
   assert.equal(activated.activationSelected, 150);
-  assert.deepEqual(f.state.tokenCalls[calls + 1].ids, pending.slice(100).map(row => row.token_id));
+  assert.deepEqual(f.state.tokenCalls.slice(calls + 1).flatMap(call => call.ids), pending.map(row => row.token_id));
   assert.ok(f.state.tokenCalls.slice(calls).every(call => JSON.stringify(call.block) ===
     JSON.stringify({ blockHash: blockHash(503), requireCanonical: true })));
   assert.deepEqual(f.draws(), pending.map(row => ({ ...row, live: 1 })));
@@ -969,12 +1030,13 @@ for (const releasePhase of ['publishing', 'complete'] as const) {
     });
     const delayed = f.run('stage');
     await started;
+    assert.equal((await f.run('stage')).staged, 9);
     assert.equal((await f.run('stage')).phase, 'prepared');
     assert.equal((await f.finishActivation()).phase, 'publishing');
     const allocation = f.database.prepare('SELECT * FROM owner_hatching_tokens ORDER BY token_id').all();
     const prepared = structuredClone(f.state.prepared);
     const completeBatch = async () => {
-      f.state.published = begin.readyCount!;
+      f.state.published = begin.readyCount;
       while ((await f.run('verify')).verificationCursor !== null) {}
       f.state.now += 300_000;
       while ((await f.run('verify')).verificationCursor !== null) {}
@@ -992,7 +1054,7 @@ for (const releasePhase of ['publishing', 'complete'] as const) {
     assert.deepEqual(f.state.prepared, prepared);
     assert.deepEqual(f.database.prepare('SELECT * FROM owner_hatching_tokens ORDER BY token_id').all(), allocation);
     assert.equal(f.count('owner_hatching_candidates'), 0);
-    assert.equal(f.count('owner_hatching_trait_staging'), 0);
+    assert.equal(f.staged.size, 9);
   });
 }
 
@@ -1003,7 +1065,7 @@ test('too few eligible eggs and a changed catalog cannot activate a batch', asyn
   while ((await f.run('scan')).phase === 'scanning') {}
   await assert.rejects(f.run('stage'), /too few eligible eggs/);
   assert.equal(f.state.prepareCalls, 0);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 0);
   f.state.catalogRevision++;
   await assert.rejects(f.run('stage'), /catalog changed/);
 });
@@ -1013,11 +1075,9 @@ test('completion verifies every metadata page twice across the scheduler interva
   await f.activate();
   f.state.catalogRevision++;
   const waiting = await f.run('verify');
-  assert.equal(waiting.verificationCursor, null);
+  assert.equal(waiting.verificationCursor, 'pending');
   assert.equal(f.row().verification_passes, 0);
   f.state.published = 18;
-  assert.equal((await f.run('verify')).verificationCursor, 'pending');
-  assert.equal(f.row().verification_cursor, '16');
   const observed = await f.run('verify');
   assert.equal(observed.verificationCursor, null);
   assert.equal(observed.phase, 'observing');
@@ -1035,7 +1095,7 @@ test('completion verifies every metadata page twice across the scheduler interva
   assert.equal(completed.candidates, 240);
   assert.equal(completed.scanned, 240);
   assert.equal(f.count('owner_hatching_candidates'), 0);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 9);
   assert.equal(f.count('owner_hatching_activation_candidates'), 0);
   assert.equal(f.count('owner_hatching_activation'), 1);
   assert.equal(f.activation().checked, 18);
@@ -1046,7 +1106,8 @@ test('completion verifies every metadata page twice across the scheduler interva
 
 test('metadata errors, concurrent hatching revisions and inventory loss cannot advance verification', async t => {
   const f = fixture(t);
-  await f.activate(); f.state.published = 18;
+  await f.history('publishing');
+  f.state.published = 18;
   for (const fault of ['badObject', 'badHeaders', 'oversized', 'conservation'] as const) {
     f.state[fault] = fault !== 'conservation';
     await assert.rejects(f.run('verify'), /verification did not match|missing or oversized|conservation failed/);
@@ -1060,9 +1121,9 @@ test('metadata errors, concurrent hatching revisions and inventory loss cannot a
   assert.equal((await f.run('verify')).verificationCursor, 'pending');
 });
 
-test('published base metadata cannot verify or complete while hatched traits are pending or failed', async t => {
+test('historical verification waits for hatched traits and refuses failed enrichment', async t => {
   const f = fixture(t);
-  await f.activate();
+  await f.history('publishing');
   f.state.published = 18;
   f.database.exec("UPDATE owner_hatching_tokens SET status='hatched' WHERE token_id='1'; INSERT INTO owner_hatching_retired_eggs VALUES('1'); INSERT INTO owner_hatching_artwork_claims VALUES('1')");
   f.state.pendingEnrichment = 1;
@@ -1074,7 +1135,7 @@ test('published base metadata cannot verify or complete while hatched traits are
   assert.equal(pending.phase, 'publishing');
   assert.equal(f.row().verification_passes, 0);
   assert.equal(f.state.objectReads.length, 0);
-  assert.equal(f.state.wakeCalls, 2);
+  assert.equal(f.state.wakeCalls, 1);
   f.state.failedEnrichment = 1;
   await assert.rejects(f.run('verify'), /1 failed trait enrichments/);
   assert.equal((await f.run('status')).failedEnrichment, 1);
@@ -1084,20 +1145,13 @@ test('published base metadata cannot verify or complete while hatched traits are
   while ((await f.run('verify')).verificationCursor !== null) {}
   f.state.now += 300_000;
   while ((await f.run('verify')).verificationCursor !== null) {}
-  for (const counts of [{ pendingEnrichment: 1, failedEnrichment: 0 }, { pendingEnrichment: 0, failedEnrichment: 1 }]) {
-    Object.assign(f.state, counts);
-    await assert.rejects(f.run('complete'), /requires complete publication, trait enrichment/);
-    assert.equal(f.count('owner_hatching_candidates'), 240);
-    assert.equal(f.count('owner_hatching_trait_staging'), 9);
-  }
-  f.state.pendingEnrichment = 0;
-  f.state.failedEnrichment = 0;
-  assert.equal((await f.run('complete')).complete, true);
+  assert.equal(f.row().verification_passes, 2);
+  await assert.rejects(f.run('complete'), /Use mixed allocation/);
 });
 
 test('traits becoming pending during metadata reads cannot advance verification', async t => {
   const f = fixture(t);
-  await f.activate();
+  await f.history('publishing');
   f.state.published = 18;
   let release!: () => void;
   f.state.r2Gate = new Promise<void>(resolve => { release = resolve; });
@@ -1112,13 +1166,13 @@ test('traits becoming pending during metadata reads cannot advance verification'
 
 test('completed batches verify every page afresh without changing their setup or private allocation', async t => {
   const f = fixture(t);
-  const completed = await f.complete();
+  const completed = await f.history();
   const original = f.row();
   const allocation = f.database.prepare('SELECT * FROM owner_hatching_tokens ORDER BY token_id').all();
   f.state.objectReads.length = 0;
   f.state.registryRevision++;
   f.state.catalogRevision++;
-  f.reopen();
+  f.reopenHistory();
   for (let pass = 0; pass < 2; pass++) {
     const first = await f.run('verify');
     assert.equal(first.complete, true);
@@ -1137,14 +1191,14 @@ test('completed batches verify every page afresh without changing their setup or
   assert.deepEqual({ ...f.row() }, { ...original, verification_passes: Number(original.verification_passes) + 3 });
   assert.deepEqual(f.database.prepare('SELECT * FROM owner_hatching_tokens ORDER BY token_id').all(), allocation);
   assert.equal(f.state.prepareCalls, 1);
-  assert.equal(f.state.wakeCalls, 1);
+  assert.equal(f.state.wakeCalls, 0);
   assert.equal(f.count('owner_hatching_candidates'), 0);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 0);
 });
 
 test('completed verification rejects missing or corrupt metadata, inventory loss and publication errors', async t => {
   const f = fixture(t);
-  await f.complete();
+  await f.history();
   f.state.objectReads.length = 0;
   const original = f.row();
   for (const fault of ['missingObject', 'badObject', 'conservation', 'revisionChanged'] as const) {
@@ -1158,14 +1212,14 @@ test('completed verification rejects missing or corrupt metadata, inventory loss
   await assert.rejects(f.run('verify'), /publication verification failed/);
   assert.deepEqual(f.row(), original);
   assert.equal(f.state.prepareCalls, 1);
-  assert.equal(f.state.wakeCalls, 1);
+  assert.equal(f.state.wakeCalls, 0);
   assert.equal(f.count('owner_hatching_candidates'), 0);
-  assert.equal(f.count('owner_hatching_trait_staging'), 0);
+  assert.equal(f.staged.size, 0);
 });
 
 test('completed setup preserves its phase but rejects pending or failed enrichment until recovery', async t => {
   const f = fixture(t);
-  const completed = await f.complete();
+  const completed = await f.history();
   const original = f.row();
   const wakeCalls = f.state.wakeCalls;
   f.state.objectReads.length = 0;
@@ -1174,9 +1228,9 @@ test('completed setup preserves its phase but rejects pending or failed enrichme
   assert.equal(pending.phase, 'complete');
   assert.equal(pending.complete, true);
   assert.equal(pending.pendingEnrichment, 1);
-  for (const action of ['verify', 'complete'] as const) await assert.rejects(f.run(action), /enrichment is incomplete/);
+  await assert.rejects(f.run('verify'), /enrichment is incomplete/);
   f.state.failedEnrichment = 1;
-  for (const action of ['verify', 'complete'] as const) await assert.rejects(f.run(action), /1 failed trait enrichments/);
+  await assert.rejects(f.run('verify'), /1 failed trait enrichments/);
   assert.deepEqual(f.row(), original);
   assert.equal(f.state.objectReads.length, 0);
   assert.equal(f.state.wakeCalls, wakeCalls);
@@ -1188,7 +1242,8 @@ test('completed setup preserves its phase but rejects pending or failed enrichme
 
 test('concurrent final verification pages cannot count as separate observation passes', async t => {
   const f = fixture(t);
-  await f.activate(); f.state.published = 18;
+  await f.history('publishing');
+  f.state.published = 18;
   await f.run('verify');
   let release!: () => void;
   f.state.r2Gate = new Promise<void>(resolve => { release = resolve; });
@@ -1198,12 +1253,13 @@ test('concurrent final verification pages cannot count as separate observation p
   await Promise.all([first, second]);
   assert.equal(f.row().verification_passes, 1);
   f.state.now += 300_000;
-  await assert.rejects(f.run('complete'), /two verification passes/);
+  await assert.rejects(f.run('complete'), /Use mixed allocation/);
 });
 
 test('private assignment count corruption prevents a successful verification pass', async t => {
   const f = fixture(t);
-  await f.activate(); f.state.published = 18;
+  await f.history('publishing');
+  f.state.published = 18;
   f.database.exec("UPDATE owner_hatching_tokens SET grail_asset_id=NULL WHERE token_id='1'");
   await assert.rejects(f.run('verify'), /private allocation verification failed/);
   assert.equal(f.row().verification_cursor, null);
@@ -1248,7 +1304,7 @@ async function mixedVerificationFixture(t: TestContext) {
     prune: () => ({ remaining: 0 }),
   });
   let operations = f.open(release);
-  const run = (action: OwnerHatchingMaintenanceRequest['action'], catalogUpdateId: string | null = null) =>
+  const run = (action: OperationAction, catalogUpdateId: string | null = null) =>
     operations.run({ ...deployment, catalogUpdateId }, {
       action, deploymentId: deployment.deploymentId, batchId, expectedRevision: deployment.revision,
     });
@@ -1413,14 +1469,14 @@ test('mixed coordinator preserves its release identity across reorgs, legacy req
     prune: () => ({ remaining: ++cleanupPages === 1 ? 1 : 0 }),
   });
   let operations = f.open(release);
-  const run = (action: OwnerHatchingMaintenanceRequest['action']) => operations.run(deployment, { ...identity, action });
+  const run = (action: OperationAction) => operations.run(deployment, { ...identity, action });
   await assert.rejects(operations.run(deployment, begin), /frozen release/);
   const both = await Promise.all([run('begin'), operations.run(deployment, {
     action: 'begin', expectedRevision: identity.expectedRevision, batchId, deploymentId: identity.deploymentId,
   })]);
   assert.deepEqual(both[0], both[1]);
   assert.equal(began, 1);
-  await assert.rejects(f.run('status'), /original operation identity/);
+  await assert.rejects(f.open().run(deployment, { ...identity, action: 'status' }), /original operation identity/);
   const changed = f.open({ ...release, definition: { ...definition, sourceSha256: digest('different') } });
   await assert.rejects(changed.run(deployment, { ...identity, action: 'stage' }), /original operation identity/);
   await assert.rejects(changed.run(deployment, { ...identity, action: 'begin' }), /inputs changed/);
@@ -1532,7 +1588,7 @@ test('underfilled scans and exhausted activations replenish eligible eggs with t
     activate: (_batch: string, ids: string[]) => { allocated = ids; },
   } });
   let operations = f.open(release);
-  const run = (action: OwnerHatchingMaintenanceRequest['action']) => operations.run(deployment, { ...identity, action });
+  const run = (action: OperationAction) => operations.run(deployment, { ...identity, action });
   f.state.minted = 20;
   for (let id = 1; id < 60; id++) if (id % 20) f.state.nonEgg.add(String(id));
   await run('begin');
@@ -1627,7 +1683,7 @@ test('mixed activation rechecks its entire cohort at a fresh cutoff and refills 
     activate: (_batch: string, ids: string[]) => { allocated = ids; },
   } });
   let operations = f.open(release);
-  const run = (action: OwnerHatchingMaintenanceRequest['action']) => operations.run(deployment, { ...identity, action });
+  const run = (action: OperationAction) => operations.run(deployment, { ...identity, action });
   await run('begin');
   while ((await run('scan')).phase === 'scanning') {}
   await run('stage');
@@ -1686,7 +1742,7 @@ test('future-only mixed operation reaches completion without querying minted tok
     prune: () => ({ remaining: 0 }),
   });
   const operations = f.open(release);
-  const run = (action: OwnerHatchingMaintenanceRequest['action']) => operations.run(deployment, { ...identity, action });
+  const run = (action: OperationAction) => operations.run(deployment, { ...identity, action });
   assert.equal((await run('begin')).phase, 'staging');
   assert.equal((await run('begin')).total, 0);
   assert.equal((await run('stage')).phase, 'prepared');

@@ -39,7 +39,7 @@ function fixture(chainId: 1 | 11155111 = 11155111, controller = legacy.controlle
       bind: (address: string) => ({first: async (column: string) => {
         if (sql.includes('FROM dmx_discount_proofs')) return {proof:'[]'};
         assert.equal(sql, 'SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?');
-        assert.ok(address === controller || address === legacy.controller);
+        assert.equal(address, controller);
         assert.equal(column, 'visible');
         if (state.visibility instanceof Error) throw state.visibility;
         return state.visibility;
@@ -109,7 +109,7 @@ function fixture(chainId: 1 | 11155111 = 11155111, controller = legacy.controlle
             'mintingPaused()': [expectedCollection, 'bool', state.paused],
           }).find(([sig]) => encodeCall(sig, [], []) === data);
           assert.ok(calls);
-          assert.equal(to, calls[1][0] === controller && state.owner === legacy.controller ? legacy.controller : calls[1][0]);
+          assert.equal(to, calls[1][0]);
           result = state.emptyController && to === controller ? '0x' : encodeAbi([String(calls[1][1])], [calls[1][2]]);
         }
       }
@@ -473,7 +473,7 @@ test('a burst of 100 sale page reads shares one price snapshot per three-second 
   assert.equal(state.blockReads, 2);
 });
 
-test('a staged V3 Worker follows ownership, preserves the V2 purchase pause and quotes one canonical V3 block', async () => {
+test('V3 rejects the former owner and quotes one canonical V3 block', async () => {
   const {get,state} = fixture(1, successor);
   const read = async () => {
     const response = await get(mainnet.config);
@@ -481,14 +481,9 @@ test('a staged V3 Worker follows ownership, preserves the V2 purchase pause and 
     return await response.json() as import('../../../../shared/ethereum/dmxSale.ts').DmxSaleConfig;
   };
   state.owner = legacy.controller;
-  const v2 = await read();
-  assert.equal(v2.v3,undefined);
-  assert.equal(v2.controllerAddress,legacy.controller);
-  assert.equal(v2.saleOpen,true);
-  state.saleOpen = false;
-  assert.equal((await read()).saleOpen,false);
+  await assertDeploymentMismatch(await get(mainnet.config));
+  await assertDeploymentMismatch(await get(DMX_MAINNET_SALE_STATE_PATH));
   state.owner = successor;
-  state.saleOpen = true;
   const v3 = await read();
   assert.equal(v3.controllerAddress,successor);
   assert.ok(v3.saleOpen && v3.v3);
@@ -506,6 +501,17 @@ test('a staged V3 Worker follows ownership, preserves the V2 purchase pause and 
   assert.equal((await get(path+'&wallet='+wallet)).status,400);
   state.pinned=null;
   assert.equal((await get(path)).status,503);
+});
+
+test('a cached V2 sale cannot replace the configured V3 controller', async () => {
+  const { env, get } = fixture(1, successor);
+  const value = { chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: legacy.controller,
+    priceWei: DMX_SALE_PRICE_WEI, maxQuantity: 15, remaining: 73, saleOpen: true };
+  Object.assign(env, { ETHEREUM_PUBLIC_READ_CACHE: {
+    getByName: () => ({ dmxSaleConfig: async () => ({ ok: true, value }) }),
+  } });
+  await assertDeploymentMismatch(await get(mainnet.config));
+  await assertDeploymentMismatch(await get(DMX_MAINNET_SALE_STATE_PATH));
 });
 
 for (const chainId of [1, 11155111] as const) {

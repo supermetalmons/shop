@@ -23,14 +23,14 @@ import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
 
 export type Pre111kEnvironment = Pick<Env,
   'ALCHEMY_MI_NOTE_API_KEY' | 'ETHEREUM_111K_RPC_URL' | 'PUBLIC_SHOP_RATE_LIMITER' | 'PREORDER_PREPARE_RATE_LIMITER' | 'PREORDER_PREPARE_IP_RATE_LIMITER' |
-  'ETHEREUM_PRE111K_MAINNET_CONTRACT_ADDRESS' | 'ETHEREUM_PRE111K_MAINNET_DEPLOYMENT_BLOCK' | 'ETHEREUM_PRE111K_MAINNET_ENABLED' |
+  'ETHEREUM_PRE111K_MAINNET_CONTRACT_ADDRESS' | 'ETHEREUM_PRE111K_MAINNET_DEPLOYMENT_BLOCK' |
   'ETHEREUM_PRE111K_MAINNET_PRICE_WEI' | 'ETHEREUM_PRE111K_SEPOLIA_PRICE_WEI' |
   'ETHEREUM_PRE111K_SEPOLIA_CONTRACT_ADDRESS' | 'ETHEREUM_PRE111K_SEPOLIA_DEPLOYMENT_BLOCK' | 'ETHEREUM_PRE111K_SEPOLIA_ENABLED'
-> & EthereumProviderEnvironment & Partial<Pick<Env, 'ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET' | 'ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET' | 'ETHEREUM_PRE111K_ACCESS_CODES'>>;
+> & EthereumProviderEnvironment & Partial<Pick<Env, 'ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET' | 'ETHEREUM_PRE111K_ACCESS_CODES'>>;
 
 type DeploymentContext = EthereumReadContext & { config: Pre111kDeployment };
 type Context = DeploymentContext & { env: Pre111kEnvironment; config: Pre111kConfig; nowMs: number };
-type State = { blockNumber: number; blockHash: string; timestamp: number; totalReserved: number; reservedRelics: number; signer: string };
+type State = { blockNumber: number; blockHash: string; timestamp: number; totalReserved: number; reservedRelics: number; signer: string | null };
 const networkSchema = z.enum(['mainnet', 'devnet']);
 const requestSchema = z.object({ network: networkSchema, wallet: z.string() }).strict();
 const accessSchema = z.object({ code: z.unknown().optional() }).strict();
@@ -52,8 +52,8 @@ function readContext(context: DeploymentContext): EthereumReadContext {
 }
 
 function configuredSigner(context: Context): { secret: string; address: string } | null {
-  const secret = (context.config.network === 'mainnet'
-    ? context.env.ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET : context.env.ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET)?.trim();
+  if (context.config.network !== 'devnet' || !context.config.enabled) return null;
+  const secret = context.env.ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET?.trim();
   if (!secret) return null;
   try { return { secret, address: ethereumSignerAddress(secret) }; } catch { return null; }
 }
@@ -94,18 +94,20 @@ async function state(context: Context, wallet: string | null): Promise<State> {
   const snapshot = { blockNumber, blockHash: block.hash.toLowerCase() };
   const results = await ethereumCallBatch(read, [
     encodeCall('treasury()', [], []), encodeCall('MAX_RELICS()', [], []),
-    encodeCall('MAX_AUTHORIZATION_LIFETIME()', [], []), encodeCall('quoteSigner()', [], []),
-    encodeCall('totalReserved()', [], []), encodeCall('reservedRelics(address)', ['address'], [wallet || ZERO_ADDRESS]),
+    encodeCall('MAX_AUTHORIZATION_LIFETIME()', [], []), encodeCall('totalReserved()', [], []),
+    encodeCall('reservedRelics(address)', ['address'], [wallet || ZERO_ADDRESS]),
+    ...(context.config.network === 'devnet' ? [encodeCall('quoteSigner()', [], [])] : []),
   ], ethereumHexQuantity(blockNumber));
   if (results.some(result => result.length !== 66)) return unavailable();
   const [treasury] = decodeReturn(['address'], results[0]);
   const [maximum] = decodeReturn(['uint256'], results[1]);
   const [lifetime] = decodeReturn(['uint256'], results[2]);
-  const [signer] = decodeReturn(['address'], results[3]);
-  const totalReserved = smallInteger(decodeReturn(['uint256'], results[4])[0], PRE111K_MAX_RELICS);
-  const reservedRelics = smallInteger(decodeReturn(['uint256'], results[5])[0], totalReserved);
+  const totalReserved = smallInteger(decodeReturn(['uint256'], results[3])[0], PRE111K_MAX_RELICS);
+  const reservedRelics = smallInteger(decodeReturn(['uint256'], results[4])[0], totalReserved);
+  const signer = context.config.network === 'devnet' ? decodeReturn(['address'], results[5])[0] : null;
   if (treasury !== context.config.treasury || maximum !== BigInt(PRE111K_MAX_RELICS) ||
-    lifetime !== BigInt(PRE111K_AUTHORIZATION_TTL_SECONDS) || typeof signer !== 'string' || signer === ZERO_ADDRESS) return unavailable();
+    lifetime !== BigInt(PRE111K_AUTHORIZATION_TTL_SECONDS) ||
+    (signer !== null && (typeof signer !== 'string' || signer === ZERO_ADDRESS))) return unavailable();
   await verifyEthereumBlockSnapshot(read, snapshot);
   return { ...snapshot, timestamp, totalReserved, reservedRelics, signer };
 }

@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import type { DuplicateCorrectionLedgerResult } from '../../../../shared/ethereum/duplicateCorrectionLedger.ts';
 
-test('online duplicate correction swaps only free surplus in the full-size SQLite ledger and resumes after interruption', { timeout: 120_000 }, async t => {
+test('historical duplicate verification reads an expanded full-size ledger without mutating it', { timeout: 120_000 }, async t => {
   const bundle = await build({ entryPoints: [resolve(import.meta.dirname, 'duplicateCorrectionFixtureWorker.ts')],
     bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers', 'node:*'] });
   const worker = 'native-duplicate-correction';
@@ -23,41 +23,16 @@ test('online duplicate correction swaps only free surplus in the full-size SQLit
     return data as T;
   };
   await call('seed');
-  const initial = await call<DuplicateCorrectionLedgerResult>('inspect');
-  assert.deepEqual([initial.totals.groups, initial.totals.paintings, initial.totals.revealed, initial.totals.extraRevealed,
-    initial.totals.keptFree, initial.totals.toReplace], [313, 628, 244, 44, 113, 271]);
-  assert.equal(await call('has-schema'), 0);
-  await call('reserve-conflict');
-  assert.equal((await call<DuplicateCorrectionLedgerResult>('inspect')).totals.conflicts, 1);
-  await assert.rejects(call('apply'), /commitments conflict/);
-  await call('release-conflict');
-  await call('reserve-keeper');
-  await call('prepare-holder');
-  const digest = await call('fingerprint');
-  await assert.rejects(call('failure'), /injected mapping failure/);
-  await assert.rejects(call('unrelated-corruption'), /effective artwork identity is duplicated/);
-  assert.equal(await call('has-schema'), 0);
-  assert.equal(await call('fingerprint'), digest);
-  const start = performance.now();
-  const result = await call<DuplicateCorrectionLedgerResult>('apply');
-  t.diagnostic(`Atomic 271-slot cutover plus local dispatch took ${Math.round(performance.now() - start)} ms`);
+  const changes = await call('reads');
+  const result = await call<DuplicateCorrectionLedgerResult>('verify');
   assert.equal(result.applied, true);
+  assert.equal(result.historical, true);
   assert.equal(result.catalogRevision, 3);
-  assert.deepEqual([result.totals.revealed, result.totals.reserved, result.totals.keptFree, result.totals.replaced,
-    result.totals.toReplace, result.totals.conflicts, result.totals.extraRevealed], [244, 2, 111, 271, 0, 0, 44]);
-  assert.deepEqual(await call('apply'), result);
-  await call('immutability');
-  await call('release-keeper');
-  assert.equal(await call('claim-holder'), true);
+  assert.equal(result.totals.replaced, 1);
+  assert.equal(result.totals.toReplace, 0);
+  assert.equal(result.pools.reduce((sum, row) => sum + row.total, 0), 111111);
+  assert.equal(await call('reads'), changes);
   await runtime.setOptions(config);
-  const resumed = await call<DuplicateCorrectionLedgerResult>('verify');
-  assert.equal(resumed.appliedAtMs, result.appliedAtMs);
-  assert.equal(resumed.totals.keptFree, 112);
-  assert.equal(resumed.totals.revealed, 245);
-  assert.equal(resumed.totals.replaced, 271);
-  assert.equal(resumed.totals.conflicts, 0);
-  assert.equal(await call('fingerprint'), digest);
-  await call('full-verify');
-  await call('next-catalog');
-  for (const action of ['apply', 'inspect', 'verify']) assert.deepEqual(await call(action), { ...result, historical: true });
+  assert.deepEqual(await call('verify'), result);
+  await assert.rejects(call('corrupt'), /mapping proof failed/);
 });

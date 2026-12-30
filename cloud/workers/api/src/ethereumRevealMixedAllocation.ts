@@ -277,7 +277,7 @@ export class EthereumRevealMixedAllocation {
       if (eggStart < 0) throw new Error('Not enough free eggs for mixed allocation.');
       const grants = this.sql.exec<Asset>('SELECT category,asset_id AS assetId FROM reveal_mixed_artworks WHERE batch_id=? AND owner_reward=1 ORDER BY position', batchId).toArray();
       if (header.ready_count) this.owner.prepare({ batchId, sourceSha256: definition.sourceSha256, readyCount: header.ready_count,
-        candidateTokenIds, grails: grants, freshEggIds }, now, { frozenOrder: true });
+        candidateTokenIds, grails: grants, freshEggIds }, now);
       const liveJoin = active
         ? `JOIN reveal_catalog_free live ON live.generation=? AND live.category='egg' AND live.asset_id=f.asset_id
           AND live.origin_category=f.origin_category AND live.origin_asset_id=f.origin_asset_id`

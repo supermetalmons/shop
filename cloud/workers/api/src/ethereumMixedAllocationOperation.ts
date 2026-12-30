@@ -140,12 +140,11 @@ export class EthereumMixedAllocationOperation {
       remainingCleanup = this.host.sql.exec<{ n: number }>(`SELECT
         (SELECT COUNT(*) FROM reveal_mixed_fresh_eggs WHERE batch_id=?) +
         (SELECT COUNT(*) FROM owner_hatching_candidates WHERE batch_id=?) +
-        (SELECT COUNT(*) FROM owner_hatching_trait_staging WHERE batch_id=?) +
         (SELECT COUNT(*) FROM owner_hatching_activation_candidates WHERE batch_id=?) +
         (SELECT COUNT(*) FROM reveal_catalog_free WHERE generation IN (SELECT generation FROM reveal_catalog_pools WHERE generation<>?)) +
         (SELECT COUNT(*) FROM reveal_catalog_pools WHERE generation<>?) +
         (SELECT COUNT(*) FROM pools) +
-        (SELECT COUNT(*) FROM free_slots) AS n`, ...Array<string>(6).fill(request.batchId)).toArray()[0].n;
+        (SELECT COUNT(*) FROM free_slots) AS n`, ...Array<string>(5).fill(request.batchId)).toArray()[0].n;
     }
     let readyListMatched: boolean | undefined;
     if (request.readyListSha256 !== undefined) {

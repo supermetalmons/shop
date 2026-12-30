@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Pre111kNetwork } from '../../shared/ethereum/pre111k';
 import { useEthereumWallet } from './useEthereumWallet';
 import { checkedPre111kReservation, pre111kApi, Pre111kPriceChanged } from './pre111kApi';
 import { ethereumOperation, ethereumWalletError } from './wallet';
 import { EthereumApiError } from './api';
 import { ethereumReadCanRefetch, ethereumReadRefetchInterval, ethereumReadRetry, ethereumReadRetryOptions, runEthereumRead } from './readRetry';
+
+const network = 'devnet';
 
 type Attempt = {
   scope: string;
@@ -14,7 +15,7 @@ type Attempt = {
   operation?: ReturnType<typeof ethereumOperation>;
 };
 
-export function usePre111k(network: Pre111kNetwork, accessCode: string | null, onAccessRejected: (code: string) => void) {
+export function usePre111k(accessCode: string | null, onAccessRejected: (code: string) => void) {
   const wallet = useEthereumWallet(true);
   const latestWallet = useRef(wallet);
   latestWallet.current = wallet;
@@ -77,7 +78,7 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
       latestAttempt.current = null;
       if (attempt.current) finish(attempt.current);
     };
-  }, [network, scope, wallet.address, wallet.provider, accessCode, finish]);
+  }, [scope, wallet.address, wallet.provider, accessCode, finish]);
 
   useEffect(() => {
     if (confirmation.data?.transactionHash === transactionHash && confirmation.data.status !== 'pending') setPendingTransaction(null);

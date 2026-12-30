@@ -1,15 +1,10 @@
 # DMX V3 discounted mint and mainnet migration
 
-**Design · 13 December 2026.** Keep the existing DMX NFT collection. Deploy
-a closed sale controller, verify it alongside V2, then hand over only the
-remaining public inventory. Schedule a pause for **new purchases**. Existing
-holders should be able to claim, view, transfer and redeem cards, recover a
-purchase and track delivery throughout the change.
-
-The [implemented runbook](./V3.md) combines steps 3–7 of the proposed
-switch into two on-chain transactions with pre-staged application reads.
-It checks canonical inclusion with three successors before import and
-verifies both finalized receipts afterwards.
+**Historical design · 13 December 2026.** The [finalized handoff](../../releases/dmx-sale-mainnet-v3/README.md)
+combined the proposed switch into two on-chain transactions with pre-staged
+application reads. The one-time migration tools have been retired. The
+rollout steps and acceptance criteria below describe the original plan.
+See [V3 operations](./V3.md) for current commands and historical verification.
 
 ## Decisions and proposed defaults
 

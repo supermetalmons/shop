@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { getStandaloneOwnerHatchingBatch, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
+import { requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
@@ -10,7 +10,6 @@ import { mixedAllocationCounts, type MixedAllocationDefinition } from '../../../
 import { authorizeOwnerHatch } from '../src/ethereumOwnerHatching.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
 import { EthereumOwnerHatchingOperations } from '../src/ethereumOwnerHatchingOperations.ts';
-import type { OwnerHatchingMaintenanceRequest } from '../../../../shared/ethereum/ownerHatchingMaintenance.ts';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.ts';
 import type { MetadataWrite, PublicationScope } from '../src/ethereumRevealPublisherObject.ts';
 export { EthereumRevealPublisherObject as LocalPublisher } from '../src/ethereumRevealPublisherObject.ts';
@@ -22,6 +21,7 @@ import { mixedAllocationScope, parseMixedAllocationMaintenanceRequest, parseStag
 import { EthereumMixedAllocationOperation } from '../src/ethereumMixedAllocationOperation.ts';
 import artworkTemplate from '../../../../scripts/ethereum-metadata/templates/artwork.json';
 import { getMainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.ts';
+type OperationAction = Parameters<EthereumOwnerHatchingOperations['run']>[1]['action'];
 const legacyBatch = 'previous-owner-batch';
 const templateJson = JSON.stringify(artworkTemplate);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -62,7 +62,6 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     this.definition = JSON.parse(env.DEFINITION);
     if (this.definition.version === 1) {
       assert.deepEqual(getSupportedRevealCatalogVersions(), [deployment.catalogVersion, this.definition.predecessor.catalogVersion, this.definition.target.catalogVersion]);
-      assert.throws(() => getStandaloneOwnerHatchingBatch(this.definition.sourceSha256), /mixed/i);
       assert.throws(() => requireOrdinaryCatalogTarget(deployment.chainId, this.definition.target), /requires mixed allocation/);
     }
     let depth = 0;
@@ -109,7 +108,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     } } as D1Database;
   }
 
-  private run(action: OwnerHatchingMaintenanceRequest['action'], expectedRevision = deployment.revision, definitionSha256?: string, packageSha256?: string) {
+  private run(action: OperationAction, expectedRevision = deployment.revision, definitionSha256?: string, packageSha256?: string) {
     const request = { action, deploymentId: deployment.deploymentId, batchId, expectedRevision,
       ...(this.definition.version === 2 ? { definitionSha256, packageSha256 } : {}) };
     return this.registry ? this.registry.run(parseMixedAllocationMaintenanceRequest(request)) : this.operations.run(deployment, request);
@@ -414,7 +413,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
       if (path.startsWith('operation/')) {
         this.claimDuringRelease = path === 'operation/complete' ? input.signature : undefined;
         this.metadataReads = 0;
-        const operation = await this.run(path.slice('operation/'.length) as OwnerHatchingMaintenanceRequest['action'],
+        const operation = await this.run(path.slice('operation/'.length) as OperationAction,
           input.expectedRevision, input.definitionSha256, input.packageSha256);
         if (input.expectedReads !== undefined) assert.equal(this.metadataReads, input.expectedReads);
         return Response.json(operation);
@@ -552,7 +551,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         }
         case 'activation-draw': result = hash(JSON.stringify(this.sql.exec('SELECT token_id FROM owner_hatching_activation_candidates WHERE batch_id=? ORDER BY position', batchId).toArray())); break;
         case 'complete-audit': {
-          for (const table of ['owner_hatching_candidates', 'owner_hatching_trait_staging', 'owner_hatching_activation_candidates', 'owner_hatching_verification']) {
+          for (const table of ['owner_hatching_candidates', 'owner_hatching_activation_candidates', 'owner_hatching_verification']) {
             assert.equal(this.sql.exec(`SELECT 1 FROM ${table} WHERE batch_id=? LIMIT 1`, batchId).toArray().length, 0);
           }
           assert.equal(this.sql.exec("SELECT 1 FROM reveal_catalog_free WHERE generation='local-base' LIMIT 1").toArray().length, 0);

@@ -22,7 +22,7 @@ const hooks = registerHooks({load(url, context, next) {
 }});
 const {verifyV3} = await import('./v3-verify.mjs');
 const {frozenV3Source} = await import('./v3-source.mjs');
-const {allocator, calldata, deploymentData, idsHash, openingData, poolHash, price, snapshotV2, v2} = await import('./v3-inventory.mjs');
+const {allocator, calldata, deploymentData, idsHash, openingData, partitionInventory, poolHash, price, snapshotV2, v2} = await import('./v3-inventory.mjs');
 const {admin, collection, digest, reservedIds} = await import('./mainnet-state.mjs');
 hooks.deregister();
 
@@ -138,7 +138,7 @@ async function fixture() {
     },
     getTransactionReceipt: async ({hash: id}) => receipts[id],
   };
-  const {summary} = await snapshotV2(client, {number: BigInt(heights.nominate), hash: hash(heights.nominate)}, {nominated: v3});
+  const {summary} = await snapshotV2(client, {number: BigInt(heights.nominate), hash: hash(heights.nominate)}, v3);
   records['import-' + summary.blockHash] = summary;
   records['drained-' + summary.allocatedIdsHash] = {unresolved: 0, controller: v2, allocatedIdsHash: summary.allocatedIdsHash, allocatedCount: 1};
   const run = latestOnly => verifyV3({client, journal, latestOnly,
@@ -146,7 +146,10 @@ async function fixture() {
       deploymentBlockHash: hash(heights.deploy), stripeEnabled: state.stripe, stripeUnitAmountCents: 19900}),
     readShop: async () => ({chainId: 1, controllerAddress: v3, collectionAddress: collection, priceWei: price.toString(),
       storefrontVisible: true, saleOpen: true, v3: true, ...(state.stripe && {stripeCheckout: {enabled: true, unitAmountCents: 19900}})})});
-  return {run, state, records, receipts};
+  const historical = historicalDeployment => verifyV3({client, journal, historicalDeployment,
+    readShop: () => assert.fail('Unexpected live storefront read'),
+    readSettings: () => assert.fail('Unexpected maintenance request')});
+  return {run, historical, state, records, receipts};
 }
 
 test('V3 readiness before finality and aggregate final release evidence tolerate live purchases and late legacy claims', async () => {
@@ -197,4 +200,32 @@ test('V3 launch verification refuses altered journals, handoff events, allocatio
   f.records['fund-reserved'].nonce--;
   f.records['nominate-signed'].step.nonce++;
   await assert.rejects(f.run(true), /nonce|strictly equal/);
+});
+
+test('historical verification pins the finalized evidence even after the application changes', async () => {
+  const f = await fixture();
+  const {deployment} = await f.run(false);
+  f.state.changed = 'pause';
+  f.state.stripe = false;
+  const verified = await f.historical(deployment);
+  assert.deepEqual(verified, {deployment, latest: null, finalized: null, application: null});
+  await assert.rejects(f.historical({...deployment, initialCount: deployment.initialCount + 1}), /differs from the finalized handoff/);
+  f.state.finalized = heights.nominate;
+  await assert.rejects(f.historical(deployment), /confirmations/);
+});
+
+test('V2 inventory excludes paid cards before and after claims and keeps burned cards outside the import', () => {
+  const issued = reservedIds.map((_, i) => i === 0 || i === 1);
+  const orders = reservedIds.map((_, i) => i === 1 || i === 2 ? keccak256('0x11') : zeroHash);
+  const before = partitionInventory(issued, orders, 496n, 2n);
+  assert.equal(before.freeHash, idsHash(reservedIds.slice(3)));
+  assert.deepEqual(before.native, reservedIds.slice(0, 1));
+  assert.deepEqual(before.unclaimed, reservedIds.slice(2, 3));
+  issued[2] = true;
+  const after = partitionInventory(issued, orders, 496n, 2n);
+  assert.equal(before.freeHash, after.freeHash);
+  assert.equal(before.allocatedIdsHash, after.allocatedIdsHash);
+  assert.equal(after.unclaimed.length, 0);
+  assert.throws(() => partitionInventory(issued, orders, 497n, 2n));
+  assert.throws(() => partitionInventory(issued, orders, 496n, 1n));
 });

@@ -24,6 +24,7 @@ const MAXIMUM_GAS = {deploy: 3_000_000n, transfer: 1_200_000n};
 const PASSKEY_EXECUTION_GAS_ALLOWANCE = 575_000n;
 const MINIMUM_TIP = 100_000_000n;
 const MAXIMUM_TIP = 2_000_000_000n;
+const RETIRED_RELIC_SIGNER = '0x43c829cbb3648cc5eb8ebaa15fb7cfab21ecc2ea';
 const RECEIVER_SELECTOR = '0x150b7a02';
 const FALLBACK_SLOT = keccak256(toHex('fallback_manager.handler.address'));
 const TRANSFER_TOPIC = keccak256(toHex('Transfer(address,address,uint256)'));
@@ -95,11 +96,14 @@ export function safeTransferReceiptMatches(receipt: Pick<TransactionReceipt, 'lo
 function sponsorAccount(env: Env, chainId: PasskeyChainId) {
   const secret = (chainId === 1 ? env.ETHEREUM_TAROT_MAINNET_RELAYER_SECRET : env.PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET)?.trim().replace(/^0x/, '').toLowerCase();
   const otherSecrets = chainId === 1
-    ? [env.ETHEREUM_TAROT_MAINNET_SIGNER_SECRET, env.ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET, env.ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET, env.ETHEREUM_111K_SIGNER_SECRET]
+    ? [env.ETHEREUM_TAROT_MAINNET_SIGNER_SECRET, env.ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET, env.ETHEREUM_111K_SIGNER_SECRET]
     : [env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET, env.ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET,
       env.ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET, env.ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET];
   if (secret && /^[0-9a-f]{64}$/.test(secret) && !otherSecrets.some(value => value?.trim().replace(/^0x/, '').toLowerCase() === secret)) {
-    try { return privateKeyToAccount(`0x${secret}`); } catch {}
+    try {
+      const account = privateKeyToAccount(`0x${secret}`);
+      if (chainId !== 1 || account.address.toLowerCase() !== RETIRED_RELIC_SIGNER) return account;
+    } catch {}
   }
   throw new EthereumApiError('unavailable', PASSKEY_SPONSOR_NOT_CONFIGURED);
 }

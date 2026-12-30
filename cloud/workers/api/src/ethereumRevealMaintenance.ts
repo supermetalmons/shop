@@ -1,6 +1,6 @@
 import { currentTwinDeployment } from './ethereumTwinMetadata.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
-import { duplicateCorrectionDefinition, duplicateCorrectionDefinitionSha256 } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
+import { duplicateCorrectionDefinition, duplicateCorrectionIdentity } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
 import { parseDuplicateCorrectionRequest, requireDuplicateCorrectionScope, type DuplicateCorrectionResult } from '../../../../shared/ethereum/duplicateCorrection.js';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -16,8 +16,6 @@ import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { verifyRevealDeployment } from './ethereumRevealChain.js';
 import { parseCatalogUpdateRequest } from './ethereumRevealCatalogUpdate.js';
 import type { EthereumRevealCatalogUpdateResult } from '../../../../shared/ethereum/revealMaintenance.js';
-import { parseRelicImagesRequest, type RelicImagesResult } from '../../../../shared/ethereum/relicImages.js';
-import { requireRelicImagesDeployment } from './ethereumRelicImages.js';
 import { parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
 import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
@@ -51,7 +49,7 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
 
   async duplicateCorrection(value: unknown): Promise<DuplicateCorrectionResult> {
     const definition = duplicateCorrectionDefinition;
-    const request = parseDuplicateCorrectionRequest(value, definition, duplicateCorrectionDefinitionSha256);
+    const request = parseDuplicateCorrectionRequest(value, duplicateCorrectionIdentity);
     const deployment = await readEthereumRevealDeployment(this.env.OPS_DB, definition);
     requireDuplicateCorrectionScope(deployment, definition);
     return this.#coordinator(deployment).duplicateCorrection(deployment, request);
@@ -93,19 +91,6 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
     if (deployment.chainId !== 1 || deployment.retiredAtMs != null) throw new Error('Empty-pool rebuild requires a retained mainnet deployment.');
     return this.#coordinator(deployment).rebuildEmptyPool(deployment, request);
-  }
-
-  async relicImages(value: unknown): Promise<RelicImagesResult> {
-    const request = parseRelicImagesRequest(value);
-    const deadline = Date.now() + 25_000;
-    const timeout = createTimedAbortScope(undefined, { timeoutMs: 25_000, timeoutMessage: 'Relic image maintenance timed out.' });
-    try {
-      const deployment = await raceWithSignal(requireRelicImagesDeployment(this.env, request.scope), timeout.signal);
-      const operation = this.env.ETHEREUM_REVEAL_PUBLISHER.getByName(`${deployment.chainId}:${deployment.contractAddress}`)
-        .relicImages(request, deadline);
-      this.ctx.waitUntil(operation.then(() => undefined, () => undefined));
-      return await raceWithSignal<RelicImagesResult>(operation, timeout.signal);
-    } finally { timeout.dispose(); }
   }
 
   async catalogUpdate(value: unknown): Promise<EthereumRevealCatalogUpdateResult> {

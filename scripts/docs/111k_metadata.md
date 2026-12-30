@@ -107,7 +107,7 @@ See [Web Assets](111k_web_assets.md) for previews and painting alternatives.
 
 The [unpack reveal service](111k_reveal.md) uses the catalog for private reservations and permanent, confirmation-gated artwork publication. V5 requires a fresh contract, metadata namespace, and reveal pool. The baseline metadata count and onchain identities are unchanged. Unrevealed artwork and every receipt use the new CDN placeholder; crates and warehouses use their new CDN images. Historical release records describe their original publications and image URLs.
 
-The [November 19 mainnet twin amendment](../../releases/111k-mainnet-twin-traits-2026-11-19/README.md) adds one native boolean attribute to each NFT in the 47 confirmed, publicly revealed duplicate painting pairs. The lower numeric ERC-721 token ID carries `good twin`; the other carries `evil twin`. See the [online metadata procedure](111k_reveal_ops.md#mainnet-twin-metadata) for verification and recovery.
+The [November 19 mainnet twin amendment](../../releases/111k-mainnet-twin-traits-2026-11-19/README.md) adds one native boolean attribute to each NFT in the 47 confirmed, publicly revealed duplicate painting pairs. The lower numeric ERC-721 token ID carries `good twin`; the other carries `evil twin`. See the [verification procedure](111k_reveal_ops.md#mainnet-twin-metadata) for verification and recovery.
 
 ## Templates
 
@@ -218,26 +218,47 @@ Use scoped conditional maintenance writes, following the [rare-crate update](../
 
 Verify every target in storage and through the public CDN, check the public metadata API, and confirm crate #5555 plus unrelated metadata remain unchanged. Recheck final metadata after a scheduler interval. Retain the maintenance journal and verification record separately from the immutable original publication and its hashes. Template edits alone do not establish publication completion, and this update does not send contract transactions or marketplace refreshes.
 
-## Updating live relic images
+<a id="updating-live-relic-images"></a>
 
-Relic metadata uses `https://cdn.lil.org/nft/111k/relics/{id}.png` for display IDs 1–18. Storefront images use the matching `relics/mid/{id}.webp` derivatives and their measured dimensions; the API and raw inventory metadata keep the canonical PNG URL. Relic receipts continue to use the shared placeholder.
+## Relic metadata verification
 
-Use the dedicated maintenance command to migrate registered relics in place. It changes only the canonical image URL in tokens `117172`–`117189`, without regenerating the collection or changing any artwork assignments. The private publisher verifies the deployment identity and revision, rejects retired deployments, and conditionally writes the exact prepared bytes. Generic upload and restore remain blocked for registered prefixes.
+The [image update](../../releases/111k-relic-images-2026-11-11/README.md)
+and [name update](../../releases/111k-relic-names-2026-11-11/README.md)
+finished on both mainnet and Sepolia. New publications use the approved
+names and PNGs in the [relic template](../ethereum-metadata/templates/relic.json).
+The storefront keeps the measured `relics/mid/{id}.webp` images. Preserve
+the original publication records and the later verification results.
 
-Discover the active targets through live configuration and `ethereum-reveal-control status`. Prepare separate directories for each deployment; apply and verify Sepolia before mainnet. Mainnet writes require an explicit mainnet update request.
+For an offline check of the currently pinned container metadata, run
+`node --import tsx --test tests/api/ethereumFixedMetadata.test.ts`.
+
+**Sepolia v17** uses the 11 November 2026 snapshot after the name update.
+All 18 relics have their approved names, PNG URLs and `"description": ""`.
+The [pinned v17 metadata](../../shared/ethereum/fixedMetadata.ts) reproduces
+the `objects[].afterJson` bytes in
+`.cache/111k-relic-names-2026-11-11/v17/journal.json`. The
+[verification record](../../releases/111k-relic-names-2026-11-11/verification.json)
+identifies the journal by its digest. The original v17 publication predates
+the image and name updates. Today's generator includes the mainnet description.
+Neither set of files matches v17.
+
+Compare the v17 bytes with the objects under `111k-sepolia/v17/` in R2
+and on the CDN. If using `ethereum:metadata -- verify`, pass
+`--network sepolia --prefix 111k-sepolia/v17/` and a validated collection
+directory matching that snapshot. A migration journal alone cannot serve
+as the collection directory.
+
+**Mainnet** uses the updated descriptions. With a validated `$metadata_dir`
+generated from the current templates, check the original mainnet root by
+omitting `--prefix`.
 
 ```sh
-relic_directory='.cache/111k-relic-images/<deployment-id>'
-npm run ethereum:relic-images -- prepare --directory "$relic_directory" --deployment-id '<deployment-id>'
-npm run ethereum:relic-images -- apply --directory "$relic_directory"
-npm run ethereum:relic-images -- verify --directory "$relic_directory"
+npm run ethereum:metadata -- verify --network mainnet --directory "$metadata_dir" --token-ids 117172,117173,117174,117175,117176,117177,117178,117179,117180,117181,117182,117183,117184,117185,117186,117187,117188,117189
 ```
 
-Preparation freezes all eighteen before/after objects, checksums, and the original deployment revision. Resume with the same directory after interruption; never replace its journal to hide a conflict. Exact target bytes are idempotent, while unexpected content or a changed registration requires investigation. Verification checks storage, public CDN metadata, and the public metadata API for every relic. Retain the journal and a concise verification record separately from immutable historical publication snapshots, whose relic hashes describe the pre-migration publication. Recheck the final metadata after a scheduler interval. No contract transaction or marketplace refresh is sent by these commands.
-
-For the approved relic names, add `--names` to `prepare` and use a new directory. This mode changes only the top-level `name` to the matching `displayNames` entry; image URLs and all other bytes remain untouched. The journal freezes the selected mode, so subsequent `apply` and `verify` commands stay unchanged. An existing image-update journal cannot be reused for the name update.
-
-Template and storefront changes require their normal tests. Deploy any maintenance support with `npm run deploy:api`, and deploy changed storefront code with `npm run deploy`; this image-only change does not require a full Commerce audit.
+For either deployment, use the [public metadata API](111k_public_api.md)
+to compare the served values for the same chain, contract and relic display IDs.
+The per-field migration CLI and publisher methods have been retired.
 
 ## Serving and freshness
 

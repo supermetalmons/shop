@@ -53,7 +53,6 @@ export default defineConfig(({ isPreview }) => {
         ALCHEMY_MI_NOTE_API_KEY: bindings.secret(),
         QUICKNODE_ETHEREUM_MAINNET_RPC_URL: bindings.secret(),
         ETHEREUM_111K_SIGNER_SECRET: bindings.secret(),
-        ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET: bindings.secret(),
         ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET: bindings.secret(),
         ETHEREUM_TAROT_MAINNET_SIGNER_SECRET: bindings.secret(),
         ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: bindings.secret(),

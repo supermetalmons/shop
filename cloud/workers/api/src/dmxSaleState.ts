@@ -45,20 +45,11 @@ export function dmxSaleCacheName(base: DmxSaleConfig): string {
 
 export async function readDmxSaleConfig(context: EthereumReadContext, base: DmxSaleConfig, deploymentBlockHash?: string): Promise<DmxSaleConfig> {
   const snapshot = await ethereumBlockSnapshot(context);
-  const collectionRead = ethereumCallBatch(context, ['owner()', 'mintingPaused()'].map(signature => encodeCall(signature, [], [])), snapshot.blockHash);
-  if (base.v3) {
-    const [owner] = await collectionRead;
-    if (decodeReturn(['address'], owner)[0] === legacy.controller) {
-      base = { ...base, controllerAddress: legacy.controller };
-      delete base.v3;
-      deploymentBlockHash = legacy.deploymentBlockHash;
-    }
-  }
   const controller = { ...context, config: { ...context.config, contractAddress: base.controllerAddress } };
   const [controllerState, collectionState] = await Promise.all([
     ethereumCallBatch(controller, ['collection()', 'PRICE()', 'MAX_QUANTITY()', 'remaining()', 'saleOpen()', ...(base.v3 ? ['predecessor()', 'initialCount()'] : [])]
       .map(signature => encodeCall(signature, [], [])), snapshot.blockHash),
-    collectionRead,
+    ethereumCallBatch(context, ['owner()', 'mintingPaused()'].map(signature => encodeCall(signature, [], [])), snapshot.blockHash),
   ]);
   if (base.chainId === 1 && controllerState.includes('0x')) {
     throw new EthereumApiError('failed-precondition', 'The configured DMX controller is missing a sale getter.');

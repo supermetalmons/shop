@@ -5,7 +5,6 @@ import { duplicateCorrectionLedgerSummary } from './duplicateCorrectionLedgerSum
 import { fileURLToPath } from 'node:url';
 import type { GetPlatformProxyOptions } from 'wrangler';
 import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../shared/ethereum/revealMaintenance.ts';
-import type { RelicImagesRequest, RelicImagesResult } from '../../shared/ethereum/relicImages.ts';
 import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../shared/ethereum/ownerHatchingMaintenance.ts';
 import type { MixedReleasePredecessor, StageMixedReleaseRequest, StageMixedReleaseReceipt, MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealAttributeBackfillRequest, EthereumRevealInspection, EthereumRevealMaintenanceRequest, EthereumRevealPurgeResult,
@@ -21,7 +20,6 @@ export type EthereumRevealMaintenanceTransport = {
   mixedAllocation?(request: MixedAllocationMaintenanceRequest): Promise<MixedAllocationMaintenanceResult>;
   ownerHatching?(request: OwnerHatchingMaintenanceRequest): Promise<OwnerHatchingMaintenanceResult>;
   rebuildEmptyPool?(request: EthereumRevealEmptyPoolRequest): Promise<EthereumRevealEmptyPoolResult>;
-  relicImages?(request: RelicImagesRequest): Promise<RelicImagesResult>;
   catalogUpdate?(request: EthereumRevealCatalogUpdateRequest): Promise<EthereumRevealCatalogUpdateResult>;
   backfillAttributes?(request: EthereumRevealAttributeBackfillRequest): Promise<EthereumRevealAttributeBackfillPage>;
   purgeRetired(request: EthereumRevealMaintenanceRequest): Promise<EthereumRevealPurgeResult>;
@@ -139,14 +137,6 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
         fenceActive: result.fenceActive, retryAfterMs: result.retryAfterMs,
         ...(result.observationUntilMs !== undefined ? { observationUntilMs: result.observationUntilMs } : {}),
         ...(result.emptyCounts ? { emptyCounts: { ...result.emptyCounts } } : {}) };
-    }, async relicImages(request) {
-      const result = await call(() => proxy.env.REVEAL_MAINTENANCE.relicImages!(request));
-      if (result.action === 'apply') return { action: result.action, tokenId: result.tokenId, status: result.status };
-      return { action: result.action, objects: Array.from({ length: result.objects.length }, (_, index) => {
-        const object = result.objects[index];
-        return { tokenId: object.tokenId, beforeJson: object.beforeJson, afterJson: object.afterJson,
-          beforeSha256: object.beforeSha256, afterSha256: object.afterSha256, etag: object.etag };
-      }) };
     }, async catalogUpdate(request) {
       const result = await call(() => proxy.env.REVEAL_MAINTENANCE.catalogUpdate!(request));
       return { deploymentId: result.deploymentId, batchId: result.batchId, phase: result.phase, complete: result.complete,

@@ -3,8 +3,8 @@ import { currentArtistMetadataDeployment, EthereumArtistMetadataOperation } from
 import { parseArtistMetadataRequest, type ArtistMetadataPage } from '../../../../shared/ethereum/artistMetadataMaintenance.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
 import { parseDuplicateCorrectionRequest, requireDuplicateCorrectionScope, type DuplicateCorrectionResult } from '../../../../shared/ethereum/duplicateCorrection.js';
-import { duplicateCorrectionDefinition, duplicateCorrectionDefinitionSha256 } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
-import { EthereumDuplicateCorrectionStore } from './ethereumDuplicateCorrectionStore.js';
+import { duplicateCorrectionDefinition, duplicateCorrectionIdentity } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
+import { readDuplicateCorrectionLedger } from './ethereumDuplicateCorrectionStore.js';
 import { runDuplicateCorrection } from './ethereumDuplicateCorrectionOperation.js';
 import { DurableObject } from 'cloudflare:workers';
 import { scheduledRevealWatchdog, type ScheduledRevealWatchdog } from '../../../../shared/scheduledJobs.js';
@@ -191,32 +191,31 @@ export class EthereumRevealObject extends DurableObject<Env> {
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
     return this.#enqueueMixed(() => {
       const current = async () => {
-        const row = await currentTwinDeployment(this.env.OPS_DB,request);
+        const row = await currentTwinDeployment(this.env.OPS_DB, request);
         if (this.retiring || this.rebuildFence.status()) throw unavailable();
         return row;
       };
       const reader = new EthereumRevealCatalogReader(this.ctx.storage.sql);
-      return new EthereumTwinMetadataOperation({sql:this.ctx.storage.sql,transaction:action=>this.transaction(action),
-        canonical:id=>reader.canonicalMetadataBeforeArtists([id])[0], canonicalAfterArtists:id=>reader.canonicalMetadata([id])[0],
-        bucket:this.env.ETHEREUM_REVEAL_METADATA,current}).run(request);
+      return new EthereumTwinMetadataOperation({
+        sql: this.ctx.storage.sql, bucket: this.env.ETHEREUM_REVEAL_METADATA, current,
+        canonical: id => reader.canonicalMetadataBeforeArtists([id])[0],
+        canonicalAfterArtists: id => reader.canonicalMetadata([id])[0],
+      }).run(request);
     });
   }
 
   async duplicateCorrection(deployment: EthereumRevealDeployment, value: unknown): Promise<DuplicateCorrectionResult> {
     const definition = duplicateCorrectionDefinition;
-    const request = parseDuplicateCorrectionRequest(value, definition, duplicateCorrectionDefinitionSha256);
+    const request = parseDuplicateCorrectionRequest(value, duplicateCorrectionIdentity);
     requireDuplicateCorrectionScope(deployment, definition);
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
     return this.#enqueueMixed(() => {
-      const assertAvailable = () => {
-        if (this.retiring || this.rebuildFence.status()) throw unavailable();
-      };
-      assertAvailable();
-      const transaction = <T>(action: () => T) => this.transaction(action);
-      const catalog = new EthereumRevealCatalogUpdateStore(this.ctx.storage.sql, transaction);
-      const store = new EthereumDuplicateCorrectionStore(this.ctx.storage.sql, transaction, catalog);
-      return runDuplicateCorrection({ db: this.env.OPS_DB, storage: this.ctx.storage, assertAvailable,
-        ledger: action => store.run(action, definition, request.definitionSha256, request.sourceCatalogRevision),
+      return runDuplicateCorrection({
+        db: this.env.OPS_DB, storage: this.ctx.storage,
+        ledger: () => {
+          if (this.retiring || this.rebuildFence.status()) throw unavailable();
+          return readDuplicateCorrectionLedger(this.ctx.storage.sql, definition, request);
+        },
       }, definition, request);
     });
   }

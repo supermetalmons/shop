@@ -1,13 +1,8 @@
 export type OwnerHatchingMaintenanceRequest = {
-  action: 'begin' | 'scan' | 'refresh-scan' | 'stage' | 'activate' | 'refresh-activation' | 'status' | 'verify' | 'complete';
+  action: 'status' | 'verify';
   deploymentId: string;
   batchId: string;
   expectedRevision: number;
-  sourceSha256?: string;
-  catalogSha256?: string;
-  readyCount?: number;
-  grailIds?: number[];
-  freshEggIds?: number[];
 };
 
 export type OwnerHatchingMaintenanceResult = {

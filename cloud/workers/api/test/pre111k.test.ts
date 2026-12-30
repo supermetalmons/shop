@@ -29,7 +29,6 @@ test('pre111k verifies either access code without a wallet, signer, deployment, 
   const f = fixture();
   f.env.ETHEREUM_PRE111K_MAINNET_CONTRACT_ADDRESS = '';
   f.env.ETHEREUM_PRE111K_SEPOLIA_CONTRACT_ADDRESS = '';
-  delete f.env.ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET;
   delete f.env.ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET;
   for (const code of [ACCESS_CODE, SECOND_ACCESS_CODE, ` ${ACCESS_CODE.toLowerCase()} `]) {
     const result = await f.call(PRE111K_API_PATHS.access, { code });
@@ -60,9 +59,6 @@ test('pre111k devnet rejects missing and invalid codes before chain reads or aut
 
 test('pre111k mainnet rejects preparation before configuration, access checks, or chain reads', async () => {
   for (const mutate of [
-    (f: ReturnType<typeof fixture>) => { f.env.ETHEREUM_PRE111K_MAINNET_ENABLED = 'true'; },
-    (f: ReturnType<typeof fixture>) => { f.env.ETHEREUM_PRE111K_MAINNET_ENABLED = 'false'; },
-    (f: ReturnType<typeof fixture>) => { delete f.env.ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET; },
     (f: ReturnType<typeof fixture>) => { delete f.env.ETHEREUM_PRE111K_ACCESS_CODES; },
     (f: ReturnType<typeof fixture>) => { f.env.ETHEREUM_PRE111K_ACCESS_CODES = 'invalid'; },
     (f: ReturnType<typeof fixture>) => { Reflect.deleteProperty(f.env, 'ETHEREUM_PRE111K_MAINNET_PRICE_WEI'); },
@@ -193,6 +189,12 @@ test('pre111k status and existing reservation confirmation do not require access
 for (const network of ['mainnet', 'devnet'] as const) {
   test(`pre111k ${network} status uses exact deployment, price, and wallet count`, async () => {
     const f = fixture(network);
+    if (network === 'mainnet') {
+      f.state.signer = ZERO_ADDRESS;
+      Object.defineProperty(f.env, 'ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET', {
+        get: () => assert.fail('Mainnet status must not read a reservation signing key'),
+      });
+    }
     const result = await f.call(`${PRE111K_API_PATHS.status}?network=${network}&wallet=${WALLET}`);
     assert.equal(result.response.status, 200);
     const status = contracts.status.decode(result.body, { network, wallet: WALLET });
@@ -224,10 +226,8 @@ test('pre111k mainnet confirms historical reservations without signing or access
   const f = fixture('mainnet');
   const quote = f.historicalQuote();
   await f.mined('0x1', quote);
-  delete f.env.ETHEREUM_PRE111K_MAINNET_SIGNER_SECRET;
   delete f.env.ETHEREUM_PRE111K_ACCESS_CODES;
   Reflect.deleteProperty(f.env, 'ETHEREUM_PRE111K_MAINNET_PRICE_WEI');
-  f.env.ETHEREUM_PRE111K_MAINNET_ENABLED = 'false';
   f.state.blockNumber = 99;
   assert.equal((await f.confirm()).body.status, 'pending');
   f.state.blockNumber = 100;

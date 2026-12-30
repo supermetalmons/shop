@@ -13,9 +13,9 @@ export type DuplicateCorrectionCounts = {
 export type DuplicateCorrectionLedgerResult = {
   operationId: string;
   definitionSha256: string;
-  applied: boolean;
+  applied: true;
   catalogRevision: number;
-  appliedAtMs: number | null;
+  appliedAtMs: number;
   historical?: boolean;
   totals: DuplicateCorrectionCounts;
   blocks: { block: string; counts: DuplicateCorrectionCounts }[];

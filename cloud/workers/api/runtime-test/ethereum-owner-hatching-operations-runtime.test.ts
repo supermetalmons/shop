@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import type { OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.ts';
 
-test('native owner hatching operations preserve private preparation through restart, publication and scheduler verification', { timeout: 60_000 }, async () => {
+test('native historical owner batches support status and resumable verification without recreating the standalone writer', { timeout: 60_000 }, async () => {
   const path = (value: string) => JSON.stringify(resolve(value));
   const source = `
     import { DurableObject } from 'cloudflare:workers';
@@ -14,48 +14,21 @@ test('native owner hatching operations preserve private preparation through rest
     import { EthereumOwnerHatchingStore } from ${path('cloud/workers/api/src/ethereumOwnerHatchingStore.ts')};
     import { fetchRevealAttributePayload } from ${path('cloud/workers/api/src/ethereumRevealAttributes.ts')};
     import { revealTraitFixtureBlock } from ${path('cloud/workers/api/runtime-test/revealTraitFixture.ts')};
-    import { getRevealCatalog,getRevealCatalogDescriptor } from ${path('shared/ethereum/revealCatalogRegistry.ts')};
+    import { getRevealCatalog } from ${path('shared/ethereum/revealCatalogRegistry.ts')};
     import { ownerHatchingCatalogSha256 } from ${path('shared/ethereum/ownerHatchingCatalog.ts')};
     import supplement from ${path('shared/ethereum/ownerHatchingCatalog.json')};
-    import { encodeAbi,encodeCall,decodeReturn } from ${path('shared/ethereum/abi.ts')};
-    import { ETHEREUM_FUNCTIONS } from ${path('shared/ethereum/protocol.ts')};
-    const descriptor=getRevealCatalogDescriptor('111k-v9');
     const deployment={deploymentId:'mainnet-native-owner',dropId:'111k',chainId:1,contractAddress:'0x'+'1'.repeat(40),
       metadataBaseUri:'https://cdn.mons.shop/111k/',deploymentBlock:100,catalogVersion:'111k-v8',templateJson:'{}',
       templateSha256:'0'.repeat(64),state:'active',revision:9,createdAtMs:0,updatedAtMs:0,activatedAtMs:0,provisionedAtMs:0,lastError:null};
     const identity={deploymentId:deployment.deploymentId,batchId:'native-drowee',expectedRevision:9};
-    const begin={...identity,action:'begin',sourceSha256:supplement.batches[0].source.sha256,catalogSha256:ownerHatchingCatalogSha256,
+    const frozen={...identity,action:'begin',sourceSha256:supplement.batches[0].source.sha256,catalogSha256:ownerHatchingCatalogSha256,
       readyCount:118,grailIds:Array.from({length:9},(_,i)=>422+i),freshEggIds:Array.from({length:109},(_,i)=>55304+i)};
-    let now=1000000,traitsUnavailable=true,head=500,randomCalls=0;
-    const canonicalHashes=new Map(),tokenCalls=[];
-    const blockHash=block=>'0x'+block.toString(16).padStart(64,'0');
+    let now=1000000,traitsUnavailable=true;
     Date.now=()=>now;
     const hash=value=>createHash('sha256').update(value).digest('hex');
-    globalThis.fetch=async(input,init)=>{
-      if(String(input).startsWith('https://cdn.lil.org/')){
-        if(String(input).includes('/paintings/'))return traitsUnavailable?new Response(null,{status:503}):Response.json({'collection block':revealTraitFixtureBlock(String(input)),attributes:[{trait_type:'Recovered',value:'yes'}]});
-        return Response.json({'collection block':'DROWEE',attributes:[]});
-      }
-      const payload=JSON.parse(init.body);
-      const respond=row=>{
-        let result;
-        if(row.method==='eth_chainId')result='0x1';
-        else if(row.method==='eth_getBlockByNumber'){
-          const block=row.params[0]==='latest'?head:Number(BigInt(row.params[0]));
-          result={number:'0x'+block.toString(16),hash:canonicalHashes.get(block)??blockHash(block)};
-        }
-        else if(row.method==='eth_call'){
-          const data=row.params[0].data;
-          if(data.slice(0,10)===encodeCall(ETHEREUM_FUNCTIONS.stats,[],[]))result=encodeAbi(
-            ['uint256','uint256','uint256','uint256','uint256','bool','bytes32','uint256','uint256','uint256','uint256','uint256','uint256','uint256','uint256'],
-            [12,0,240,1,1,true,'0x'+'0'.repeat(64),1,1,0,0,0,0,0,0]);
-          else {const [ids]=decodeReturn(['uint256[]'],'0x'+data.slice(10));
-            tokenCalls.push({ids:ids.map(String),block:row.params[1]});
-            result=encodeAbi(['(uint8,uint256,address)[]'],[ids.map(id=>[1,id,'0x'+'2'.repeat(40)])]);}
-        }else throw new Error('Unexpected RPC method');
-        return {jsonrpc:'2.0',id:row.id,result};
-      };
-      return Response.json(Array.isArray(payload)?payload.map(respond):respond(payload));
+    globalThis.fetch=async input=>{
+      if(!String(input).startsWith('https://cdn.lil.org/')) throw new Error('Unexpected request');
+      return traitsUnavailable?new Response(null,{status:503}):Response.json({'collection block':revealTraitFixtureBlock(String(input)),attributes:[{trait_type:'Recovered',value:'yes'}]});
     };
     export class Preparation extends DurableObject {
       constructor(ctx,env){
@@ -81,20 +54,25 @@ test('native owner hatching operations preserve private preparation through rest
           },takeOrdinary:()=>({origin:{category:'painting',assetId:1},effective:{category:'painting',assetId:1}}),
           transitionSlot:()=>{},releaseReplacement:()=>{},
           freshEggAvailable:id=>id>=55304&&id<=76700,eligibleEgg:()=>true},()=>0);
-        this.owner.initialize();this.open();
+        this.owner.initialize();
+        sql.exec("CREATE TABLE IF NOT EXISTS owner_hatching_preparations (batch_id TEXT PRIMARY KEY,request_json TEXT,block_number INTEGER,block_hash TEXT,total INTEGER,scanned INTEGER,catalog_revision INTEGER,phase TEXT,candidates INTEGER,verification_cursor TEXT,verification_passes INTEGER,observation_until_ms INTEGER)");
+        if(!sql.exec('SELECT 1 FROM owner_hatching_preparations').toArray().length) this.transaction(()=>{
+          const {batchId,sourceSha256,readyCount,grailIds,freshEggIds}=frozen;
+          this.owner.prepare({batchId,sourceSha256,readyCount,freshEggIds,
+            candidateTokenIds:Array.from({length:readyCount},(_,i)=>String(i+1)),
+            grails:grailIds.map(assetId=>({category:'animated',assetId,attributesJson:'[]'}))});
+          sql.exec("INSERT INTO owner_hatching_preparations VALUES(?,?,500,?,240,240,1,'complete',240,NULL,2,0)",
+            batchId,JSON.stringify(frozen),'0x'+'1'.repeat(64));
+        });
+        this.open();
       }
       open(){
-        this.operations=new EthereumOwnerHatchingOperations({env:{...this.env,ALCHEMY_MI_NOTE_API_KEY:'fixture',ETHEREUM_PROVIDER_CONTROL_ENABLED:'false'},
-          sql:this.ctx.storage.sql,transaction:this.transaction,store:{catalogUpdate:{ownerHatching:this.owner,reader:{
-            effectiveCatalog:()=>({...descriptor,generation:'v9-native',catalogRevision:1}),activeCatalog:()=>getRevealCatalog('111k-v9'),
-            freshOwnerEggAvailable:id=>id>=55304&&id<=76700,canonicalMetadata:ids=>ids.map(this.original),
-            pools:()=>[{available:111111-240,total:111111}]}}},recover:async()=>true,requireCurrent:async()=>{},wake:async()=>{},
-          randomInteger:maximum=>randomCalls++%maximum});
+        this.operations=new EthereumOwnerHatchingOperations({env:this.env,sql:this.ctx.storage.sql,transaction:this.transaction,
+          store:{catalogUpdate:{ownerHatching:this.owner,reader:{pools:()=>[{available:111111-240,total:111111}]}}},
+          requireCurrent:async()=>{},wake:async()=>{}});
       }
       async run(action){
         if(action==='reopen'){this.open();action='status';}
-        if(action==='clock'){now+=300000;action='status';}
-        if(action==='reorg'){canonicalHashes.set(head,blockHash(head+1000));head++;action='status';}
         if(action==='hatch'){
           const tokenId=this.ctx.storage.sql.exec('SELECT token_id FROM owner_hatching_tokens WHERE grail_asset_id IS NULL LIMIT 1').one().token_id;
           this.owner.hatch(tokenId,now);action='status';
@@ -126,19 +104,11 @@ test('native owner hatching operations preserve private preparation through rest
           }
           action='status';
         }
-        if(action==='activation-evidence')return {
-          draws:this.ctx.storage.sql.exec('SELECT position,token_id,live FROM owner_hatching_activation_candidates ORDER BY position').toArray(),
-          activation:this.ctx.storage.sql.exec('SELECT * FROM owner_hatching_activation').one(),
-          preparation:this.ctx.storage.sql.exec('SELECT * FROM owner_hatching_preparations').one(),
-          traits:this.ctx.storage.sql.exec('SELECT * FROM owner_hatching_trait_staging ORDER BY asset_id').toArray(),randomCalls,tokenCalls};
         if(action==='evidence')return {
-          candidates:this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM owner_hatching_candidates').one().n,
-          traits:this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM owner_hatching_trait_staging').one().n,
-          activationCandidates:this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM owner_hatching_activation_candidates').one().n,
-          activationChecked:this.ctx.storage.sql.exec('SELECT checked AS n FROM owner_hatching_activation').one().n,
+          added:this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('owner_hatching_activation','owner_hatching_candidates','owner_hatching_trait_staging','owner_hatching_activation_candidates','owner_hatching_verification')").one().n,
           tokens:this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM owner_hatching_tokens').one().n,
           passes:this.ctx.storage.sql.exec('SELECT verification_passes AS n FROM owner_hatching_preparations').one().n};
-        return this.operations.run(deployment,action==='begin'?begin:{...identity,action});
+        return this.operations.run(deployment,{...identity,action});
       }
     }
     export default {async fetch(request,env){try{return Response.json(await env.PREPARATION.getByName('fixture').run(new URL(request.url).pathname.slice(1)));}
@@ -160,84 +130,16 @@ test('native owner hatching operations preserve private preparation through rest
     return body;
   };
   try {
-    assert.equal((await request('begin')).total, 240);
-    assert.equal((await request('scan')).scanned, 100);
-    assert.equal((await request('reopen')).scanned, 100);
-    await request('reorg');
-    assert.match((await request<{ error: string }>('scan', 409)).error, /Ethereum changed/);
-    const refreshedScan = await request('refresh-scan');
-    assert.equal(refreshedScan.phase, 'scanning');
-    assert.equal(refreshedScan.scanned, 0);
-    assert.equal(refreshedScan.candidates, 0);
-    assert.equal(refreshedScan.total, 240);
-    assert.deepEqual(await request('reopen'), refreshedScan);
-    assert.equal((await request('scan')).scanned, 100);
-    assert.equal((await request('scan')).scanned, 200);
-    assert.equal((await request('scan')).phase, 'staging');
-    assert.match((await request<{ error: string }>('refresh-scan', 409)).error, /unfinished scan/);
-    assert.equal((await request('stage')).staged, 8);
-    assert.equal((await request('reopen')).staged, 8);
-    assert.equal((await request('stage')).phase, 'prepared');
-    const activating = await request('activate');
-    assert.equal(activating.phase, 'activating');
-    assert.equal(activating.activationChecked, 0);
-    assert.equal(activating.activationSelected, 0);
-    assert.equal((await request('reopen')).phase, 'activating');
-    const firstActivationPage = await request('activate');
-    assert.equal(firstActivationPage.phase, 'activating');
-    assert.equal(firstActivationPage.activationChecked, 100);
-    assert.equal(firstActivationPage.activationSelected, 100);
-    assert.deepEqual(await request('reopen'), firstActivationPage);
-    await request('reorg');
-    assert.match((await request<{ error: string }>('activate', 409)).error, /Ethereum changed/);
-    type ActivationEvidence = {
-      draws: Array<{ position: number; token_id: string; live: number | null }>;
-      activation: { batch_id: string; block_number: number; block_hash: string; checked: number; selected: number };
-      preparation: Record<string, unknown>; traits: Array<Record<string, unknown>>; randomCalls: number;
-      tokenCalls: Array<{ ids: string[]; block: { blockHash: string; requireCanonical: boolean } }>;
-    };
-    const stuck = await request<ActivationEvidence>('activation-evidence');
-    assert.equal(stuck.activation.checked, 100);
-    assert.equal(stuck.draws.length, 118);
-    assert.ok(stuck.draws.slice(100).every(row => row.live === null));
-    await request('reopen');
-    assert.match((await request<{ error: string }>('activate', 409)).error, /Ethereum changed/);
-    const refreshed = await request('refresh-activation');
-    assert.equal(refreshed.activationChecked, 0);
-    assert.equal(refreshed.activationSelected, 0);
-    const reset = await request<ActivationEvidence>('activation-evidence');
-    assert.deepEqual(reset.draws, stuck.draws.map(row => ({ ...row, live: null })));
-    assert.deepEqual(reset.preparation, stuck.preparation);
-    assert.deepEqual(reset.traits, stuck.traits);
-    assert.equal(reset.activation.block_number, 502);
-    assert.equal(reset.randomCalls, stuck.randomCalls);
-    assert.deepEqual(await request('reopen'), refreshed);
-    assert.deepEqual(await request<ActivationEvidence>('activation-evidence'), reset);
-    assert.equal((await request('activate')).activationChecked, 100);
-    const rechecked = await request<ActivationEvidence>('activation-evidence');
-    assert.equal(rechecked.randomCalls, stuck.randomCalls);
-    assert.deepEqual(rechecked.tokenCalls.at(-1)!.ids, stuck.draws.slice(0, 100).map(row => row.token_id));
-    assert.deepEqual(rechecked.tokenCalls.at(-1)!.block, { blockHash: reset.activation.block_hash, requireCanonical: true });
-    assert.equal((await request('activate')).phase, 'publishing');
-    const allocated = await request<ActivationEvidence>('activation-evidence');
-    assert.equal(allocated.randomCalls, stuck.randomCalls);
-    assert.deepEqual(allocated.draws, stuck.draws.map(row => ({ ...row, live: 1 })));
-    assert.deepEqual(allocated.tokenCalls.at(-1)!.ids, stuck.draws.slice(100).map(row => row.token_id));
-    assert.match((await request<{ error: string }>('refresh-activation', 409)).error, /Only an unallocated activation/);
-    assert.match((await request<{ error: string }>('refresh-scan', 409)).error, /unfinished scan/);
-    assert.deepEqual(await request<ActivationEvidence>('activation-evidence'), allocated);
-    assert.equal((await request('activate')).readyCount, 118);
-    assert.equal((await request('publish')).published, 118);
-    while ((await request('verify')).verificationCursor !== null) {}
-    assert.match((await request<{ error: string }>('complete', 409)).error, /two verification passes/);
-    await request('clock');
-    while ((await request('verify')).verificationCursor !== null) {}
-    const completed = await request('complete');
+    for (const action of ['begin', 'scan', 'refresh-scan', 'stage', 'activate', 'refresh-activation', 'complete']) {
+      assert.match((await request<{ error: string }>(action, 409)).error, /Use mixed allocation/);
+    }
+    const completed = await request('publish');
+    assert.equal(completed.published, 118);
     assert.equal(completed.complete, true);
     assert.equal(completed.staged, 9);
     assert.equal('grailIds' in completed, false);
     assert.equal('candidateTokenIds' in completed, false);
-    assert.deepEqual(await request('evidence'), { candidates: 0, traits: 0, activationCandidates: 0, activationChecked: 118, tokens: 118, passes: 2 });
+    assert.deepEqual(await request('evidence'), { added: 0, tokens: 118, passes: 2 });
     assert.deepEqual(await request('reopen'), completed);
     const firstPage = await request('verify');
     assert.equal(firstPage.complete, true);
@@ -252,7 +154,7 @@ test('native owner hatching operations preserve private preparation through rest
     assert.notEqual((await request('verify')).verificationCursor, null);
     while ((await request('verify')).verificationCursor !== null) {}
     assert.deepEqual(await request('status'), completed);
-    assert.deepEqual(await request('evidence'), { candidates: 0, traits: 0, activationCandidates: 0, activationChecked: 118, tokens: 118, passes: 4 });
+    assert.deepEqual(await request('evidence'), { added: 0, tokens: 118, passes: 4 });
     const hatched = await request('hatch');
     assert.equal(hatched.phase, 'complete');
     assert.equal(hatched.hatched, 1);
@@ -266,7 +168,6 @@ test('native owner hatching operations preserve private preparation through rest
     assert.equal(failed.pendingEnrichment, 1);
     assert.equal(failed.failedEnrichment, 1);
     assert.match((await request<{ error: string }>('verify', 409)).error, /failed trait enrichments/);
-    assert.match((await request<{ error: string }>('complete', 409)).error, /failed trait enrichments/);
     assert.equal((await request('reopen')).phase, 'complete');
     const recovered = await request('recover-traits');
     assert.equal(recovered.pendingEnrichment, 0);
@@ -274,7 +175,7 @@ test('native owner hatching operations preserve private preparation through rest
     await request('publish');
     assert.notEqual((await request('verify')).verificationCursor, null);
     while ((await request('verify')).verificationCursor !== null) {}
-    assert.equal((await request('complete')).complete, true);
-    assert.deepEqual(await request('evidence'), { candidates: 0, traits: 0, activationCandidates: 0, activationChecked: 118, tokens: 118, passes: 5 });
+    assert.equal((await request('status')).complete, true);
+    assert.deepEqual(await request('evidence'), { added: 0, tokens: 118, passes: 5 });
   } finally { await runtime.dispose(); }
 });

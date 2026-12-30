@@ -2,17 +2,16 @@ import assert from 'node:assert/strict';
 import {encodeAbiParameters, encodeDeployData, encodeFunctionData, keccak256, parseAbi, zeroAddress, zeroHash} from 'viem';
 import release from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import nft from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
-import {DMX_MAINNET_MINT_PRICE_WEI} from '../../shared/ethereum/dmxSale.ts';
+import handoff from '../../releases/dmx-sale-mainnet-v3/deployment.json' with {type: 'json'};
 import {admin, collection, collectionAbi, reservedIds, sameBlock} from './mainnet-state.mjs';
 
 export const v2 = release.controller;
 export const allocator = release.allocationOperator;
-export const price = BigInt(DMX_MAINNET_MINT_PRICE_WEI);
+export const price = BigInt(handoff.unitPriceWei);
 export const idsHash = ids => keccak256(encodeAbiParameters([{type:'uint256[]'}], [ids.map(BigInt)]));
 export const poolHash = idsHash(reservedIds);
 assert.equal(poolHash, '0x6c03631e04e5eed3ac0cd54840edec9a4aa07c0381f286ca8d3bf6776b509cf9');
-export const nftAbi = [...collectionAbi, ...parseAbi(['function ownerOf(uint256) view returns(address)',
-  'function claimTo(address,uint256,uint256,bytes)', 'function usedRedemptionOrders(uint256) view returns(bool)'])];
+export const nftAbi = [...collectionAbi, ...parseAbi(['function ownerOf(uint256) view returns(address)'])];
 export const saleAbi = parseAbi([
   'function collection() view returns(address)', 'function owner() view returns(address)',
   'function pendingOwner() view returns(address)', 'function allocationOperator() view returns(address)',
@@ -67,7 +66,7 @@ export async function checkHistory(client, address, startBlock, blockNumber, inv
   assert.equal(idsHash(allocated.sort((a,b) => a-b)), inventory.allocatedIdsHash, 'Allocation history mismatch');
 }
 
-export async function snapshotV2(client, block, {nominated = zeroAddress, history = true} = {}) {
+export async function snapshotV2(client, block, nominated) {
   const blockNumber = block.number;
   const sale = (functionName, ...args) => ({address:v2, abi:saleAbi, functionName, args});
   const token = (functionName, ...args) => ({address:collection, abi:nftAbi, functionName, args});
@@ -84,12 +83,12 @@ export async function snapshotV2(client, block, {nominated = zeroAddress, histor
   const [owner,pending,signer,renderer,mintPaused,redeemPaused,bound,operator,next,allocation,remaining,count,open,unit,max] = controls;
   assert.deepEqual([owner,pending,signer,renderer,bound,operator,next,allocation].map(v=>v.toLowerCase()),
     [v2,nominated,nft.collection.quoteSigner,release.renderer,collection,admin,zeroAddress,allocator]);
-  assert.deepEqual([mintPaused,redeemPaused,open,unit,max],[false,false,nominated===zeroAddress,price,15n]);
+  assert.deepEqual([mintPaused,redeemPaused,open,unit,max],[false,false,false,price,15n]);
   const issued = await batch(reservedIds.map(id=>token('issued',BigInt(id))));
   const orders = await batch(reservedIds.map(id=>sale('allocationOrderOf',BigInt(id))));
   const inventory = partitionInventory(issued,orders,remaining,count);
   assert.ok(inventory.free.length > 0,'Public sale sold out');
-  if (history) await checkHistory(client,v2,release.deploymentBlock,blockNumber,inventory,orders);
+  await checkHistory(client,v2,release.deploymentBlock,blockNumber,inventory,orders);
   const custody = inventory.native.length ? await batch(inventory.native.map(id=>token('ownerOf',BigInt(id+999999)))) : [];
   await sameBlock(client,block);
   const summary = {block:Number(blockNumber),blockHash:block.hash,remaining:Number(remaining),native:inventory.native.length,

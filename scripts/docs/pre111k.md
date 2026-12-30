@@ -1,9 +1,8 @@
 # pre111k relic reservations
 
 `/111k/relics` is a public page with a `Live` badge and a `Claim on VVV` link to
-`https://www.vvv.so/111k`. Mainnet reservations are closed: the backend never
-issues new mainnet authorizations, even if `ETHEREUM_PRE111K_MAINNET_ENABLED` is
-set to `true`. Mainnet status still returns chain counts with `config.enabled`
+`https://www.vvv.so/111k`. Mainnet reservations are closed. The Worker has no
+mainnet reservation signer or enable flag. Mainnet status returns chain counts with `config.enabled`
 set to `false`, and existing reservation transactions remain confirmable.
 Authorizations issued before closure can remain valid for up to ten minutes.
 Closing backend admission does not change existing reservations or the contract.
@@ -89,45 +88,38 @@ cast balance "$PRE111K_ADDRESS" --rpc-url "$PRE111K_RPC_URL"
 cast send "$PRE111K_ADDRESS" 'withdraw()' --account YOUR_WITHDRAWAL_CALLER --rpc-url "$PRE111K_RPC_URL"
 ```
 
-## Signer rotation and admission
+## Sepolia signer rotation
 
-The immutable administrator may call `setQuoteSigner(address)` with a nonzero
-new signer. Sepolia uses the existing deployment wallet as administrator;
-mainnet deployment uses the treasury Safe. The administrator has no alternate
-funds-transfer capability.
+The contract administrator can call `setQuoteSigner(address)` with a nonzero
+new signer. On Sepolia, use the existing deployment wallet.
 
-1. Disable the affected network's `ETHEREUM_PRE111K_*_ENABLED` variable and deploy
-   the API configuration.
+1. Disable `ETHEREUM_PRE111K_SEPOLIA_ENABLED` and deploy the API configuration.
 2. Provision the replacement signing key securely. From the administrator, call
    `setQuoteSigner(address)` and wait for confirmation.
-3. Update the corresponding Worker signer secret using the Cloudflare CLI prompt or
-   standard input. Never pass its value as a command argument or commit it.
-4. On Sepolia, verify the onchain signer matches the backend key and check
-   preparation with a non-broadcast simulation. Re-enable Sepolia admission and
-   deploy the API. Mainnet admission remains closed independently of its flag.
+3. Update `ETHEREUM_PRE111K_SEPOLIA_SIGNER_SECRET` through the Cloudflare CLI
+   prompt or standard input. Keep its value out of command arguments and source files.
+4. Verify the onchain signer matches the backend key and check preparation
+   with a non-broadcast simulation. Re-enable Sepolia admission and deploy the API.
 
 Disabling admission stops new quotes. Existing quotes can remain valid for up to
-ten minutes; replacing the onchain signer invalidates quotes from the old signer.
+ten minutes. Replacing the onchain signer invalidates quotes from the old signer.
 Withdrawal remains permissionless regardless of backend availability.
 
 ## Deployment configuration
 
-The API has independent `ETHEREUM_PRE111K_MAINNET_*` and
-`ETHEREUM_PRE111K_SEPOLIA_*` settings: `CONTRACT_ADDRESS`, `DEPLOYMENT_BLOCK`,
-`ENABLED`, `PRICE_WEI`, and `SIGNER_SECRET`. The mainnet `ENABLED` flag is `false`;
-the backend also enforces mainnet closure in code. For Sepolia, set `PRICE_WEI` in
-`cloud/workers/api/vars.json` and the matching `INITIAL_PRICE_WEI` in
-`src/ethereum/DirectPaymentPage.tsx` to the same canonical unsigned decimal wei
-string for `devnet`. Deploy both the Worker and storefront. The devnet button
-shows that price immediately and updates if status reports a different price.
-The storefront requires a fresh click if the prepared price changes.
-RPC reads reuse `ALCHEMY_MI_NOTE_API_KEY`.
-Both network signer secrets are required for the deployed API. Each signer has
-its own encrypted local keystore and a password stored in macOS Keychain; the
-Worker receives only its corresponding signing key as a secret. To back up a
-local signer, preserve its complete keystore and its encryption password.
-Deployment records identify the public signer addresses. A disabled network
-has no direct-transfer fallback.
+Both networks retain their contract address, deployment block and price
+settings for status reads. Only Sepolia has an enable flag and a signing
+secret. The mainnet administrator remains the treasury Safe. Keep the
+historical deployment records and encrypted keystores intact. The passkey
+sponsor check excludes the retired mainnet signer by its public address.
+
+For Sepolia, set `ETHEREUM_PRE111K_SEPOLIA_PRICE_WEI` in
+`cloud/workers/api/vars.json` and `INITIAL_PRICE_WEI` in
+`src/ethereum/DirectPaymentPage.tsx` to the same unsigned decimal wei string.
+Deploy both the Worker and storefront. The devnet button shows that price
+immediately and updates if status reports a different price. The storefront
+requires a fresh click if the prepared price changes. RPC reads reuse
+`ALCHEMY_MI_NOTE_API_KEY`.
 
 `ETHEREUM_PRE111K_ACCESS_CODES` remains a required Worker secret for Sepolia
 reservations. Its value is a JSON array of nonempty code strings; provision it through

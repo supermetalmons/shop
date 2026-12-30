@@ -17,7 +17,7 @@ export function mixedAllocationScope(definition: MixedAllocationDefinition) {
 }
 
 export type MixedAllocationMaintenanceRequest = Pick<OwnerHatchingMaintenanceRequest, 'deploymentId' | 'batchId' | 'expectedRevision'> & {
-  action: OwnerHatchingMaintenanceRequest['action'] | 'cancel';
+  action: 'begin' | 'scan' | 'refresh-scan' | 'stage' | 'activate' | 'refresh-activation' | 'status' | 'verify' | 'complete' | 'cancel';
   definitionSha256?: string;
   packageSha256?: string;
   readyListSha256?: string;

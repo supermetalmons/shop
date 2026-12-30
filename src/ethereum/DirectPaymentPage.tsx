@@ -11,10 +11,7 @@ import { usePre111k } from './usePre111k';
 import { usePre111kAccess } from './usePre111kAccess';
 import '../styles/pre111k.css';
 
-const INITIAL_PRICE_WEI: Record<Pre111kNetwork, string> = {
-  mainnet: '2230000000000000000',
-  devnet: '3330000000000000',
-};
+const INITIAL_PRICE_WEI = '3330000000000000';
 
 const narrowFooterQuery = () => window.matchMedia('(max-width: 860px)');
 
@@ -70,14 +67,14 @@ export default function DirectPaymentPage({ network }: { network: Pre111kNetwork
     return () => { document.body.classList.remove('relic-page-body'); };
   }, []);
 
-  return network === 'mainnet' ? <RelicClaimPage /> : <RelicReservationPage network={network} />;
+  return network === 'mainnet' ? <RelicClaimPage /> : <RelicReservationPage />;
 }
 
-function RelicReservationPage({ network }: { network: 'devnet' }) {
+function RelicReservationPage() {
   const narrowFooter = useSyncExternalStore(subscribeToFooterWidth, () => narrowFooterQuery().matches, () => false);
   const access = usePre111kAccess();
   const approved = Boolean(access.code);
-  const model = usePre111k(network, access.code, access.reject);
+  const model = usePre111k(access.code, access.reject);
   const { wallet, status } = model;
   const reservationSection = useRef<HTMLElement>(null);
   const previouslyApproved = useRef(approved);
@@ -90,17 +87,17 @@ function RelicReservationPage({ network }: { network: 'devnet' }) {
   const remaining = model.statusQuery.isError ? null : status?.remainingRelics;
   const available = status?.config.enabled && remaining != null && remaining > 0;
   const soldOut = remaining === 0;
-  const [prices, setPrices] = useState(INITIAL_PRICE_WEI);
-  const lastPriceUpdate = useRef({ mainnet: 0, devnet: 0 });
+  const [lastPrice, setLastPrice] = useState(INITIAL_PRICE_WEI);
+  const lastPriceUpdate = useRef(0);
   const backendPrice = status?.config.priceWei;
   const { dataUpdatedAt } = model.statusQuery;
   useEffect(() => {
-    if (backendPrice === undefined || dataUpdatedAt <= lastPriceUpdate.current[network]) return;
-    lastPriceUpdate.current[network] = dataUpdatedAt;
-    if (backendPrice !== prices[network]) setPrices({ ...prices, [network]: backendPrice });
-  }, [backendPrice, dataUpdatedAt, network, prices]);
+    if (backendPrice === undefined || dataUpdatedAt <= lastPriceUpdate.current) return;
+    lastPriceUpdate.current = dataUpdatedAt;
+    setLastPrice(backendPrice);
+  }, [backendPrice, dataUpdatedAt]);
   const currentPrice = model.statusQuery.isError ? undefined : backendPrice;
-  const price = `${formatEtherAmount(currentPrice ?? prices[network], 18)} ETH`;
+  const price = `${formatEtherAmount(currentPrice ?? lastPrice, 18)} ETH`;
   const action = approved ? 'Reserve' : 'Reserve Relic';
   const actionLabel = `${action} · ${price}`;
   const explorerLink = model.transactionHash && status ? ethereumExplorerTransaction(status.config, model.transactionHash) : null;

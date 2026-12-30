@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict';
-import {lstatSync, mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {encodeAbiParameters, getContractAddress, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash} from 'viem';
 import legacy from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import token from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
-import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {withDmxMainnetMaintenance} from '../shared/dmxMainnetFeeCommitments.ts';
 import {replacementJournal} from './adminNonce.mjs';
 import {admin, collection, digest, mainnetProvider, reservedIds, root, sameBlock} from './mainnet-state.mjs';
 import {readAttempts, verifyMainnetAttempt} from './mainnet-transactions.mjs';
 import {allocator, calldata, checkHistory, idsHash, nftAbi, openingData, poolHash, price, saleAbi, snapshotV2, v2} from './v3-inventory.mjs';
-import {directory, storefront} from './v3-release.mjs';
 import {acceptedV3SourceSha256, frozenV3Source, requireV3SourceVerification, verifyV3SourceDeployment} from './v3-source.mjs';
-import {budget, fundingLimit, fundingQuote} from './v3-transactions.mjs';
+import published from '../../releases/dmx-sale-mainnet-v3/deployment.json' with {type: 'json'};
+
+const directory = resolve(root, '.operations/dmx-sale-mainnet-v3');
+const budget = 15_000_000_000_000_000n;
+const fundingLimit = 100_000_000_000_000n;
+
+function fundingQuote(balance) {
+  assert.ok(balance >= 0n);
+  return {adminBalanceWei: balance.toString(), topUpWei: (balance >= budget ? 0n : budget - balance).toString()};
+}
 
 const ownership = parseAbi([
   'event OwnershipTransferStarted(address indexed previousOwner,address indexed newOwner)',
@@ -95,7 +101,7 @@ async function verifyTransactions(client, journal, bundle, latestOnly) {
 async function handoff(client, journal, bundle, transactions, frozen) {
   const {artifact, source} = bundle;
   const v3 = source.address;
-  const original = await snapshotV2(client, blockOf(transactions.nominate), {nominated: v3});
+  const original = await snapshotV2(client, blockOf(transactions.nominate), v3);
   assert.deepEqual(original.summary, frozen, 'V2 nomination snapshot differs from the journal');
   const drained = journal.record('drained-' + frozen.allocatedIdsHash);
   assert.ok(drained.controller === v2 && drained.unresolved === 0 && drained.allocatedCount === frozen.allocatedCount &&
@@ -197,6 +203,14 @@ async function checkHead(client, bundle, original, block, opening) {
     legacyProceedsWei: summary.balanceWei, proceedsWei: balances[1].toString()};
 }
 
+async function storefront() {
+  const response = await fetch('https://api.mons.shop/ethereum/dmx-sale/mainnet/config', {
+    headers: {Origin: 'https://mons.shop'}, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15_000),
+  });
+  assert.ok(response.ok, 'Storefront configuration unavailable');
+  return response.json();
+}
+
 async function applicationReady(source, deployment, readSettings, readShop) {
   const [settings, shop] = await Promise.all([readSettings(), readShop()]);
   assert.equal(typeof settings.stripeEnabled, 'boolean');
@@ -209,8 +223,10 @@ async function applicationReady(source, deployment, readSettings, readShop) {
   return {stripeEnabled: settings.stripeEnabled, stripeUnitAmountCents: settings.stripeUnitAmountCents};
 }
 
-export async function verifyV3({latestOnly = false, client = mainnetProvider(), journal = releaseJournal(),
+export async function verifyV3({latestOnly = false, historicalDeployment, client = mainnetProvider(), journal = releaseJournal(),
   readSettings = () => withDmxMainnetMaintenance(binding => binding.v3Readiness()), readShop = storefront} = {}) {
+  const historical = historicalDeployment !== undefined;
+  assert.ok(!(historical && latestOnly), 'Historical verification requires finality');
   assert.equal(await client.getChainId(), 1);
   const bundle = frozenV3Source(journal);
   const {source} = bundle;
@@ -227,10 +243,10 @@ export async function verifyV3({latestOnly = false, client = mainnetProvider(), 
     return state.get(block.hash);
   };
   const handoffState = await inspect(opening);
-  const finalizedState = finalized ? await inspect(finalized) : null;
-  const latestState = await inspect(latest);
-  const application = await applicationReady(source, transactions.deploy, readSettings, readShop);
-  if (!latestOnly) assert.ok(application.stripeEnabled, 'Resume Stripe checkout before final verification');
+  const finalizedState = finalized && !historical ? await inspect(finalized) : null;
+  const latestState = historical ? null : await inspect(latest);
+  const application = historical ? null : await applicationReady(source, transactions.deploy, readSettings, readShop);
+  if (!historical && !latestOnly) assert.ok(application.stripeEnabled, 'Resume Stripe checkout before final verification');
   for (const block of [...Object.values(transactions).map(blockOf), latest, ...(finalized ? [finalized] : [])]) await sameBlock(client, block);
   assert.ok((await anchor('latest')).number >= latest.number, 'Latest head moved backwards');
   if (finalized) assert.ok((await anchor('finalized')).number >= finalized.number, 'Finalized head moved backwards');
@@ -245,21 +261,15 @@ export async function verifyV3({latestOnly = false, client = mainnetProvider(), 
     runtimeKeccak256: source.runtimeKeccak256, acceptedControllerSourceSha256: acceptedV3SourceSha256,
     artifactSha256: source.artifactHash, standardInputSha256: source.compilerInputHash,
     maximumOperationFeeWei: budget.toString(), actualFeeWei: spent.toString(), allTransactionsFinalized: !latestOnly, transactions};
+  if (historical) assert.deepEqual(deployment, historicalDeployment, 'V3 deployment differs from the finalized handoff');
   return {deployment, latest: latestState, finalized: finalizedState, application};
 }
 
 if (import.meta.main) {
   try {
     const [action = 'verify', ...extra] = process.argv.slice(2);
-    assert.ok(!extra.length && ['latest', 'verify', 'finalize'].includes(action), 'Use latest, verify or finalize');
-    const result = await verifyV3({latestOnly: action === 'latest'});
-    if (action === 'finalize') {
-      assert.ok(result.finalized && result.deployment.allTransactionsFinalized);
-      const output = resolve(root, 'releases/dmx-sale-mainnet-v3');
-      mkdirSync(output, {recursive: true});
-      assert.ok(lstatSync(output).isDirectory());
-      writeJsonOnce(resolve(output, 'deployment.json'), result.deployment, 0o644);
-    }
+    assert.ok(!extra.length && ['latest', 'verify', 'historical'].includes(action), 'Use latest, verify or historical');
+    const result = await verifyV3({latestOnly: action === 'latest', historicalDeployment: action === 'historical' ? published : undefined});
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     const line = error.stack?.split('\n').find(value => value.includes('v3-verify.mjs:'));
