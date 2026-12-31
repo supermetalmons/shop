@@ -26,7 +26,7 @@ function requireBundledIdentity({ target, collectionBlocksSha256 }: Stored['defi
 
 const versionMatch = 'SELECT 1 FROM ethereum_reveal_catalog_versions WHERE catalog_version=? AND manifest_sha256=? AND collection_blocks_sha256=?';
 
-export async function requireCompletedReleaseProof(db: D1Database, deployment: Pick<EthereumRevealDeployment, 'deploymentId'>) {
+export async function requireCompletedReleaseProof(db: D1Database, deployment: EthereumRevealDeployment) {
   const pending = await db.prepare(`SELECT batch_id FROM ethereum_reveal_release_proofs
     WHERE deployment_id=? AND checkpoint_sha256 IS NULL`).bind(deployment.deploymentId).first<{ batch_id: string }>();
   if (pending) throw new Error(`Resume verification for batch ${pending.batch_id} before starting another catalog operation.`);

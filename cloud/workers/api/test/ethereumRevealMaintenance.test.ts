@@ -73,26 +73,17 @@ test('private reveal maintenance accepts only explicit identities and revisions'
   }
   assert.deepEqual(Object.getOwnPropertyNames(EthereumRevealMaintenance.prototype).sort(),
     ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'drifellaPages', 'duplicateCorrection', 'inspectReplacement',
-      'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'preassignDrowee', 'purgeRetired',
+      'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'purgeRetired',
       'retireForReplacement', 'stageMixedRelease', 'twinMetadata']);
   for (const value of [null, {}, { ...request, expectedRevision: 0 }, { ...request, expectedRevision: '4' },
     { ...request, deploymentId: '../old' }, { ...request, contractAddress: currentContract }]) {
     await assert.rejects(f.maintenance.purgeRetired(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.inspectRetired(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.drifellaPages(value, [page]), /Invalid reveal maintenance/);
-    await assert.rejects(f.maintenance.preassignDrowee(value, 'apply'), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.mixedReleasePredecessor(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.stageMixedRelease(value), /package staging|reviewed release identity/);
     await assert.rejects(f.maintenance.mixedAllocation(value), /Invalid mixed allocation/);
   }
-  assert.deepEqual(f.calls, []);
-});
-
-test('DROWEE preassignment rejects even an active Sepolia deployment before any draw', async () => {
-  const f = fixture();
-  Object.assign(f.registry.row!, { state: 'active', revision: 63, retired_at_ms: null, replacement_deployment_id: null,
-    effective_package_sha256: null });
-  await assert.rejects(f.maintenance.preassignDrowee({ ...request, expectedRevision: 63 }, 'apply'), /does not match its release/);
   assert.deepEqual(f.calls, []);
 });
 

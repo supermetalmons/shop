@@ -1,7 +1,5 @@
 import { currentTwinDeployment, EthereumTwinMetadataOperation } from './ethereumTwinMetadata.js';
 import { parseDrifellaTargets, stageDrifellaPages, verifyDrifellaRepairs } from './ethereumDrifellaPages.js';
-import { requireDroweeScope, runDroweePreassignment } from './ethereumDroweePreassignment.js';
-import { requireCompletedReleaseProof } from './ethereumRevealPackages.js';
 import { currentArtistMetadataDeployment, EthereumArtistMetadataOperation } from './ethereumArtistMetadata.js';
 import { parseArtistMetadataRequest, type ArtistMetadataPage } from '../../../../shared/ethereum/artistMetadataMaintenance.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
@@ -179,18 +177,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
         wave.release();
       }
     }
-  }
-
-  async preassignDrowee(value: unknown, action: unknown) {
-    const request = parseRevealMaintenanceRequest(value);
-    return this.#enqueueMixed(async () => {
-      await requireCompletedReleaseProof(this.env.OPS_DB, request);
-      const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId, true);
-      const operation = requireDroweeScope(deployment, request.expectedRevision, action);
-      this.requireMaintenanceInventory(deployment);
-      this.requireReady(deployment);
-      return this.transaction(() => runDroweePreassignment(this.ctx.storage.sql, this.store, operation));
-    });
   }
 
   async drifellaPages(value: unknown, input: unknown) {

@@ -113,6 +113,14 @@ function fixture(t: TestContext, ordinaryTraits: Array<{ trait_type: string; val
       try { return { value: action(), queries }; } finally { observed = undefined; }
     },
     builds: () => buildCount, draws: () => ordinaryCount,
+    reservePainting(fixedEggId?: number) {
+      const { origin, effective } = hooks.takeOrdinary()!;
+      store.protectOrdinaryReward(origin, effective, 2000);
+      if (fixedEggId !== undefined) {
+        database.prepare('INSERT INTO owner_hatching_fixed_rewards(egg_id,assigned_at_ms) VALUES(?,2000)').run(fixedEggId);
+        hooks.releaseReplacement(origin, fixedEggId);
+      }
+    },
     mintFresh: (tokenId: string, eggId: number, originalPaintingId: number) => {
       database.prepare("DELETE FROM free_assets WHERE category='egg' AND asset_id=?").run(eggId);
       database.prepare("UPDATE pool_counts SET available=available-1 WHERE category='egg'").run();
@@ -320,37 +328,24 @@ test('ordinary hatch draws live, replaces the free slot with a fresh egg, and pr
   assert.equal(f.store.enrichmentPage(3000).length, 1);
 });
 
-test('preassignment preserves readiness, releases eggs immediately and honors fixed rewards in reverse claim order', t => {
+test('fixed rewards survive reopening and reverse claims without a new draw or slot release', t => {
   const f = fixture(t);
-  const batch = { ...f.input, candidateTokenIds: ['1', '2', '3'], readyCount: 3, freshEggIds: [55_304, 55_305] };
-  f.store.prepare(batch, 1000);
-  f.store.completePublications(f.store.claimPublications(1000).map(job => ({ job, status: 'published' })), 1000);
-  const before = f.store.reader.canonicals(batch.candidateTokenIds);
-  const status = f.store.reader.batchStatus(batch.batchId);
-  const inventory = () => f.database.prepare('SELECT * FROM free_assets ORDER BY category,asset_id').all().map(row => ({ ...row }));
-  assert.equal(f.store.reader.unbackedOrdinaryCount(), 2);
-  assert.equal(f.store.preassignOrdinary(batch.batchId, 2, 2000), undefined);
-  assert.equal(f.store.reader.unbackedOrdinaryCount(), 0);
-  assert.deepEqual(f.reopen().prepare(batch, 3000), status);
-  assert.deepEqual(f.store.reader.readyTokenIds(), batch.candidateTokenIds);
-  assert.deepEqual(f.store.reader.canonicals(batch.candidateTokenIds), before);
-  assert.deepEqual(f.store.claimPublications(3000), []);
-  const free = inventory();
-  assert.deepEqual(free, [{ category: 'egg', asset_id: 55_304 }, { category: 'egg', asset_id: 55_305 }, { category: 'painting', asset_id: 3 }]);
-  assert.throws(() => f.store.preassignOrdinary(batch.batchId, 2, 3000), /ordinary/i);
-  const fixed = f.database.prepare(`SELECT b.sponsor,b.asset_id FROM owner_hatching_ordinary_backing b
-    JOIN owner_hatching_fixed_rewards r USING(egg_id) WHERE r.assigned_at_ms=2000 ORDER BY egg_id DESC`).all();
-  assert.equal(fixed.length, 2);
-  for (const { sponsor, asset_id } of fixed) {
-    const id = String(sponsor);
+  f.store.prepare({ ...f.input, grails: [], freshEggIds: [55_304, 55_305] }, 1000);
+  f.reservePainting(55_304);
+  f.reservePainting(55_305);
+  const free = f.database.prepare('SELECT * FROM free_assets ORDER BY category,asset_id');
+  const before = free.all();
+  assert.equal(f.reopen().reader.unbackedOrdinaryCount(), 0);
+  assert.deepEqual(f.store.reader.readyTokenIds(), ['1', '4']);
+  for (const [id, expected] of [['4', 2], ['1', 1]] as const) {
+    assert.equal(f.store.reader.canonical(id)!.category, 'egg');
     const result = f.store.hatch(id, 4000);
     assert.equal(result.kind, 'hatched');
-    assert.equal(result.artwork.image, `https://example.com/painting/${asset_id}.png`);
+    assert.equal(result.artwork.image, `https://example.com/painting/${expected}.png`);
     assert.deepEqual(f.reopen().hatch(id, 5000), result);
-    assert.deepEqual(inventory(), free);
+    assert.deepEqual(free.all(), before);
   }
   assert.equal(f.draws(), 2);
-  assert.deepEqual(f.store.reader.readyTokenIds(), ['1']);
   assert.equal(f.store.enrichmentPage(6000).length, 2);
   assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM owner_hatching_ordinary_backing WHERE claimed_by=sponsor').get()!.n, 2);
   assert.throws(() => f.database.exec('DELETE FROM owner_hatching_fixed_rewards'), /cannot be deleted/);
@@ -360,7 +355,7 @@ test('preassignment preserves readiness, releases eggs immediately and honors fi
 test('a replacement egg can hatch before the original holder claims the fixed artwork', t => {
   const f = fixture(t);
   f.store.prepare(f.input, 1000);
-  f.store.preassignOrdinary(f.input.batchId, 1, 2000);
+  f.reservePainting(55_304);
   f.mintFresh('5', 55_304, 1);
   f.store.prepare({ ...f.input, batchId: 'later', candidateTokenIds: ['5'], readyCount: 1, grails: [], freshEggIds: [55_305] }, 3000);
   assert.equal(f.store.hatch('5', 4000).kind, 'hatched');
@@ -378,14 +373,9 @@ test('a replacement egg can hatch before the original holder claims the fixed ar
 test('ordinary shared reserves cannot take fixed rewards and fixed sponsors cannot take shared reserves', t => {
   const f = fixture(t);
   f.store.prepare(f.input, 1000);
+  f.reservePainting(55_304);
   f.store.prepare({ ...f.input, batchId: 'another', candidateTokenIds: ['2'], readyCount: 1, grails: [], freshEggIds: [55_305] }, 1000);
-  f.store.preassignOrdinary(f.input.batchId, 1, 2000);
-  assert.equal(f.store.reader.unbackedOrdinaryCount(), 1);
-  const shared = { category: 'painting' as const, assetId: 2 };
-  f.database.exec("DELETE FROM free_assets WHERE category='painting' AND asset_id=2; UPDATE pool_counts SET available=available-1 WHERE category='painting'");
-  f.store.protectOrdinaryReward(shared, shared, 3000);
-  assert.equal(f.store.reader.unbackedOrdinaryCount(), 0);
-  assert.throws(() => f.store.preassignOrdinary('another', 1, 4000), /ordinary/i);
+  f.reservePainting();
   const crossClaim = f.database.prepare('UPDATE owner_hatching_ordinary_backing SET claimed_by=? WHERE sponsor=?');
   assert.throws(() => crossClaim.run('2', '4'), /fixed/i);
   assert.throws(() => crossClaim.run('4', '2'), /fixed/i);
@@ -393,31 +383,7 @@ test('ordinary shared reserves cannot take fixed rewards and fixed sponsors cann
   assert.equal(f.store.reader.canonical('2')!.assetId, 2);
   assert.equal(f.store.hatch('4', 6000).kind, 'hatched');
   assert.equal(f.store.reader.canonical('4')!.assetId, 1);
-  assert.equal(f.draws(), 1);
-});
-
-test('ordinary preassignment rejects changed eligibility and rolls back all exchanges on a late failure', t => {
-  const f = fixture(t);
-  f.store.prepare({ ...f.input, grails: [], freshEggIds: [55_304, 55_305] }, 1000);
-  const snapshot = () => ['free_assets', 'pool_counts', 'owner_hatching_tokens', 'owner_hatching_fresh_eggs',
-    'owner_hatching_slot_overrides', 'owner_hatching_slot_history', 'owner_hatching_ordinary_backing',
-    'owner_hatching_fixed_rewards'].map(table => f.database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
-  const before = snapshot();
-  assert.throws(() => f.store.preassignOrdinary(f.input.batchId, 1, 2000), /ordinary/i);
-  f.block(true);
-  assert.throws(() => f.store.preassignOrdinary(f.input.batchId, 2, 2000), /ordinary/i);
-  f.block(false);
-  f.failBuild(true);
-  assert.throws(() => f.store.preassignOrdinary(f.input.batchId, 2, 2000), /injected build failure/);
-  f.failBuild(false);
-  f.database.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON owner_hatching_fixed_rewards
-    WHEN EXISTS(SELECT 1 FROM owner_hatching_fixed_rewards) BEGIN SELECT RAISE(ABORT,'injected late failure'); END`);
-  assert.throws(() => f.store.preassignOrdinary(f.input.batchId, 2, 2000), /injected late failure/);
-  assert.deepEqual(snapshot(), before);
-  assert.equal(f.store.hatch('4', 3000).kind, 'hatched');
-  const afterHatch = snapshot();
-  assert.throws(() => f.store.preassignOrdinary(f.input.batchId, 2, 4000), /ordinary/i);
-  assert.deepEqual(snapshot(), afterHatch);
+  assert.equal(f.draws(), 2);
 });
 
 test('ordinary exhaustion and blocked eligibility leave readiness and all inventory unchanged', t => {
