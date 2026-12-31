@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
-import { createElement, type PropsWithChildren } from 'react';
+import { createElement, useLayoutEffect, type PropsWithChildren } from 'react';
 import { PublicKey } from '@solana/web3.js';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { FRONTEND_DROPS, getFrontendDrop } from '../../../src/config/deployment.ts';
@@ -28,8 +28,9 @@ const { useShopActionContinuation } = await import('../../../src/shop/account/us
 const { useShopInventoryQueries } = await import('../../../src/shop/inventory/useShopInventoryQueries.ts');
 const { useShopInventorySource, useShopInventoryMaintenance } = await import('../../../src/shop/inventory/useShopInventorySource.ts');
 const { useShopInventoryView } = await import('../../../src/shop/inventory/useShopInventoryView.ts');
+const { useInventorySelectionState, useProductInventorySelection } = await import('../../../src/shop/inventory/useInventorySelection.ts');
 const { useShopInventorySelection, useShopInventorySelectionState } = await import('../../../src/shop/inventory/useShopInventorySelection.ts');
-const { ShopSelectionBar } = await import('../../../src/shop/ui/ShopSelectionBar.tsx');
+const { SolanaSelectionBar } = await import('../../../src/shop/ui/ShopSelectionBar.tsx');
 type SourceOptions = Parameters<typeof useShopInventorySource>[0];
 type Views = Parameters<typeof useShopInventoryMaintenance>[1];
 type ViewOptions = Parameters<typeof useShopInventoryView>[0];
@@ -180,6 +181,77 @@ function useInventoryHarness({ options, views, viewOptions, selectionOptions }: 
   return { source, view, selection, state };
 }
 
+test('the first product selection after a wallet switch works before passive effects run', t => {
+  const clearSolanaSelection = t.mock.fn();
+  const { result, rerender } = renderHook((scope: string) => {
+    const selection = useProductInventorySelection({
+      scope, items: [{ id: 'first' }, { id: 'second' }], dismissalBlocked: false,
+      solana: { selected: new Set<string>(), toggleSelected: assert.fail }, clearSolanaSelection,
+      toggle: (ids, item) => new Set([...ids, item.id]),
+    });
+    useLayoutEffect(() => {
+      if (scope === 'wallet-b') selection.toggleSelected('second');
+    }, [scope]);
+    return selection;
+  }, { initialProps: 'wallet-a' });
+  act(() => result.current.toggleSelected('first'));
+  rerender('wallet-b');
+  assert.deepEqual([...result.current.selected], ['second']);
+  assert.equal(clearSolanaSelection.mock.callCount(), 2);
+});
+
+test('a late removal from an old product scope leaves the new selection alone', () => {
+  const { result, rerender } = renderHook(useInventorySelectionState, { initialProps: 'wallet-a' });
+  act(() => result.current.replaceSelection(['card']));
+  const removeSubmitted = result.current.removeSelected;
+  rerender('wallet-b');
+  assert.equal(result.current.selected.size, 0);
+  act(() => result.current.replaceSelection(['card', 'other']));
+  act(() => removeSubmitted(['card']));
+  assert.deepEqual([...result.current.selected], ['card', 'other']);
+});
+
+test('Solana selection renders only the applicable actions and keeps progress controls disabled', () => {
+  const inventory = [box('pack'), box('clear-pack', 'clear_cards', '1'),
+    { id: 'card', kind: 'dude', name: 'Card', dropId: 'clear_cards', dudeId: 1, image: 'https://images.example/card.webp' } as const];
+  const options = sourceOptions({ inventory });
+  const { result } = renderHook(() => useInventoryHarness({ options }));
+  const calls: string[] = [];
+  const panel = (startOpenLoading: string | null = null, signingIn = false) => createElement(SolanaSelectionBar, {
+    selection: result.current.selection,
+    viewItem: item => calls.push('view ' + item.id), openBox: item => calls.push('open ' + item.id),
+    handleOpenShip: () => calls.push('ship'), walletActionBusy: signingIn, shippingSignInPending: signingIn,
+    startOpenLoading, openActionProgressForDropId: () => 'Opening…', openActionLabelForDropId: () => 'Open',
+  });
+  const view = render(panel());
+  const buttons = () => view.queryAllByRole('button').map(button => button.textContent);
+  const select = (id: string) => {
+    act(() => result.current.selection.toggleSelected(id));
+    view.rerender(panel());
+  };
+  assert.deepEqual(buttons(), []);
+  select('pack');
+  assert.deepEqual(buttons(), ['Cancel', 'Open', 'Send']);
+  fireEvent.click(view.getByRole('button', { name: 'Open' }));
+  view.rerender(panel('pack'));
+  assert.deepEqual(buttons(), ['Cancel', 'Opening…', 'Send']);
+  assert.ok(view.getByRole('button', { name: 'Opening…' }).hasAttribute('disabled'));
+  view.rerender(panel(null, true));
+  assert.deepEqual(buttons(), ['Cancel', 'Open', 'Signing in…']);
+  assert.ok(view.getByRole('button', { name: 'Signing in…' }).hasAttribute('disabled'));
+  assert.ok(view.getByRole('button', { name: 'Open' }).hasAttribute('disabled'));
+  select('clear-pack');
+  assert.deepEqual(buttons(), ['Cancel', 'View', 'Open']);
+  fireEvent.click(view.getByRole('button', { name: 'View' }));
+  select('card');
+  assert.deepEqual(buttons(), ['Cancel', 'View', 'Send']);
+  fireEvent.click(view.getByRole('button', { name: 'Send' }));
+  assert.deepEqual(calls, ['open pack', 'view clear-pack', 'ship']);
+  fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+  view.rerender(panel());
+  assert.deepEqual(buttons(), []);
+});
+
 for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
   test(`${dropId} offers View only for a valid card in the bottom selection panel`, () => {
     const inventory: InventoryItem[] = [box('mi-pack', dropId, '704'),
@@ -189,18 +261,18 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     const { result } = renderHook(() => useInventoryHarness({ options: sourceOptions({ inventory }) }));
     let viewed = 0;
     const props = () => ({
-      ...result.current.selection, clearSelection: result.current.state.clearSelection,
-      handleViewSelectedItem: () => { viewed += 1; }, handleOpenSelectedBox: () => {}, handleOpenShip: () => {},
+      selection: result.current.selection,
+      viewItem: () => { viewed += 1; }, openBox: () => {}, handleOpenShip: () => {},
       startOpenLoading: null, openActionProgressForDropId: () => 'Opening', openActionLabelForDropId: () => 'Open',
     });
     act(() => result.current.state.replaceSelection(['mi-pack']));
-    const panel = render(createElement(ShopSelectionBar, props()));
+    const panel = render(createElement(SolanaSelectionBar, props()));
     assert.equal(panel.queryByRole('button', { name: 'View' }), null);
     const initialViewableItem = result.current.selection.selectedViewableItem;
     assert.equal(initialViewableItem, null);
     for (const id of ['mi-card', 'mi-early']) {
       act(() => result.current.state.replaceSelection([id]));
-      panel.rerender(createElement(ShopSelectionBar, props()));
+      panel.rerender(createElement(SolanaSelectionBar, props()));
       fireEvent.click(panel.getByRole('button', { name: 'View' }));
       assert.equal(result.current.selection.selectedViewableItem?.id, id);
       assert.ok(panel.getByRole('button', { name: 'Send' }));
@@ -208,7 +280,7 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     assert.equal(viewed, 2);
     for (const ids of [['mi-card', 'mi-pack'], ['invalid-card']]) {
       act(() => result.current.state.replaceSelection(ids));
-      panel.rerender(createElement(ShopSelectionBar, props()));
+      panel.rerender(createElement(SolanaSelectionBar, props()));
       assert.equal(panel.queryByRole('button', { name: 'View' }), null);
     }
   });
@@ -717,9 +789,9 @@ test('selection dismissal cancels waiting Open and Send actions and leaves an un
     completion = result.current.run({ key: 'mint', requirement: 'wallet', execute: () => mint.promise, cancelled: false });
   });
   assert.equal(result.current.pendingAction?.phase, 'running');
-  const panel = render(createElement(ShopSelectionBar, {
-    ...result.current.selection, clearSelection: result.current.selection.dismissSelection, walletActionBusy: true,
-    handleViewSelectedItem: () => {}, handleOpenSelectedBox: () => {}, handleOpenShip: () => {},
+  const panel = render(createElement(SolanaSelectionBar, {
+    selection: result.current.selection, walletActionBusy: true,
+    viewItem: () => {}, openBox: () => {}, handleOpenShip: () => {},
     startOpenLoading: null, openActionProgressForDropId: () => 'Opening', openActionLabelForDropId: () => 'Open',
   }));
   fireEvent.click(panel.getByRole('button', { name: 'Cancel' }));

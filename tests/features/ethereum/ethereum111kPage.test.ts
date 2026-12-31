@@ -606,6 +606,36 @@ test('Ethereum and Solana appear in one inventory while selection dispatch stays
   assert.equal(view.queryByRole('button', { name: 'Open' }), null);
 });
 
+test('111k selection only offers Open for containers and never offers shipping', async t => {
+  const artwork = { ...item('1', 'artwork'), name: 'Artwork #1', revealStatus: 'revealed' as const };
+  const containers = [item(), item('116667', 'warehouse'), item('117172', 'relic')];
+  t.mock.method(ethereumApi, 'inventory', async () => ({ items: [...containers, artwork], nextCursor: null, observedBlock: 10 }));
+  const view = page();
+  const tile = (id: string) => view.container.querySelector(`[data-inventory-id="${id}"]`)!;
+  const actions = () => [...document.querySelectorAll('.selection-panel--inventory button')].map(button => button.textContent);
+  await waitFor(() => assert.ok(tile(artwork.id)));
+  assert.deepEqual(actions(), []);
+  for (const container of containers) {
+    fireEvent.click(tile(container.id));
+    assert.deepEqual(actions(), ['Cancel', 'View', 'Open']);
+    assert.equal(view.container.querySelectorAll('[aria-pressed="true"][data-inventory-id]').length, 1);
+    assert.equal(tile(container.id).getAttribute('aria-pressed'), 'true');
+  }
+  view.rerenderPage({ externalBusy: true });
+  assert.equal((view.getByRole('button', { name: 'Open' }) as HTMLButtonElement).disabled, true);
+  assert.equal((view.getByRole('button', { name: 'View' }) as HTMLButtonElement).disabled, false);
+  view.rerenderPage({ externalBusy: false });
+  fireEvent.click(tile(artwork.id));
+  assert.deepEqual(actions(), ['Cancel', 'View']);
+  view.rerenderPage({ suspended: true });
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(tile(containers[0].id));
+  assert.equal(tile(artwork.id).getAttribute('aria-pressed'), 'true');
+  view.rerenderPage({ suspended: false });
+  fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+  assert.deepEqual(actions(), []);
+});
+
 test('the relic icon opens claims without adding a public relic mint', async t => {
   t.mock.method(ethereumApi, 'stats', async () => stats({ relicsAllocated: 18, relicsMinted: 16, remainingRelics: 2,
     allocatedCrates: 1998, remainingCrates: 3557, remainingWarehouses: 323 }));

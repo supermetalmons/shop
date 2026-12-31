@@ -121,6 +121,8 @@ Reconnecting a restored owner immediately retries outstanding mint hints. A conf
 
 Stripe recovery cancels earlier reads and shares requests started when the wallet mounts. Recovery ends when the wallet's active inventory fetch succeeds. Manual cache writes and cancellations leave recovery pending. A failed read retries after five seconds unless a new read starts first. Each recovery starts two minutes of fast polling for inventory and pending boxes.
 
+The [inventory selection controller](inventory/useInventorySelection.ts) handles selection, pruning, dismissal and previews. Solana keeps its selection in the shop session so a restored owner can sign in without losing it. The 111k and DMX pages own their selections by wallet and deployment. DMX displays selected cards in inventory order and submits their token IDs in ascending numerical order for redemption. The [selection bar](ui/ShopSelectionBar.tsx) renders only the actions each product provides. Automatic clears are silent. Explicit Solana dismissal cancels pending selection actions.
+
 Inventory source state precedes reveal; inventory presentation consumes reveal's frozen views afterward. Viewer commands take explicit items. Mint actions capture the displayed inventory snapshot, while receipt ownership checks and claim recovery use raw inventory.
 
 [`transactions.ts`](reveal/transactions.ts) submits box openings and reconciles uncertain reveal submissions. Check that the opening still belongs to the current wallet and presentation before signing, after signing and before a retry. An early tap on a Clear Card or Mi Note pack waits for opening confirmation and only reveals in the original presentation.

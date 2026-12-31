@@ -18,6 +18,7 @@ import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 import { DMX_REDEMPTION_MAX_ITEMS } from '../../shared/ethereum/dmxRedemption';
 import { Modal } from '../components/Modal';
 import { ShipmentForm } from '../components/ShopForms';
+import { selectionPreview, useProductInventorySelection } from '../shop/inventory/useInventorySelection';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';
@@ -82,40 +83,23 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: dmxProduct(config.chainId).dropId, kind: 'dude',
     name: `Card #${tokenId}`, image: dmxFulfillmentCardImage(tokenId)!, dudeId: tokenId,
   })) : [], [config, owned.data, redemption.hiddenIds]);
-  const [selection, setSelection] = useState<{ scope: string | null; ids: Set<string> }>({ scope: null, ids: new Set() });
-  const selected = selection.scope === redemption.scope ? selection.ids : new Set<string>();
-  const selectedCards = cards.filter(card => selected.has(card.id));
-  const clearSelection = useCallback(() => setSelection(previous => previous.scope === redemption.scope
-    ? { ...previous, ids: new Set() } : previous), [redemption.scope]);
-  useEffect(() => {
-    setSelection(previous => {
-      if (previous.scope !== redemption.scope) return { scope: redemption.scope, ids: new Set() };
-      const valid = new Set([...previous.ids].filter(id => cards.some(card => card.id === id)));
-      return valid.size === previous.ids.size ? previous : { ...previous, ids: valid };
+  const { selected, selectedItems: selectedCards, toggleSelected, dismissSelection: clearSelection, removeSelected } =
+    useProductInventorySelection({
+      scope: redemption.scope, items: cards, order: 'inventory', solana: inventory, clearSolanaSelection,
+      dismissalBlocked: suspended || redemption.open || recovering,
+      toggle: (current, card) => {
+        const ids = new Set(current);
+        if (ids.has(card.id)) ids.delete(card.id);
+        else if (ids.size < DMX_REDEMPTION_MAX_ITEMS) ids.add(card.id);
+        return ids;
+      },
     });
-  }, [cards, redemption.scope]);
   useLayoutEffect(() => { onModalOpenChange?.(redemption.open || recovering); }, [onModalOpenChange, redemption.open, recovering]);
   useLayoutEffect(() => () => { onModalOpenChange?.(false); }, [onModalOpenChange]);
   const select = (id: string) => {
     if (redemptionBlocked || redemption.open || redemption.pendingIds.has(id)) return;
-    if (!cards.some(card => card.id === id)) { clearSelection(); inventory.toggleSelected(id); return; }
-    clearSolanaSelection?.();
-    setSelection(previous => {
-      const ids = new Set(previous.scope === redemption.scope ? previous.ids : []);
-      if (ids.has(id)) ids.delete(id);
-      else if (ids.size < DMX_REDEMPTION_MAX_ITEMS) ids.add(id);
-      return { scope: redemption.scope, ids };
-    });
+    toggleSelected(id);
   };
-  useEffect(() => {
-    if (!selected.size || suspended || redemption.open || recovering) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault(); clearSelection();
-    };
-    document.addEventListener('keydown', dismiss);
-    return () => document.removeEventListener('keydown', dismiss);
-  }, [selected.size, suspended, redemption.open, recovering, clearSelection]);
   const controls = dmxSaleControls(offer, wallet, {
     owner, busy: redemptionBlocked || redemption.open, revealing: Boolean(reveal), recoveryNeeded,
     reviewRequired: !!offers.confirmPreviousMint, unitAmountCents: stripe.unitAmountCents,
@@ -135,7 +119,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
 
   return <>
     <ShopInventorySection {...inventory} inventoryItems={[...cards, ...inventory.inventoryItems]}
-      selected={selected.size ? selected : inventory.selected} toggleSelected={select}
+      selected={selected} toggleSelected={select}
       displayOnlyIds={redemption.error ? new Set(cards.map(card => card.id)) : redemption.pendingIds}
       inventoryEmptyStateVisibility={scope && owned.isPending ? 'hidden' : inventory.inventoryEmptyStateVisibility} />
     {hasStripeContent || redemption.scope || additionalShipments ? <section className="app-section shipments-section" aria-label="Shipments">
@@ -145,18 +129,15 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         openImageViewer={openShipmentImage} />
       {additionalShipments}
     </section> : null}
-    <ShopSelectionBar selectedCount={selectedCards.length}
-      selectedPreview={selectedCards.slice(0, 5).map(item => ({ item, previewImage: item.image }))}
-      selectedOverflow={Math.max(0, selectedCards.length - 5)} canViewSelected={selectedCards.length === 1 && Boolean(onViewCard)} canOpenSelected={false}
-      viewDisabled={redemptionBlocked || redemption.open}
-      canShipSelected={selectedCards.length > 0 && !selectedCards.some(card => redemption.pendingIds.has(card.id))}
-      selectedBox={null} clearSelection={clearSelection}
-      handleViewSelectedItem={() => {
-        if (!redemptionBlocked && !redemption.open && selectedCards.length === 1 && onViewCard?.(selectedCards[0])) clearSelection();
-      }} handleOpenSelectedBox={() => {}}
-      handleOpenShip={() => { if (!redemptionBlocked) void redemption.openShipment(); }}
-      walletActionBusy={redemptionBlocked} startOpenLoading={null} shippingSignInPending={redemption.busy && !redemption.open}
-      openActionLabelForDropId={() => 'Open'} openActionProgressForDropId={() => 'Opening…'} />
+    <ShopSelectionBar {...selectionPreview(selectedCards)} clearSelection={clearSelection}
+      view={selectedCards.length === 1 && onViewCard ? {
+        disabled: redemptionBlocked || redemption.open,
+        onClick: () => { if (!redemptionBlocked && !redemption.open && onViewCard(selectedCards[0])) clearSelection(); },
+      } : undefined}
+      ship={selectedCards.length && !selectedCards.some(card => redemption.pendingIds.has(card.id)) ? {
+        disabled: redemptionBlocked, signingIn: redemption.busy && !redemption.open,
+        onClick: () => { if (!redemptionBlocked) void redemption.openShipment(); },
+      } : undefined} />
     <Modal open={recovering} title="Check previous mint" className="dmx-recovery" suspended={recoverySuspended}
       onClose={closeRecovery}>
       {recovery && config && owner && <DmxRecoveryForm request={recovery.request} chainId={chainId} buyer={owner} provider={recovery.provider} suspended={recoverySuspended}
@@ -175,8 +156,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
           onSubmit={async address => {
             const submittedIds = new Set(selectedCards.map(card => card.id));
             if (await redemption.submit(selectedCards.map(card => String(card.dudeId)), address)) {
-              setSelection(previous => previous.scope === redemption.scope
-                ? { ...previous, ids: new Set([...previous.ids].filter(id => !submittedIds.has(id))) } : previous);
+              removeSelected(submittedIds);
             }
           }} />
       </div>

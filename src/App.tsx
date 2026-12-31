@@ -10,7 +10,7 @@ import { ShopHeaderActions } from './shop/ui/ShopHeaderActions';
 import { ShopProductPage } from './shop/ui/ShopProductPage';
 import { ShopPurchaseSection } from './shop/ui/ShopPurchaseSection';
 import { ShopReceiptsSection } from './shop/ui/ShopReceiptsSection';
-import { ShopSelectionBar } from './shop/ui/ShopSelectionBar';
+import { SolanaSelectionBar } from './shop/ui/ShopSelectionBar';
 import { ShopShipmentsEmptyState } from './shop/ui/ShopShipmentsEmptyState';
 import { ShopShipmentsSection } from './shop/ui/ShopShipmentsSection';
 import { ShopStatus } from './shop/ui/ShopStatus';
@@ -122,11 +122,10 @@ export default function App({ route, suspended = false, headerActionsHost }: App
           toggleSelected={productInventory.toggleSelected} openReceiptImageViewer={reveal.openReceiptImageViewer}
         />
       )}
-      <ShopSelectionBar
-        {...selection}
-        clearSelection={selection.dismissSelection}
-        handleViewSelectedItem={() => { if (selection.selectedViewableItem) reveal.viewItem(selection.selectedViewableItem); }}
-        handleOpenSelectedBox={() => { if (selection.selectedBox) void handlers.openSelectedBox(selection.selectedBox); }}
+      <SolanaSelectionBar
+        selection={selection}
+        viewItem={reveal.viewItem}
+        openBox={handlers.openSelectedBox}
         handleOpenShip={handlers.handleOpenShip}
         walletActionBusy={walletActionBusy}
         shippingSignInPending={action.signingIn === 'open-ship'}

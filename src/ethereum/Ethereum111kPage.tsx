@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ethereumItemDisplayIdMaximum, formatEtherAmount, type EthereumContainerKind } from '../../shared/ethereum/protocol';
 import type { EthereumInventoryItem } from '../../shared/ethereum/api';
 import { InventoryGrid } from '../components/InventoryGrid';
 import { getInventoryRevealRect } from '../lib/inventoryMediaRect';
 import type { ShopProductInventory } from '../shop/ui/ShopInventorySection';
+import { selectionPreview, useProductInventorySelection } from '../shop/inventory/useInventorySelection';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
 import type { InventoryItem } from '../types';
@@ -75,13 +76,8 @@ export default function Ethereum111kPage({
 
   const [quantity, setQuantity] = useState(1);
   const selectionScope = model.scope && `${model.scope}:${model.config.deploymentId ?? ''}`;
-  const [selection, setSelection] = useState<{ scope: string | null; ids: Set<string> }>({ scope: null, ids: new Set() });
-  const selected = useMemo(() => selection.scope === selectionScope ? selection.ids : new Set<string>(), [selection, selectionScope]);
   const { inventory: inventoryQuery, previewItems } = model;
   const visibleItems = useMemo(() => previewItems?.map(model.applyArtwork) ?? model.items, [previewItems, model.applyArtwork, model.items]);
-  const itemsById = useMemo(() => new Map(visibleItems.map(item => [item.id, item])), [visibleItems]);
-  const selectedItems = useMemo(() => [...selected].map(id => itemsById.get(id))
-    .filter((item): item is EthereumInventoryItem => Boolean(item)), [selected, itemsById]);
   const walletPickerOpen = wallet.status === 'choosing';
   const actionBlocked = Boolean(model.busy || externalBusy || suspended);
   const remaining = relicMode ? relicData?.remainingRelics : model.mintSupply ? ethereumMintRemaining(publicKind, model.mintSupply) : undefined;
@@ -118,7 +114,6 @@ export default function Ethereum111kPage({
   const actionError = model.error || (relicMode ? relicAction.error : mintAction.error);
   const inventory = useMemo(() => buildEthereumInventoryItems({ items: visibleItems, pendingMints: model.pendingMints,
     solanaItems: solana.inventoryItems, dropId: model.config.dropId }), [visibleItems, model.pendingMints, model.config.dropId, solana.inventoryItems]);
-  const combinedSelection = selectedItems.length ? selected : solana.selected;
   const onUnpack = (items: readonly EthereumInventoryItem[]) => {
     mintAction.clearError();
     relicAction.clearError();
@@ -147,33 +142,14 @@ export default function Ethereum111kPage({
       showToast(visibleError);
     }
   }, [visibleError, showToast]);
-  useEffect(() => {
-    setSelection(current => {
-      if (current.scope !== selectionScope) return { scope: selectionScope, ids: new Set() };
-      if (!current.ids.size || awaitingInventory) return current;
-      const valid = new Set([...current.ids].filter(id => itemsById.has(id)));
-      return valid.size === current.ids.size ? current : { ...current, ids: valid };
-    });
-  }, [itemsById, selectionScope, awaitingInventory]);
-  const clear = useCallback(() => setSelection({ scope: selectionScope, ids: new Set() }), [selectionScope]);
-  useEffect(() => {
-    if (!selected.size || suspended || walletPickerOpen || presentation.open) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      clear();
-    };
-    document.addEventListener('keydown', dismiss);
-    return () => document.removeEventListener('keydown', dismiss);
-  }, [selected.size, suspended, walletPickerOpen, presentation.open, clear]);
+  const { selected, selectedItems, toggleSelected, dismissSelection: clear } = useProductInventorySelection({
+    scope: selectionScope, items: visibleItems, solana, clearSolanaSelection,
+    keepMissing: awaitingInventory, toggle: toggleEthereumSelection,
+    dismissalBlocked: suspended || walletPickerOpen || presentation.open,
+  });
   const select = (id: string) => {
     if (suspended || inventory.busyItemIds.has(id)) return;
-    const item = itemsById.get(id);
-    if (item) {
-      clearSolanaSelection();
-      setSelection(current => ({ scope: selectionScope, ids: toggleEthereumSelection(
-        current.scope === selectionScope ? current.ids : new Set(), item) }));
-    } else if (!externalBusy) { clear(); solana.toggleSelected(id); }
+    toggleSelected(id, !externalBusy);
   };
   const view = (item: InventoryItem, rect: DOMRect) => {
     if (suspended || inventory.busyItemIds.has(item.id)) return;
@@ -187,7 +163,6 @@ export default function Ethereum111kPage({
   };
   const selectedViews = selectedItems.map(item => ethereumInventoryView(item, model.config.dropId));
   const selectedContainer = selectedItems.length === 1 && ['crate', 'warehouse', 'relic'].includes(selectedItems[0].kind) ? selectedItems[0] : null;
-  const canOpenSelected = Boolean(selectedContainer);
   const selectedPending = Boolean(previewItems) || selectedItems.some(item => model.pendingItemIds.has(item.id));
   const mintStatus = model.configQuery.data?.enabled === false ? 'Mint unavailable' : model.stats.data && !model.stats.data.saleActive ? 'Minting is paused' : undefined;
   const relicStatus = model.configQuery.data?.enabled === false || relicDataError ? 'Unavailable' :
@@ -218,21 +193,20 @@ export default function Ethereum111kPage({
       {inventoryFailed && <div className="muted small" role="status">
         Couldn’t load inventory. <button type="button" className="link small" onClick={() => { void inventoryQuery.refetch({ cancelRefetch: false }); }}>Retry</button>
       </div>}
-      <InventoryGrid items={inventory.items} selected={combinedSelection} onToggle={select} busyItemIds={inventory.busyItemIds}
+      <InventoryGrid items={inventory.items} selected={selected} onToggle={select} busyItemIds={inventory.busyItemIds}
         pendingRevealIds={solana.pendingRevealIds} onReveal={solana.onReveal}
         canRevealItem={item => !isEthereumInventoryView(item) && solana.canOpenBoxesForDropId(item.dropId)}
         onViewItem={view} revealLoadingId={solana.revealLoading} revealDisabled={externalBusy || suspended} figureMediaMode="image"
         emptyStateVisibility={inventoryFailed ? 'none' : inventoryReady ? 'visible' : 'hidden'} />
     </section>
-    <ShopSelectionBar selectedCount={selectedItems.length}
-      selectedPreview={selectedViews.slice(0, 5).map(item => ({ item, previewImage: item.image }))}
-      selectedOverflow={Math.max(0, selectedViews.length - 5)} canViewSelected={selectedItems.length === 1}
-      canOpenSelected={canOpenSelected} canShipSelected={false}
-      selectedBox={canOpenSelected ? selectedViews[0] : null} clearSelection={clear}
-      handleViewSelectedItem={() => { if (selectedItems[0] && presentation.openViewer(selectedItems[0], itemRect(selectedItems[0]))) clear(); }}
-      handleOpenSelectedBox={() => { if (canOpenSelected && !selectedPending && presentation.openUnpack(selectedItems, itemRect(selectedItems[0]))) clear(); }}
-      handleOpenShip={() => {}} walletActionBusy={actionBlocked || selectedPending} startOpenLoading={null}
-      openActionLabelForDropId={() => 'Open'} openActionProgressForDropId={() => 'Opening…'} />
+    <ShopSelectionBar {...selectionPreview(selectedViews)} clearSelection={clear}
+      view={selectedItems.length === 1 ? {
+        onClick: () => { if (presentation.openViewer(selectedItems[0], itemRect(selectedItems[0]))) clear(); },
+      } : undefined}
+      open={selectedContainer ? {
+        label: 'Open', disabled: actionBlocked || selectedPending,
+        onClick: () => { if (!selectedPending && presentation.openUnpack(selectedItems, itemRect(selectedContainer))) clear(); },
+      } : undefined} />
     <EthereumInventoryOverlays presentation={presentation} suspended={suspended} />
     <EthereumWalletPicker wallet={wallet} onClose={() => {
       if (mintAction.connecting) mintAction.cancel(); else if (relicAction.connecting) relicAction.cancel(); else wallet.cancel();

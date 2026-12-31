@@ -157,6 +157,51 @@ test('the catalog works before the entry script arrives and hydrates in place wh
 });
 
 for (const mobile of [false, true]) {
+  test(`Solana inventory keeps one selection bar across product navigation on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    const wallet = '36VASLSKLFD2KokjXG7V28veZvXEsyHRKefLonPaAKzv';
+    await page.route(origin + '/api/profile/state', route => route.fulfill({ json: {
+      responseMode: 'profile-state', sessionWallet: wallet, profile: { status: 'ready', value: { wallet } },
+      shipments: { status: 'ready', value: [] }, nextCursor: null,
+    } }));
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      id: 'pack-' + i, dropId: 'card_nft_2', name: 'Pack ' + (i + 1), boxId: String(i + 1), kind: 'box',
+    }));
+    await page.route('https://api.mons.shop/inventory', route => route.fulfill({ json: { ok: true, items } }));
+    await page.route('https://api.mons.shop/pending-open-boxes', route => route.fulfill({ json: { ok: true, items: [] } }));
+    await page.goto(origin + '/card_nft_2');
+    const bar = page.locator('.selection-panel--inventory');
+    const activate = (tile: Locator) => mobile ? tile.tap() : tile.click();
+    const pack = (id: string) => page.locator(`[data-inventory-id="${id}"]`);
+    const assertSelection = async () => {
+      assert.equal(await bar.count(), 1);
+      const selected = page.locator('[data-inventory-id][aria-pressed="true"]');
+      const ids = await selected.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-inventory-id')));
+      assert.deepEqual(ids.sort(), items.map(item => item.id).sort());
+    };
+    await pack(items[0].id).waitFor();
+    assert.equal(await bar.count(), 0);
+    await activate(pack(items[0].id));
+    await bar.waitFor();
+    assert.deepEqual(await bar.getByRole('button').allTextContents(), ['Cancel', 'Open', 'Send']);
+    for (const item of items.slice(1)) await activate(pack(item.id));
+    assert.deepEqual(await bar.getByRole('button').allTextContents(), ['Cancel', 'Send']);
+    assert.equal(await bar.locator('.selection-panel__thumb').count(), mobile ? 3 : 5);
+    assert.equal(await bar.locator('.selection-panel__more').textContent(), mobile ? '+3' : '+1');
+    await activate(page.getByRole('link', { name: 'Go to mons.shop home' }));
+    await page.waitForURL(origin + '/');
+    await page.locator('.drops-panel__tile[href="/card_nft_2"]').waitFor();
+    await assertSelection();
+    await page.goBack();
+    await page.waitForURL(origin + '/card_nft_2');
+    await page.locator('.mint-panel__drop-name').filter({ hasText: 'Card NFT 2' }).waitFor();
+    await assertSelection();
+    if (mobile) await bar.getByRole('button', { name: 'Cancel' }).tap();
+    else await page.keyboard.press('Escape');
+    await bar.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.inventory__item--selected').count(), 0);
+  });
+
   test(`a ${mobile ? 'tap' : 'click'} on the logo before hydration cannot open a tile underneath`, async t => {
     const { page, hold } = await shopPage(t, mobile);
     const start = await hold(entryChunk);

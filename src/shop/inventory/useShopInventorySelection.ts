@@ -9,7 +9,8 @@ import { toggleInventorySelection } from '../../lib/inventorySelection';
 import type { InventoryItem } from '../../types';
 import { resolveItemViewer } from '../reveal/itemViewer';
 import { boxDisplayImageForInventoryItem } from './media';
-import { MAX_SHIPMENT_ITEMS } from './stateSupport';
+import { selectionPreview, useInventorySelection, useInventorySelectionState } from './useInventorySelection';
+import { EMPTY_INVENTORY, MAX_SHIPMENT_ITEMS } from './stateSupport';
 
 type SelectionScope = {
   connectedWallet: string | undefined;
@@ -17,22 +18,9 @@ type SelectionScope = {
 };
 
 export function useShopInventorySelectionState({ connectedWallet, owner }: SelectionScope) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const state = useInventorySelectionState();
+  const { clearSelection } = state;
   const previousScope = useRef({ connectedWallet, owner });
-  const clearSelection = useCallback(() => setSelected(new Set()), []);
-  const replaceSelection = useCallback((ids: Iterable<string>) => setSelected(new Set(ids)), []);
-  const removeSelected = useCallback((ids: Iterable<string>) => setSelected((current) => {
-    const next = new Set(current);
-    for (const id of ids) next.delete(id);
-    return next.size === current.size ? current : next;
-  }), []);
-  const pruneSelection = useCallback((validIds: ReadonlySet<string>, excludedIds: ReadonlySet<string>) => setSelected((current) => {
-    const next = new Set([...current].filter((id) => validIds.has(id) && !excludedIds.has(id)));
-    return next.size === current.size ? current : next;
-  }), []);
-  const toggleSelection = useCallback((id: string, inventoryIndex: ReadonlyMap<string, InventoryItem>) => {
-    setSelected((previous) => toggleInventorySelection({ selected: previous, itemId: id, inventoryIndex, maxSelected: MAX_SHIPMENT_ITEMS }));
-  }, []);
 
   useEffect(() => {
     const previous = previousScope.current;
@@ -42,7 +30,7 @@ export function useShopInventorySelectionState({ connectedWallet, owner }: Selec
     if (!connectingOwner && (previous.connectedWallet !== connectedWallet || previous.owner !== owner)) clearSelection();
   }, [connectedWallet, owner, clearSelection]);
 
-  return { selected, clearSelection, replaceSelection, removeSelected, pruneSelection, toggleSelection };
+  return state;
 }
 
 type InventorySelectionOptions = SelectionScope & {
@@ -76,14 +64,20 @@ export function useShopInventorySelection({
   canOpenBoxesForDropId,
   revealRendererForDropId,
 }: InventorySelectionOptions) {
-  const { selected, clearSelection, pruneSelection, toggleSelection } = state;
-  const selectedItems = useMemo(() => {
-    if (!selected.size) return [] as InventoryItem[];
-    const inventoryById = new Map(inventoryView.map((item) => [item.id, item]));
-    return Array.from(selected)
-      .map((id) => inventoryById.get(id))
-      .filter((item): item is InventoryItem => Boolean(item));
-  }, [selected, inventoryView]);
+  const { selected, updateSelection } = state;
+  const retain = useCallback((id: string) => {
+    const item = inventoryIndex.get(id);
+    return Boolean(item && item.kind !== 'certificate' && !pendingRevealIds.has(id));
+  }, [inventoryIndex, pendingRevealIds]);
+  const { selectedItems, dismissSelection } = useInventorySelection({
+    state, items: selected.size ? inventoryView : EMPTY_INVENTORY, retain, dismissalBlocked, onDismissSelection, escapeTarget: 'window',
+  });
+  const toggleSelected = (id: string) => {
+    if (pendingDeliveryItemIds.has(id)) return;
+    updateSelection(previous => toggleInventorySelection({
+      selected: previous, itemId: id, inventoryIndex, maxSelected: MAX_SHIPMENT_ITEMS,
+    }));
+  };
 
   const selectedCount = selected.size;
 
@@ -165,50 +159,10 @@ export function useShopInventorySelection({
 
   const [compactPanel, setCompactPanel] = useState(false);
 
-  const selectedPreview = useMemo(() => {
-    const limit = compactPanel ? 3 : 5;
-    const entries = selectedItems.map((item) => ({
-      item,
-      previewImage: item.kind === 'box'
-        ? boxDisplayImageForInventoryItem(item)
-        : item.image,
-    }));
-    const preview: typeof entries = [];
-    const counts = new Map<string, number>();
-    const addEntry = (entry: (typeof entries)[number]) => {
-      preview.push(entry);
-      if (!entry.previewImage) return;
-      counts.set(entry.previewImage, (counts.get(entry.previewImage) || 0) + 1);
-    };
-    entries.forEach((entry) => {
-      if (preview.length < limit) {
-        addEntry(entry);
-        return;
-      }
-      if (!entry.previewImage) return;
-      if (counts.has(entry.previewImage)) return;
-      let replaceIndex = -1;
-      for (let i = 0;i < preview.length;i += 1) {
-        const img = preview[i].previewImage;
-        if (!img) continue;
-        if ((counts.get(img) || 0) > 1) {
-          replaceIndex = i;
-          break;
-        }
-      }
-      if (replaceIndex === -1) return;
-      const [removed] = preview.splice(replaceIndex, 1);
-      if (removed.previewImage) {
-        const nextCount = (counts.get(removed.previewImage) || 1) - 1;
-        if (nextCount <= 0) counts.delete(removed.previewImage);
-        else counts.set(removed.previewImage, nextCount);
-      }
-      addEntry(entry);
-    });
-    return preview;
-  }, [selectedItems, compactPanel]);
-
-  const selectedOverflow = Math.max(0, selectedCount - selectedPreview.length);
+  const preview = useMemo(() => selectionPreview(selectedItems, {
+    selectedCount, limit: compactPanel ? 3 : 5, preferDistinctImages: true,
+    imageForItem: item => item.kind === 'box' ? boxDisplayImageForInventoryItem(item) : item.image,
+  }), [selectedCount, selectedItems, compactPanel]);
 
   const canOpenSelected =
     selectedCount === 1 &&
@@ -229,27 +183,6 @@ export function useShopInventorySelection({
   }, [selectedCount, selectedItems, revealRendererForDropId]);
 
   const canViewSelected = Boolean(selectedViewableItem);
-  const dismissSelection = useCallback(() => {
-    onDismissSelection?.();
-    clearSelection();
-  }, [onDismissSelection, clearSelection]);
-  useEffect(() => {
-    if (!selected.size) return;
-    const validIds = new Set(
-      [...inventoryIndex.values()].filter((item) => item.kind !== 'certificate').map((item) => item.id),
-    );
-    pruneSelection(validIds, pendingRevealIds);
-  }, [selected, inventoryIndex, pendingRevealIds, pruneSelection]);
-  useEffect(() => {
-    if (!selectedCount || dismissalBlocked) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      dismissSelection();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedCount, dismissalBlocked, dismissSelection]);
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const media = window.matchMedia('(max-width: 720px)');
@@ -262,14 +195,10 @@ export function useShopInventorySelection({
     media.addListener(sync);
     return () => media.removeListener(sync);
   }, []);
-  const toggleSelected = (id: string) => {
-    if (pendingDeliveryItemIds.has(id)) return;
-    toggleSelection(id, inventoryIndex);
-  };
   return {
-    selected, selectedItems, selectedCount, deliverableItems, selectedDropIds, selectedDropId, selectedDropConfig,
+    selected, selectedItems, ...preview, deliverableItems, selectedDropIds, selectedDropId, selectedDropConfig,
     adminIrlRedeemSelection, canShowAdminIrlRedeem, selectionSummary, deliveryCtaLabel,
-    selectedPreview, selectedOverflow, canOpenSelected, selectedBox, canShipSelected, selectedViewableItem, canViewSelected,
+    canOpenSelected, selectedBox, canShipSelected, selectedViewableItem, canViewSelected,
     toggleSelected, dismissSelection,
   };
 }

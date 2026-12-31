@@ -21,6 +21,7 @@ const { checkedDmxRedemption, dmxRedemptionApi, dmxRedemptionScope, dmxRedemptio
 const { useDmxRedemption } = await import('../../../src/ethereum/useDmxRedemption.ts');
 const { DmxRedemptionShipments } = await import('../../../src/ethereum/DmxRedemptionShipments.tsx');
 const { default: DmxSalePage } = await import('../../../src/ethereum/DmxSalePage.tsx');
+const { dmxControllerScope, dmxInventoryKey } = await import('../../../src/ethereum/dmxSale.ts');
 const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); window.localStorage.clear(); window.sessionStorage.clear(); });
 after(() => dom.window.close());
@@ -366,10 +367,12 @@ test('two controller scopes cannot concurrently prepare or replace one collectio
   assert.equal(readDmxRedemptionState(f.scope).active?.transactionHash, hash);
 });
 
-test('DMX cards use the existing multi-select, Shipment form and shipment rows with no receipt cards', async t => {
+type SalePageProps = Parameters<typeof DmxSalePage>[0];
+
+async function redemptionPage(t: TestContext, overrides: Partial<SalePageProps> = {}) {
   const f = fixture(t);
-  let cleared = 0;
-  const previews: Array<Parameters<NonNullable<Parameters<typeof DmxSalePage>[0]['openImageViewer']>>> = [];
+  const clearSolanaSelection = t.mock.fn();
+  const previews: Array<Parameters<NonNullable<SalePageProps['openImageViewer']>>> = [];
   const ownedIds = Array.from({ length: 25 }, (_, i) => i + 1);
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
@@ -377,16 +380,86 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
     if (url.pathname === dmxSalePaths(11155111).inventory) return Response.json({ items: ownedIds.map(tokenId => ({ tokenId })), nextCursor: null, observedBlock: 30 });
     throw new Error(`Unexpected request: ${url.pathname}`);
   });
-  const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
-    canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
-  const view = render(createElement(QueryClientProvider, { client: f.client }, createElement(DmxSalePage,
-    { config: f.config, configError: false, chainId: 11155111, wallet: f.wallet, header: null, inventory, suspended: false, blocked: false,
-      purchaseNotices: null, openImageViewer: (...args) => { previews.push(args); return true; },
-      clearSolanaSelection: () => { cleared++; }, showToast: message => f.state.notices.push(message) })));
+  const inventory: SalePageProps['inventory'] = { inventoryItems: [], selected: new Set(), toggleSelected() {}, pendingRevealIds: new Set(),
+    canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' };
+  const props: SalePageProps = {
+    config: f.config, configError: false, chainId: 11155111, wallet: f.wallet, header: null, inventory, suspended: false, blocked: false,
+    purchaseNotices: null, openImageViewer: (...args) => { previews.push(args); return true; },
+    clearSolanaSelection, showToast: message => f.state.notices.push(message), ...overrides,
+  };
+  const tree = () => createElement(QueryClientProvider, { client: f.client }, createElement(DmxSalePage, props));
+  const view = render(tree());
   await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 25));
+  const actions = () => [...document.querySelectorAll('.selection-panel--inventory button')].map(button => button.textContent);
+  return { f, view, inventory, clearSolanaSelection, previews, actions, update(next: Partial<SalePageProps>) {
+    Object.assign(props, next);
+    view.rerender(tree());
+  } };
+}
+
+test('DMX selection limits View to a single card, respects Escape in Shipment and resets across wallets', async t => {
+  const viewed: string[] = [];
+  const { f, view, actions, update } = await redemptionPage(t, { onViewCard: card => { viewed.push(card.id); return true; } });
+  const [first, second] = view.container.querySelectorAll('.inventory__item');
+  assert.deepEqual(actions(), []);
+  fireEvent.click(first);
+  assert.deepEqual(actions(), ['Cancel', 'View', 'Send']);
+  update({ blocked: true });
+  for (const name of ['View', 'Send']) assert.equal((view.getByRole('button', { name }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(second);
+  assert.equal(second.getAttribute('aria-pressed'), 'false');
+  update({ blocked: false });
+  fireEvent.click(view.getByRole('button', { name: 'View' }));
+  assert.deepEqual(viewed, [first.getAttribute('data-inventory-id')]);
+  assert.deepEqual(actions(), []);
+  fireEvent.click(second);
+  fireEvent.click(first);
+  assert.deepEqual(actions(), ['Cancel', 'Send']);
+  fireEvent.click(view.getByRole('button', { name: 'Send' }));
+  const dialog = await view.findByRole('dialog', { name: 'Shipment' });
+  assert.ok(within(dialog).getByText('Cards: #1, #2'));
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  assert.equal(view.queryByRole('dialog'), null);
+  assert.deepEqual(actions(), ['Cancel', 'Send']);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  assert.deepEqual(actions(), []);
+  fireEvent.click(first);
+  update({ wallet: { ...f.wallet, address: other } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 25));
+  assert.deepEqual(actions(), []);
+  update({ wallet: f.wallet });
+  assert.deepEqual(actions(), []);
+});
+
+test('DMX prunes missing cards and hands Solana selection back without exposing extra controls', async t => {
+  const { f, view, inventory, actions, update } = await redemptionPage(t);
+  const toggled: string[] = [];
+  update({ inventory: { ...inventory, toggleSelected: id => toggled.push(id),
+    inventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image: 'pack.webp' }] } });
+  const [first, second] = view.container.querySelectorAll('.inventory__item');
+  fireEvent.click(first);
+  assert.deepEqual(actions(), ['Cancel', 'Send']);
+  fireEvent.click(second);
+  const inventoryKey = dmxInventoryKey(`${dmxControllerScope(f.config)}:${owner}`);
+  act(() => f.client.setQueryData(inventoryKey, [2]));
+  await waitFor(() => assert.equal(document.querySelectorAll('.selection-panel__thumb').length, 1));
+  act(() => f.client.setQueryData(inventoryKey, [1, 2]));
+  await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 3));
+  assert.equal(second.getAttribute('aria-pressed'), 'true');
+  assert.equal(view.container.querySelectorAll('.inventory__item--selected').length, 1);
+  fireEvent.click(view.container.querySelector('[data-inventory-id="solana"]')!);
+  assert.deepEqual(toggled, ['solana']);
+  assert.deepEqual(actions(), []);
+});
+
+test('DMX cards use the existing multi-select, Shipment form and shipment rows with no receipt cards', async t => {
+  const { f, view, clearSolanaSelection, previews, actions } = await redemptionPage(t);
   for (const card of view.container.querySelectorAll('.inventory__item')) fireEvent.click(card);
   assert.equal(view.container.querySelectorAll('.inventory__item--selected').length, 24);
-  assert.equal(cleared, 25);
+  assert.equal(clearSolanaSelection.mock.callCount(), 25);
+  assert.deepEqual(actions(), ['Cancel', 'Send']);
+  assert.equal(document.querySelectorAll('.selection-panel__thumb').length, 5);
+  assert.ok(view.getByText('+19'));
   fireEvent.click(view.getByRole('button', { name: /^Send$/ }));
   const dialog = await view.findByRole('dialog', { name: 'Shipment' });
   assert.ok(await within(dialog).findByText('Free shipping'));
@@ -398,6 +471,7 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
   fireEvent.click(within(dialog).getByRole('button', { name: /^Send$/ }));
   await waitFor(() => assert.equal(f.state.sent.length, 1));
   await waitFor(() => assert.equal(view.queryByRole('dialog', { name: 'Shipment' }), null));
+  assert.deepEqual(actions(), []);
   assert.ok(view.getByText('Processing'));
   assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24);
   assert.doesNotMatch(view.getByRole('region', {name: 'Shipments'}).textContent || '', /Card #|You can close this page/);

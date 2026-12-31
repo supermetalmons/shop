@@ -1,25 +1,16 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { FaBoxOpen, FaPlane } from 'react-icons/fa6';
-import {
-  BackgroundLayerPortal
-} from '../../components/BackgroundBlurLayer';
+import { BackgroundLayerPortal } from '../../components/BackgroundBlurLayer';
 import { colorSchemeBackgroundImageStyle } from '../../components/ColorSchemeImage';
 import { loadShipmentForm } from '../../components/ShopForms';
+import type { InventoryItem } from '../../types';
+import type { selectionPreview } from '../inventory/useInventorySelection';
 import type { ShopInventorySelection } from '../inventory/useShopInventorySelection';
 
-type ShopSelectionBarProps = Pick<ShopInventorySelection,
-  'selectedCount'
-  | 'selectedPreview'
-  | 'selectedOverflow'
-  | 'canViewSelected'
-  | 'canOpenSelected'
-  | 'canShipSelected'
-  | 'selectedBox'
-> & {
-  clearSelection: () => void;
-  handleViewSelectedItem: () => void;
-  viewDisabled?: boolean;
-  handleOpenSelectedBox: () => void;
+type SolanaSelectionBarProps = {
+  selection: ShopInventorySelection;
+  viewItem: (item: InventoryItem) => void;
+  openBox: (item: InventoryItem) => void;
   handleOpenShip: () => void;
   startOpenLoading: string | null;
   walletActionBusy?: boolean;
@@ -28,7 +19,13 @@ type ShopSelectionBarProps = Pick<ShopInventorySelection,
   openActionLabelForDropId: (dropId?: string) => string;
 };
 
-type SelectionPanelProps = Pick<ShopSelectionBarProps, 'selectedCount' | 'selectedPreview' | 'selectedOverflow' | 'clearSelection'>;
+type SelectionPanelProps = ReturnType<typeof selectionPreview> & { clearSelection: () => void };
+type SelectionAction = { onClick: () => void; disabled?: boolean };
+type ShopSelectionBarProps = SelectionPanelProps & {
+  view?: SelectionAction;
+  open?: SelectionAction & { label: string };
+  ship?: SelectionAction & { signingIn?: boolean };
+};
 
 function FittedSelectionPanel({ children }: { children: ReactNode }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -153,47 +150,41 @@ function ViewButton({ onClick, disabled }: { onClick: () => void; disabled?: boo
   );
 }
 
-export function ShopSelectionBar({
-  selectedCount,
-  selectedPreview,
-  selectedOverflow,
-  canViewSelected,
-  canOpenSelected,
-  canShipSelected,
-  selectedBox,
-  clearSelection,
-  handleViewSelectedItem,
-  viewDisabled = false,
-  handleOpenSelectedBox,
-  handleOpenShip,
-  startOpenLoading,
-  walletActionBusy = false,
-  shippingSignInPending = false,
-  openActionProgressForDropId,
-  openActionLabelForDropId,
-}: ShopSelectionBarProps) {
-  const panel = { selectedCount, selectedPreview, selectedOverflow, clearSelection };
+export function ShopSelectionBar({ view, open, ship, ...panel }: ShopSelectionBarProps) {
   return (
     <SelectionPanel {...panel}>
-      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} disabled={viewDisabled} />}
-      {canOpenSelected ? (
-        <button
-          type="button"
-          className="selection-panel__open"
-          onClick={handleOpenSelectedBox}
-          disabled={walletActionBusy || Boolean(startOpenLoading)}
-        >
+      {view && <ViewButton {...view} />}
+      {open && (
+        <button type="button" className="selection-panel__open" onClick={open.onClick} disabled={open.disabled}>
           <FaBoxOpen aria-hidden="true" focusable="false" size={18} />
-          <span>{startOpenLoading === selectedBox?.id ? openActionProgressForDropId(selectedBox?.dropId) : openActionLabelForDropId(selectedBox?.dropId)}</span>
+          <span>{open.label}</span>
         </button>
-      ) : null}
-      {canShipSelected && (
+      )}
+      {ship && (
         <button type="button" className="selection-panel__ship" onPointerEnter={loadShipmentForm} onFocus={loadShipmentForm}
-          onClick={handleOpenShip} disabled={walletActionBusy}>
+          onClick={ship.onClick} disabled={ship.disabled}>
           <FaPlane aria-hidden="true" focusable="false" size={16} />
-          <span>{shippingSignInPending ? 'Signing in…' : 'Send'}</span>
+          <span>{ship.signingIn ? 'Signing in…' : 'Send'}</span>
         </button>
       )}
     </SelectionPanel>
   );
+}
+
+export function SolanaSelectionBar({
+  selection, viewItem, openBox, handleOpenShip, startOpenLoading, walletActionBusy, shippingSignInPending,
+  openActionProgressForDropId, openActionLabelForDropId,
+}: SolanaSelectionBarProps) {
+  const { selectedViewableItem, selectedBox, canShipSelected } = selection;
+  return <ShopSelectionBar selectedCount={selection.selectedCount} selectedPreview={selection.selectedPreview}
+    selectedOverflow={selection.selectedOverflow} clearSelection={selection.dismissSelection}
+    view={selectedViewableItem ? { onClick: () => viewItem(selectedViewableItem) } : undefined}
+    open={selectedBox ? {
+      onClick: () => openBox(selectedBox), disabled: walletActionBusy || Boolean(startOpenLoading),
+      label: startOpenLoading === selectedBox.id
+        ? openActionProgressForDropId(selectedBox.dropId) : openActionLabelForDropId(selectedBox.dropId),
+    } : undefined}
+    ship={canShipSelected ? {
+      onClick: handleOpenShip, disabled: walletActionBusy, signingIn: shippingSignInPending,
+    } : undefined} />;
 }
