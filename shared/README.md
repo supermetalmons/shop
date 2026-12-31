@@ -145,6 +145,15 @@ serialize a successful response in one step.
   The [Tarot client](../src/ethereum/tarotApi.ts) owns credential handling,
   claim headers and retry rules. Pass verification context separately from
   the request body.
+- [Passkey sign-in and registration](api/passkeyAuth.ts) check WebAuthn
+  options and bind the session to the requested network, credential and wallet.
+  The Worker sets the session cookie. The browser runs the WebAuthn ceremony.
+- [Passkey wallet contracts](api/passkeyWallet.ts) check inventory cursors,
+  open transfers and the signing challenge. Submission and polling use the
+  same operation ID and recovery rules. A failed attempt stays under observation
+  until the Safe nonce is consumed or the private approval is closed.
+  The [wallet client](../src/passkeys/client.ts) handles retries and checks
+  that the active collection stays the same across inventory pages.
 - [Browser sessions](api/browserSession.ts) share a decoder for anonymous and
   DMX guest session metadata. Each session retains its own cookie and storage key.
 
@@ -152,8 +161,10 @@ Exercise both sides with the [local Worker fixture](../tests/helpers/ethereumApi
 The [route coverage test](../tests/integration/ethereumPublicApiContracts.test.ts)
 compares 111K paths and methods with the published API. The
 [Worker registry tests](../cloud/workers/api/test/workerRoutes.test.ts) cover
-DMX, pre111k and Tarot. The [integration tests](../tests/integration/) exercise
-the Worker responses and browser decoders together.
+DMX, pre111k, Tarot and all 15 passkey actions. The
+[passkey integration test](../tests/integration/passkeyApiContracts.test.ts)
+exercises Worker dispatch and browser recovery together using an in-memory
+database and a simulated sponsor.
 
 ### Delivery identity
 

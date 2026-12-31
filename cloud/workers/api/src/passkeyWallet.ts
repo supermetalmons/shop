@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { getAddress } from 'viem';
 import { generateAuthenticationOptions, type AuthenticationResponseJSON } from '@simplewebauthn/server';
+import { PASSKEY_RPID } from '../../../../shared/api/passkeyAuth.js';
+import { outstandingApprovals, type InventoryRequest, type TicketAsset, type TransferState, type TransferTicket } from '../../../../shared/api/passkeyWallet.js';
 import { TAROT_AUTHORIZATION_TTL_SECONDS, TAROT_RECEIPT_OFFSET, tarotReceiptTokenId, type TarotRequest, type TarotBackendClaim, type PasskeyClaimOperation } from '../../../../shared/ethereum/tarot.js';
 import { isPasskeySafeNft, passkeyNetwork, passkeySequenceReviewDigest, passkeySafeTransfer, type PasskeyChainId, type PasskeyApprovalReview, type PasskeySafeTransferStatus, type PasskeySafeAssertion, type PasskeySafeKey } from '../../../../shared/passkeySafe.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -11,7 +13,7 @@ import { emptyReconciliationResult, reconciliationErrorSummary, reconciliationLo
 import { retryableTarotMintError, tarotClaimRelayerName } from './tarotClaimRelayer.js';
 import { requireClaimSigningAllowed, requireTarotCode, requireTarotCodeHash, tarotConfig, tarotFinalizedState, tarotState, type TarotContext } from './tarotClaimSupport.js';
 import {
-  freshPasskeyCounter, recordAcceptedCounter, PASSKEY_CHALLENGE_MS, PASSKEY_RPID,
+  freshPasskeyCounter, recordAcceptedCounter, PASSKEY_CHALLENGE_MS,
   verifyPasskeyAssertion, walletSummary, type PasskeyIdentity,
 } from './passkeyAuth.js';
 import { identityChainId, passkeysEnabled, requirePasskeysEnabled } from './passkeySupport.js';
@@ -22,8 +24,6 @@ type ClaimEntry = { collection: string; token_id: number; request_id: string; fi
 type Intent = { intent_id: string; collection: string; token_id: number; recipient: string; safe_nonce: string;
   safe_hash: string; authorization: string | null; deadline_ms: number; digest_version: number;
   reconcile_at_ms: number | null; terminal_result: string | null; acknowledged_approvals: string | null; network: string };
-type InventoryPage = { allCollections?: false; cursor?: number } |
-  { allCollections: true; cursor?: { collection: string; tokenId: number } };
 const PAGE_SIZE = 16;
 const PASSKEY_CHAINS = [11155111, 1] as const;
 const FAILED_TRANSFER = 'This transfer failed onchain. Choose another recipient, or retry after a different transaction from this wallet succeeds.';
@@ -482,14 +482,14 @@ export async function openTransfers(db: D1Database, row: PasskeyIdentity, after 
     WHERE user_id = ? AND network = ? AND intent_id > ? AND reconcile_at_ms IS NOT NULL AND terminal_result IS NULL
     ORDER BY intent_id LIMIT ?`).bind(row.user_id, passkeyNetwork(identityChainId(row)), after, PAGE_SIZE + 1)
     .all<Pick<Intent, 'intent_id' | 'collection' | 'token_id' | 'recipient'>>();
-  const tickets = results.slice(0, PAGE_SIZE).map(item => ({
+  const tickets = results.slice(0, PAGE_SIZE).map((item): TransferTicket => ({
     operationId: item.intent_id, recipient: item.recipient,
     asset: {collection: item.collection, tokenId: item.token_id, kind: item.token_id > TAROT_RECEIPT_OFFSET ? 'receipt' : 'card'},
   }));
   return { tickets, nextCursor: results.length > PAGE_SIZE ? tickets[PAGE_SIZE - 1].operationId : null };
 }
 
-export async function inventory(context: Context, row: PasskeyIdentity, page: InventoryPage = {}) {
+export async function inventory(context: Context, row: PasskeyIdentity, page: InventoryRequest = {}) {
   requireWalletNetwork(context, row);
   const chainId = contextChainId(context);
   const network = passkeyNetwork(chainId);
@@ -510,7 +510,7 @@ export async function inventory(context: Context, row: PasskeyIdentity, page: In
     ids.push(entry.token_id, tarotReceiptTokenId(entry.token_id));
     groups.set(entry.collection, ids);
   }
-  const assets = [];
+  const assets: TicketAsset[] = [];
   for (const [collection, tokenIds] of groups) {
     const held = await passkeySponsorRpc(context.env, sponsor => sponsor.ownership({ wallet: key(row), collection, tokenIds }), chainId);
     for (const tokenId of held) {
@@ -560,8 +560,10 @@ export async function prepareTransfer(context: Context, row: PasskeyIdentity, to
   }
   const digest = passkeySequenceReviewDigest(row.address, prepared.nonce, outstanding, chainId);
   if (digest && digest !== review?.digest) {
+    const details = outstandingApprovals({ nonce: prepared.nonce, approvals: outstanding });
+    if (!details) throw new EthereumApiError('unavailable', 'Could not verify the earlier approvals.');
     throw new EthereumApiError('failed-precondition', 'Review the earlier approvals before continuing.',
-      {kind: 'passkey-outstanding-approvals', nonce: prepared.nonce, approvals: outstanding});
+      { kind: 'passkey-outstanding-approvals', ...details });
   }
   const options = await generateAuthenticationOptions({ rpID: PASSKEY_RPID, userVerification: 'required', timeout: PASSKEY_CHALLENGE_MS,
     challenge: Uint8Array.from(Buffer.from(prepared.hash.slice(2), 'hex')), allowCredentials: [{ id: row.credential_id }] });
@@ -571,13 +573,13 @@ export async function prepareTransfer(context: Context, row: PasskeyIdentity, to
     .bind(challengeId, row.user_id, network, collection, tokenId, recipient, prepared.nonce, prepared.hash,
       context.nowMs + PASSKEY_CHALLENGE_MS, context.nowMs + PASSKEY_CHALLENGE_MS + RETENTION_MS,
       digest ? JSON.stringify(['review-v2', digest]) : null).run();
-  return { challengeId, options, digestVersion: 2, reviewVersion: 2, ...walletSummary(row, chainId), collection, tokenId, recipient, nonce: prepared.nonce };
+  return { challengeId, options, digestVersion: 2, reviewVersion: 2, ...walletSummary(row, chainId), collection, tokenId, recipient, nonce: prepared.nonce } as const;
 }
 
-function transferResult(id: string, status: PasskeySafeTransferStatus) {
+function transferResult(id: string, status: PasskeySafeTransferStatus): TransferState {
   const consumed = status.status === 'failed' && status.safeNonceConsumed === true;
   if (status.status === 'failed' && status.transactionHash && !consumed) {
-    return { operationId: id, state: 'recovery-required' as const, transactionHash: status.transactionHash,
+    return { operationId: id, state: 'recovery-required', transactionHash: status.transactionHash,
       error: 'Checking whether the wallet approval is still active.' };
   }
   return { operationId: id, state: status.status, transactionHash: status.transactionHash,
@@ -605,7 +607,7 @@ async function recordTransferStatus(db: D1Database, intent: Intent, status: Pass
     db.prepare('SELECT terminal_result FROM passkey_transfer_intents WHERE intent_id = ? AND safe_hash = ?')
       .bind(id, intent.safe_hash)]);
   const current = stored.results[0];
-  if (current?.terminal_result) return JSON.parse(current.terminal_result) as ReturnType<typeof transferResult>;
+  if (current?.terminal_result) return JSON.parse(current.terminal_result) as TransferState;
   if (!current || result.state === 'failed' || result.state === 'confirmed') {
     throw new EthereumApiError('unavailable', 'Could not verify the saved transfer status.');
   }
@@ -652,7 +654,7 @@ export async function retryPasskeyApproval(db: D1Database, id: string, hash: str
   return true;
 }
 
-export async function finishTransfer(context: Context, row: PasskeyIdentity, id: string, response?: AuthenticationResponseJSON, expectedWallet?: string) {
+export async function finishTransfer(context: Context, row: PasskeyIdentity, id: string, response?: AuthenticationResponseJSON, expectedWallet?: string): Promise<TransferState> {
   requireWalletNetwork(context, row);
   const chainId = contextChainId(context);
   const network = passkeyNetwork(chainId);
@@ -666,14 +668,14 @@ export async function finishTransfer(context: Context, row: PasskeyIdentity, id:
     throw new EthereumApiError('failed-precondition', 'Sign in with the wallet you used to approve this transfer.');
   }
   const clock = () => Math.max(context.nowMs, Date.now());
-  if (intent.terminal_result) return JSON.parse(intent.terminal_result) as ReturnType<typeof transferResult>;
+  if (intent.terminal_result) return JSON.parse(intent.terminal_result) as TransferState;
   if (intent.digest_version !== 2) {
-    return {operationId: id, state: 'failed' as const, transactionHash: null, privateApprovalClosed: true, error: 'This transfer approval expired.'};
+    return { operationId: id, state: 'failed', transactionHash: null, privateApprovalClosed: true, error: 'This transfer approval expired.' };
   }
   const latestProgress = async () => {
     const current = await db.prepare('SELECT terminal_result FROM passkey_transfer_intents WHERE intent_id=?').bind(id).first<{terminal_result:string|null}>();
     if (!current) throw new EthereumApiError('unavailable', 'Could not verify the saved transfer status.');
-    if (current.terminal_result) return JSON.parse(current.terminal_result) as ReturnType<typeof transferResult>;
+    if (current.terminal_result) return JSON.parse(current.terminal_result) as TransferState;
     return { operationId: id, state: 'pending' as const, transactionHash: null };
   };
   const rejectAssertion = async () => {
@@ -686,7 +688,7 @@ export async function finishTransfer(context: Context, row: PasskeyIdentity, id:
     return latestProgress();
   };
   if (intent.reconcile_at_ms === null && !response && intent.deadline_ms > clock()) {
-    return { operationId: id, state: 'prepared' as const, transactionHash: null };
+    return { operationId: id, state: 'prepared', transactionHash: null };
   }
   const wallet = key(row);
   const { safe_hash: hash, deadline_ms: deadlineMs } = intent;
@@ -713,7 +715,7 @@ export async function finishTransfer(context: Context, row: PasskeyIdentity, id:
     if (accepted.meta.changes === 1) intent.authorization = authorization;
     else {
       intent = await read();
-      if (intent?.terminal_result) return JSON.parse(intent.terminal_result) as ReturnType<typeof transferResult>;
+      if (intent?.terminal_result) return JSON.parse(intent.terminal_result) as TransferState;
       if (intent && !intent.authorization && intent.reconcile_at_ms === null && deadlineMs > clock()) {
         return rejectAssertion();
       }

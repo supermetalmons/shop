@@ -5,6 +5,8 @@ import { commerceRoutes } from '../../../../shared/api/commerce.ts';
 import { dmxOrdersRoute } from '../../../../shared/api/dmxOrders.ts';
 import { dmxRedemptionRoutes } from '../../../../shared/api/dmxRedemption.ts';
 import { dmxSaleRoutes } from '../../../../shared/api/dmxSale.ts';
+import { passkeyAuthRoutes } from '../../../../shared/api/passkeyAuth.ts';
+import { passkeyWalletRoutes } from '../../../../shared/api/passkeyWallet.ts';
 import { pre111kRoutes } from '../../../../shared/api/pre111k.ts';
 import { tarotPasskeyRoutes, tarotRoutes } from '../../../../shared/api/tarot.ts';
 import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
@@ -175,14 +177,15 @@ test('every authenticated client contract resolves to one exact Worker route', (
   }
 });
 
-test('all DMX, pre111k and Tarot routes have shared contracts', () => {
+test('all DMX, pre111k, Tarot and passkey routes have shared contracts', () => {
   const contracts = [
     ...Object.values(dmxSaleRoutes[1]), ...Object.values(dmxSaleRoutes[11155111]),
     ...Object.values(dmxRedemptionRoutes), ...Object.values(pre111kRoutes), ...Object.values(tarotRoutes),
-    ...Object.values(tarotPasskeyRoutes), ...Object.values(browserSessionRoutes),
+    ...Object.values(tarotPasskeyRoutes), ...Object.values(passkeyAuthRoutes), ...Object.values(passkeyWalletRoutes),
+    ...Object.values(browserSessionRoutes),
   ];
   const paths = workerRouteRegistry.exactPaths.filter(path =>
-    /^\/ethereum\/(dmx-sale|dmx|pre111k|tarot)\//.test(path) || path.startsWith('/passkeys/claim') ||
+    /^\/ethereum\/(dmx-sale|dmx|pre111k|tarot)\//.test(path) || path.startsWith('/passkeys/') ||
     path === '/auth/dmx/session' || path === '/auth/anonymous/session');
   assert.deepEqual(contracts.map(route => route.path).sort(), paths.sort());
   for (const route of contracts) {

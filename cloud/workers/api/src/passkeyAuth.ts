@@ -4,15 +4,15 @@ import {
   type AuthenticationResponseJSON, type RegistrationResponseJSON, type WebAuthnCredential,
 } from '@simplewebauthn/server';
 import { cose, decodeClientDataJSON, decodeCredentialPublicKey } from '@simplewebauthn/server/helpers';
+import { PASSKEY_RPID, passkeyAuthRoutes } from '../../../../shared/api/passkeyAuth.js';
 import { passkeyNetwork, passkeyProfile, type PasskeyChainId } from '../../../../shared/passkeySafe.js';
 import { EthereumApiError } from './ethereumError.js';
 import { passkeySponsorRpc } from './passkeySponsorRpc.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse } from './httpResponse.js';
 import { randomSessionSecret, sha256Hex } from './sessionSecrets.js';
 import { identityChainId, requirePasskeysEnabled } from './passkeySupport.js';
 
 export const PASSKEY_ORIGIN = 'https://mons.shop';
-export const PASSKEY_RPID = 'mons.shop';
 const COOKIE = '__Host-mons_passkey';
 const SESSION_MS = 60 * 60 * 1000;
 export const PASSKEY_CHALLENGE_MS = 5 * 60 * 1000;
@@ -130,7 +130,7 @@ export async function logout(req: Request, env: Env, expectedWallet?: string, ch
       await db.prepare('DELETE FROM passkey_sessions WHERE secret_hash = ?').bind(hash).run();
     }
   }
-  return jsonResponse({ ok: true }, 200);
+  return apiResponse(passkeyAuthRoutes.logout, { expectedWallet, chainId, expectedCredentialId }, { ok: true });
 }
 
 async function startChallenge(env: Env, purpose: Ceremony['purpose'], userId: string | null, challenge: string, now: number, chainId: PasskeyChainId) {
@@ -270,5 +270,6 @@ export async function loginVerify(env: Env, id: string, response: Authentication
   ]);
   if (results[2].meta.changes !== 1) return challengeExpired();
   if (results[0].meta.changes !== 1) return denied();
-  return jsonResponse(accountSummary(row, wallet, chainId), 200, { headers: cookieHeader(secret, SESSION_MS / 1000) });
+  return apiResponse(passkeyAuthRoutes['login/verify'], { challengeId: id, response, expectedWallet, chainId },
+    accountSummary(row, wallet, chainId), 200, { headers: cookieHeader(secret, SESSION_MS / 1000) });
 }

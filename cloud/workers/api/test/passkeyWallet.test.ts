@@ -4,6 +4,7 @@ import test from 'node:test';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { getAddress, type Hex } from 'viem';
+import { passkeyAuthRoutes } from '../../../../shared/api/passkeyAuth.ts';
 import { passkeyNetwork, passkeyProfile, passkeySafeTransfer, passkeySequenceReviewDigest, PASSKEY_SAFE_PROFILE, type PasskeyChainId } from '../../../../shared/passkeySafe.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import { createOpsTestDatabase } from './d1TestDatabase.ts';
@@ -75,6 +76,23 @@ function fixture(db = createOpsTestDatabase()) {
   const context = { env, nowMs: now, signal: new AbortController().signal, config: tarotConfig(env, true), fetch };
   return { env, db, context, advance(to:number) { clock=to; }, get sends() { return sends; }, failTransfer() { state = {status: 'failed', transactionHash: '0x' + '77'.repeat(32), safeNonceConsumed: true}; } };
 }
+
+test('WebAuthn options match the selected network, relying party and credential', async t => {
+  const { env, db } = fixture();
+  t.after(() => db.close());
+  const register = passkeyAuthRoutes['register/options'];
+  const request = { testnet: false, chainId: 1, code: crypto.randomUUID(), tokenId: 6, expectedCollection: collection } as const;
+  const registration = await registerOptions(env, now, request.chainId);
+  assert.deepEqual(register.decode(registration, request), registration);
+  assert.equal(register.decode(registration, { ...request, testnet: true }), null);
+  assert.equal(register.decode({ ...registration, options: { ...registration.options, rp: { id: 'example.org', name: 'Other' } } }, request), null);
+
+  const login = passkeyAuthRoutes['login/options'];
+  const options = await loginOptions(env, 'selected', now);
+  assert.deepEqual(login.decode(options, { credentialId: 'selected' }), options);
+  assert.equal(login.decode(options, { credentialId: 'other' }), null);
+  assert.equal(login.decode({ ...options, options: { ...options.options, userVerification: 'preferred' } }, { credentialId: 'selected' }), null);
+});
 
 test('credential registration requires sync and fresh holder proof before the session can claim', async t => {
   const { env, db } = fixture(); t.after(() => db.close());

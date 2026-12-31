@@ -10,7 +10,7 @@ import { DMX_CLAIM_FENCE, type DmxClaimFenceReadiness } from '../ethereum/tarotS
 import type { PasskeyChainId } from '../passkeySafe.ts';
 import { ethereumAmount, ethereumCount, isEthereumHash, matchesEthereumAddress, validEthereumNetwork } from '../ethereum/validation.ts';
 import { ethereumRoute } from './ethereumRoute.ts';
-import { validatedRoute } from './validatedRoute.ts';
+import { passkeyRoute } from './passkeyRoute.ts';
 import { isRecord } from './validation.ts';
 
 export type PasskeyStatusRequest = {
@@ -174,12 +174,6 @@ export const tarotRoutes = {
   confirm: ethereumRoute('POST', TAROT_API_PATHS.confirm, confirm),
   claim: ethereumRoute('POST', TAROT_API_PATHS.claim, (value, request: TarotClaimRequest) => claim(value, request)),
 };
-
-function passkeyRoute<Path extends `/passkeys/${string}`, Request, Result extends object>(
-  path: Path, decode: (value: unknown, request: Request) => Result | null,
-) {
-  return { ...validatedRoute(path, decode, 30_000), method: 'POST' as const };
-}
 
 export const tarotPasskeyRoutes = {
   claim: passkeyRoute('/passkeys/claim', (value, request: PasskeySubmitRequest) => claim(value, request)),
