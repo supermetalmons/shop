@@ -614,5 +614,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-driftraits-drifella-xi-v27-20261231",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "4844596bdf1bcdebb899254c7120c7ee2c78f2decb3c51e9cefea63a284a1910",
+    "predecessor": {
+      "catalogVersion": "111k-v26",
+      "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153"
+    },
+    "target": {
+      "catalogVersion": "111k-v27",
+      "manifestSha256": "3ea2e5d2e7ada21eae84fad9832fd8b48ff51b6fef496f61c712d8b82fb3dc7f"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "11ab11442c65ae221c36a857146b65553942cb1831dcaf7c0058bcb64cd2fc01",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "html",
+        "collectionBlock": "Drifella XI",
+        "firstId": 556,
+        "lastId": 888,
+        "ownerCount": 150,
+        "pool": "quota-1"
+      },
+      {
+        "category": "html",
+        "collectionBlock": "DrifTraits",
+        "firstId": 889,
+        "lastId": 1221,
+        "ownerCount": 200,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

@@ -1,0 +1,90 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-driftraits-drifella-xi-v27-20261231",
+  "definitionSha256": "a845150add4ca7952b044b959a315b00f58a66b2983c4db7dc6954a566762006",
+  "packageSha256": "8b50cdec2a1c6a0f298bb5d6ebe0952beded7878a85981b14ba086acf2a4ab20",
+  "sourceSha256": "4844596bdf1bcdebb899254c7120c7ee2c78f2decb3c51e9cefea63a284a1910",
+  "predecessor": {
+    "catalogVersion": "111k-v26",
+    "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153"
+  },
+  "target": {
+    "catalogVersion": "111k-v27",
+    "manifestSha256": "3ea2e5d2e7ada21eae84fad9832fd8b48ff51b6fef496f61c712d8b82fb3dc7f"
+  },
+  "preassignedCount": 350,
+  "totalCount": 666,
+  "ordinaryCount": 0,
+  "readyCount": 350,
+  "futureCount": 316,
+  "originalRevision": 63,
+  "sourceCatalogRevision": 19,
+  "observationUntilMs": 1798732301515,
+  "collectionBlocksFileSha256": "71a1b38fe8a23a0e5c86d4144f03d96f4ce523af30e13722e739ba18a98ccc8a",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "94cae060e800524e9b1acb03edfb9f22ac0498bed512fcb46effe721cbc59df7",
+      "families": [
+        "html"
+      ],
+      "rows": 1221
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "a845150add4ca7952b044b959a315b00f58a66b2983c4db7dc6954a566762006",
+    "checkedAt": "2026-12-31T15:22:05.695Z",
+    "traitSources": 666,
+    "mediaObjects": 1332
+  },
+  "applyMedia": {
+    "definitionSha256": "a845150add4ca7952b044b959a315b00f58a66b2983c4db7dc6954a566762006",
+    "checkedAt": "2026-12-31T15:25:31.419Z",
+    "traitSources": 666,
+    "mediaObjects": 1332
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 0,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 666
+    },
+    "mediaFilesAdded": {
+      "png": 666,
+      "html": 666
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "html",
+        "collectionBlock": "Drifella XI",
+        "added": 333,
+        "credits": [
+          {
+            "artists": [
+              "evil biscuit"
+            ],
+            "count": 333
+          }
+        ]
+      },
+      {
+        "family": "html",
+        "collectionBlock": "DrifTraits",
+        "added": 333,
+        "credits": [
+          {
+            "artists": [
+              "rax"
+            ],
+            "count": 333
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "fa032a06b04809766cfbc56767f7f984723e4b598ac09c5db9300186c526f088"
+  }
+}

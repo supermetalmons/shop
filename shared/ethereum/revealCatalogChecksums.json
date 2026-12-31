@@ -82,5 +82,9 @@
   {
     "catalogVersion": "111k-v25",
     "manifestSha256": "c9f8916aa8de226d89b80cb6259937187b846c979e1decf1e49c8f31ff171f22"
+  },
+  {
+    "catalogVersion": "111k-v26",
+    "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153"
   }
 ]
