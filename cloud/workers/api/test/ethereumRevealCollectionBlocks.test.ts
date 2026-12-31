@@ -99,6 +99,21 @@ test('both ends of the Simple Gan block credit parker ito through mainnet reveal
   }
 });
 
+test('all v26 Drifella V works use clean pages and keep their original poster for both reveal paths', () => {
+  const catalog = getRevealCatalog('111k-v26')!;
+  assert.equal(catalog.categories.html?.count, 555);
+  for (let assetId = 1; assetId <= 555; assetId++) {
+    for (const ownerHatching of [false, true]) {
+      const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+        catalog, category: 'html', assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+      assert.equal(value.collectionBlock, 'Drifella V: Alien Triptych Frame Card');
+      assert.equal(value.artwork.image, `${catalog.baseUrl}html/${assetId}.png`);
+      assert.equal(value.artwork.animation_url, `${catalog.baseUrl}html/clean/${assetId}.html`);
+      assert.equal(JSON.parse(value.metadataJson).animation_url, value.artwork.animation_url);
+    }
+  }
+});
+
 for (const [version, predecessor, paintings, animations, paintingBlock, animatedBlock, artist] of [
   ['111k-v15', '111k-v14', 109, 2, 'imago', 'imago', '「Patrician」'],
   ['111k-v19', '111k-v18', 151, 1195, 'Pokefella - Bulbafella Returns', 'Drifella VII', 'evil biscuit'],

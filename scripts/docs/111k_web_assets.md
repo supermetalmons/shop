@@ -31,7 +31,7 @@ relative to the corresponding family directory.
 | Videos | `videos/{id}.webp` | All four | `{id}.mp4` |
 | 3D | `3d/{id}.png` | All four | `{id}.glb` |
 | Animated | `animated/{id}.png` | All four | `{id}.mp4` or `{id}.gif`, plus `mid/{id}.mp4` |
-| HTML | `html/{id}.png` | All four | `{id}.html` |
+| HTML | `html/{id}.png` | All four | `clean/{id}.html` for Drifella V, otherwise `{id}.html` |
 
 Every family except eggs has four WebP variants. Keep the original asset ID
 and use the path for the desired size.
@@ -62,8 +62,10 @@ For animated works, `mid/{id}.webp` is a static preview and `mid/{id}.mp4` is
 a video preview with no fixed resolution cap. Use `metadata.animation_url`
 to select the original. Display a GIF as an image and play an MP4 as video.
 The *imago* and *Drifella VII* GIFs have MP4 previews only under `mid/`.
-Videos use the root MP4, 3D works use the root GLB and HTML works use the
-root page. Follow the [viewer rules for each category](111k_mainnet_vvv.md#artwork-media).
+Videos use the root MP4 and 3D works use the root GLB. For HTML works, load
+the page in `metadata.animation_url`. Drifella V uses the `html/clean/`
+directory for its pages and keeps posters and previews under `html/`.
+Follow the [viewer rules for each category](111k_mainnet_vvv.md#artwork-media).
 
 For unrevealed artwork, receipts, crates, warehouses, relics and other image
 paths outside the table, retain the supplied `metadata.image`. Their URLs do
@@ -142,7 +144,7 @@ mid: https://cdn.lil.org/nft/111k/html/mid/1.webp
 420px: https://cdn.lil.org/nft/111k/html/thumbs/1.webp
 260px: https://cdn.lil.org/nft/111k/html/thumbs/260/1.webp
 140px: https://cdn.lil.org/nft/111k/html/thumbs/140/1.webp
-page: https://cdn.lil.org/nft/111k/html/1.html
+page: https://cdn.lil.org/nft/111k/html/clean/1.html
 ```
 
 ## JavaScript helper
@@ -183,7 +185,9 @@ function derive111kAssets(image, animationUrl) {
   if (family === 'paintings') assets.alt = `${root}alt/${id}.webp`;
   if (family === '3d') assets.model = `${root}${id}.glb`;
   if (family === 'videos') assets.video = `${root}${id}.mp4`;
-  if (family === 'html' && animationUrl === `${root}${id}.html`) assets.html = animationUrl;
+  if (family === 'html' && (animationUrl === `${root}${id}.html` || animationUrl === `${root}clean/${id}.html`)) {
+    assets.html = animationUrl;
+  }
   if (family === 'animated') {
     if (animationUrl === `${root}${id}.gif`) assets.gif = animationUrl;
     if (animationUrl === `${root}${id}.mp4`) assets.video = animationUrl;

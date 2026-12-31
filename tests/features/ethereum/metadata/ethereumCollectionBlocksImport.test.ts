@@ -121,6 +121,54 @@ test('the first HTML catalog counts each poster once across block boundaries and
   assert.equal(lookupRevealCollectionBlock(prior, 'html', 1), null);
 });
 
+test('separate HTML labels update the reference page without changing the frozen source or custom template fields', async t => {
+  const directory = await mkdtemp(join(tmpdir(), '111k-html-labels-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const rootDirectory = join(directory, 'repo');
+  const sourcePath = join(directory, 'dimensions.json');
+  const labels = join(directory, 'labels.json');
+  const artworkTemplatePath = join(directory, 'template.json');
+  const rows = sample();
+  rows['html/1.png'] = [2000, 2800, 'Drifella V: Alien Triptych Frame Card'];
+  rows['html/2.png'] = [800, 600, 'Interactive'];
+  await writeFile(sourcePath, JSON.stringify(dimensions(rows)));
+  await writeFile(labels, JSON.stringify(rows));
+  await writeFile(artworkTemplatePath, JSON.stringify({ name: '{{tokenId}}', description: 'Custom description', image: 'placeholder',
+    attributes: [{ trait_type: 'series', value: 'custom' }] }));
+  const assets = { rootDirectory, sourcePath, artworkTemplatePath, catalogVersion: '111k-v5', availableEggs: 111111 };
+  const blocks = { rootDirectory, sourcePath: labels };
+  const template = join(rootDirectory, ASSETS, 'html.template.json');
+  await importRevealAssets(assets);
+  const initial = await snapshot(rootDirectory);
+  const original = JSON.parse(await readFile(template, 'utf8'));
+  assert.equal(original.animation_url, 'https://cdn.lil.org/nft/111k/html/{{assetId}}.html');
+  await assert.rejects(importRevealCollectionBlocks({ ...blocks, check: true }), /html\.template\.json/);
+  assert.deepEqual(await snapshot(rootDirectory), initial);
+  interruptBlockImport(blocks, template);
+  const interrupted = await snapshot(rootDirectory);
+  await assert.rejects(importRevealAssets({ ...assets, check: true }), /interrupted collection block/);
+  await assert.rejects(importRevealCollectionBlocks({ ...blocks, check: true }), /Interrupted/);
+  assert.deepEqual(await snapshot(rootDirectory), interrupted);
+  const result = await importRevealCollectionBlocks(blocks);
+  assert.ok(result.changedFiles.includes(join(ASSETS, 'html.template.json')));
+  const expected = { ...original, animation_url: 'https://cdn.lil.org/nft/111k/html/clean/{{assetId}}.html' };
+  assert.deepEqual(JSON.parse(await readFile(template, 'utf8')), expected);
+  const complete = await snapshot(rootDirectory);
+  for (const [name, state] of Object.entries(initial)) if (!name.endsWith('html.template.json')) assert.deepEqual(complete[name], state);
+  assert.equal((await importRevealAssets({ ...assets, check: true })).status, 'checked');
+  assert.equal((await importRevealCollectionBlocks({ rootDirectory, check: true })).status, 'checked');
+  assert.equal((await importRevealAssets(assets)).status, 'unchanged');
+  assert.deepEqual(await snapshot(rootDirectory), complete);
+  rows['html/3.png'] = [512, 512, 'Interactive'];
+  await writeFile(sourcePath, JSON.stringify(dimensions(rows)));
+  await writeFile(labels, JSON.stringify(rows));
+  const upgraded = { ...assets, catalogVersion: '111k-v6' };
+  await importRevealAssets(upgraded);
+  assert.deepEqual(JSON.parse(await readFile(template, 'utf8')), expected);
+  await importRevealCollectionBlocks(blocks);
+  assert.equal((await importRevealAssets({ ...upgraded, check: true })).status, 'checked');
+});
+
 test('generation rejects incomplete, malformed and conflicting labels or changed dimensions', () => {
   const mutations: Array<(source: Record<string, unknown>) => void> = [
     source => { source['3d/1.png'] = [2048, 2048]; },
@@ -250,15 +298,18 @@ test('first collection block import checks historical identities even when a rep
   }
 });
 
-test('collection block import recovers a partially committed pair without changing frozen assets', async t => {
-  const options = await fixture(t);
-  const destination = join(options.rootDirectory, ASSETS, 'collection-blocks.source.json');
+function interruptBlockImport(options: { rootDirectory: string; sourcePath: string }, destination: string) {
   const script = `import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
     const rename=fs.rename; fs.rename=async (...args)=>{await rename(...args);if(String(args[1])===${JSON.stringify(destination)})process.kill(process.pid,'SIGKILL');};
     syncBuiltinESMExports();const {importRevealCollectionBlocks}=await import(${JSON.stringify(new URL('../../../../scripts/ethereum-metadata/collectionBlocks.ts', import.meta.url).href)});
     await importRevealCollectionBlocks(${JSON.stringify(options)});`;
   const processResult = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15000 });
   assert.equal(processResult.signal, 'SIGKILL', processResult.stderr);
+}
+
+test('collection block import recovers a partially committed pair without changing frozen assets', async t => {
+  const options = await fixture(t);
+  interruptBlockImport(options, join(options.rootDirectory, ASSETS, 'collection-blocks.source.json'));
   const interrupted = await snapshot(options.rootDirectory);
   await assert.rejects(importRevealCollectionBlocks({ ...options, check: true }), /Interrupted/);
   assert.deepEqual(await snapshot(options.rootDirectory), interrupted);

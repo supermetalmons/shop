@@ -221,7 +221,13 @@ export function buildRevealAssetCatalog(
   return manifest;
 }
 
-function referenceTemplates(manifest: RevealAssetCatalog, template: unknown): Record<string, string> {
+export function referenceAssetUrl(url: string): string {
+  const result = url.replace(/\/1(?=\.[^/]+$)/, '/{{assetId}}');
+  if (result === url) throw new Error('Unable to create asset URL placeholder');
+  return result;
+}
+
+function referenceTemplates(manifest: RevealAssetCatalog, template: unknown, htmlBlock?: string): Record<string, string> {
   if (!record(template) || typeof template.name !== 'string' || typeof template.description !== 'string' ||
     typeof template.image !== 'string' || !Array.isArray(template.attributes) ||
     template.attributes.some(attribute => !record(attribute) || typeof attribute.trait_type !== 'string' ||
@@ -234,17 +240,12 @@ function referenceTemplates(manifest: RevealAssetCatalog, template: unknown): Re
       ? { ...manifest, categories: { ...manifest.categories,
         eggs: { ...manifest.categories.eggs, count: manifest.categories.eggs.availableCount! } } }
       : manifest;
-    const media = revealCatalogMedia(referenceCatalog, category, 1);
-    const placeholderUrl = (url: string) => {
-      const result = url.replace(/\/1(?=\.[^/]+$)/, '/{{assetId}}');
-      if (result === url) throw new Error(`Unable to create asset URL placeholder: ${category}`);
-      return result;
-    };
+    const media = revealCatalogMedia(referenceCatalog, category, 1, category === 'html' ? htmlBlock : undefined);
     const metadata: Record<string, unknown> = {
       ...template,
       name: category === 'egg' ? 'Egg #{{assetId}}' : '{{tokenId}}',
       description: category === 'egg' ? 'a unrevealed gan egg. what will hatch from it?' : template.description,
-      image: placeholderUrl(media.image),
+      image: referenceAssetUrl(media.image),
       aspectRatio: media.aspectRatio,
       attributes: [...attributes.filter(attribute => (attribute as Record<string, unknown>).trait_type !== 'type'),
         { trait_type: 'type', value: category }],
@@ -252,7 +253,7 @@ function referenceTemplates(manifest: RevealAssetCatalog, template: unknown): Re
       revealStatus: 'revealed',
     };
     delete metadata.animation_url;
-    if (media.animation_url) metadata.animation_url = placeholderUrl(media.animation_url);
+    if (media.animation_url) metadata.animation_url = referenceAssetUrl(media.animation_url);
     const source = `${JSON.stringify(metadata, null, 2)}\n`;
     if (/\{\{|\}\}/.test(source.replaceAll('{{tokenId}}', '1').replaceAll('{{assetId}}', '1'))) {
       throw new Error(`Unresolved reference metadata placeholder: ${category}`);
@@ -370,7 +371,14 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
     manifestSha256: sha256(JSON.stringify(manifest)),
   };
   validateRevealAssetCatalog(manifest, descriptor);
-  const templates = referenceTemplates(manifest, JSON.parse(templateBytes.toString('utf8')));
+  const { ancestors, history, checksums, historyBytes, checksumBytes } = await readRevealCatalogHistory(rootDirectory, existing?.descriptor);
+  let htmlBlock = manifest.categories.html && (JSON.parse(sourceBytes.toString('utf8'))['html/1.png']?.[2]
+    ?? options.mixedSupport?.collectionBlocks.ranges.html?.[0]?.[1]);
+  if (manifest.categories.html && !htmlBlock && existing) {
+    const { recordedHtmlBlock } = await import('./collectionBlocks.ts');
+    htmlBlock = await recordedHtmlBlock(rootDirectory, [...ancestors, existing.manifest]);
+  }
+  const templates = referenceTemplates(manifest, JSON.parse(templateBytes.toString('utf8')), htmlBlock);
   const files = [
     { path: join(assetDirectory, 'source.json'), bytes: sourceBytes },
     { path: manifestPath, bytes: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`) },
@@ -385,7 +393,6 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
   if (outputs.length > 0 && priorVersion === catalogVersion) {
     throw new Error(`Changed or stale catalog ${catalogVersion} requires a higher catalog version: ${outputs.map(output => relative(rootDirectory, output.path)).join(', ')}`);
   }
-  const { ancestors, history, checksums, historyBytes, checksumBytes } = await readRevealCatalogHistory(rootDirectory, existing?.descriptor);
   const upgrading = existing && priorVersion !== catalogVersion;
   if (upgrading) {
     ancestors.push(existing.manifest);

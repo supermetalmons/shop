@@ -1,6 +1,6 @@
 export function isEthereumHtmlMedia(image: unknown, animationUrl: unknown): animationUrl is string {
-  const poster = typeof image === 'string' && /^(https:\/\/cdn\.lil\.org\/nft\/111k\/html\/[1-9]\d{0,5})\.png$/.exec(image);
-  return !!poster && animationUrl === `${poster[1]}.html`;
+  const poster = typeof image === 'string' && /^(https:\/\/cdn\.lil\.org\/nft\/111k\/html\/)([1-9]\d{0,5})\.png$/.exec(image);
+  return !!poster && (animationUrl === `${poster[1]}${poster[2]}.html` || animationUrl === `${poster[1]}clean/${poster[2]}.html`);
 }
 
 export function isEthereumMetadataImage(value: unknown): value is string {

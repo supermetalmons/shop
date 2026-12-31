@@ -1,4 +1,3 @@
-import { hasRevealArtistAnnotations } from './ethereumRevealArtistAnnotations.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
 export type HatchVerificationRow = {
@@ -19,12 +18,16 @@ export class MixedHatchVerification {
   }
 
   page(batchId: string, pass: number, publishedOnly = true) {
-    const annotated = hasRevealArtistAnnotations(this.sql);
-    const annotation = annotated ? 'a.target_sha256' : 'NULL';
+    const tables = this.sql.exec<{ name: string }>(`SELECT name FROM sqlite_schema WHERE type='table'
+      AND name IN ('reveal_artist_annotations','reveal_drifella_pages')`).toArray();
+    const artists = tables.some(row => row.name === 'reveal_artist_annotations');
+    const pages = tables.some(row => row.name === 'reveal_drifella_pages');
+    const annotation = `COALESCE(${artists ? 'a.target_sha256' : 'NULL'},${pages ? 'd.target_sha256' : 'NULL'})`;
     const rows = this.sql.exec<HatchVerificationRow & { stale: number }>(`SELECT t.token_id,t.metadata_revision,${annotation} AS annotation_sha256,
       p.status='published' AND p.metadata_revision IS NOT t.metadata_revision AS stale
       FROM owner_hatching_tokens t
-      ${annotated ? 'LEFT JOIN reveal_artist_annotations a ON a.token_id=t.token_id' : ''}
+      ${artists ? 'LEFT JOIN reveal_artist_annotations a ON a.token_id=t.token_id' : ''}
+      ${pages ? 'LEFT JOIN reveal_drifella_pages d ON d.token_id=t.token_id' : ''}
       LEFT JOIN owner_hatching_verification v ON v.batch_id=t.batch_id AND v.token_id=t.token_id
       LEFT JOIN owner_hatching_publication p ON p.token_id=t.token_id
       LEFT JOIN owner_hatching_enrichment e ON e.token_id=t.token_id

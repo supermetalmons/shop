@@ -22,10 +22,11 @@ type Host = {
 };
 type RegistryPhase = 'initial' | 'claimed' | 'mirrored' | 'released' | 'cancelled';
 
-export function requireMixedDeployment(row: EthereumRevealDeployment | null, definition: MixedAllocationDefinition): asserts row is EthereumRevealDeployment {
+export function requireMixedDeployment(row: EthereumRevealDeployment | null, definition: MixedAllocationDefinition,
+  recovery: 'metadata-conflict' | null = null): asserts row is EthereumRevealDeployment {
   const scope = mixedAllocationScope(definition);
   if (!row || !sameRevealDeployment(row, scope) || row.dropId !== (scope.chainId === 1 ? '111k' : '111k_devnet') || row.state !== 'active' ||
-    row.retiredAtMs != null || row.provisionedAtMs === null || row.lastError !== null ||
+    row.retiredAtMs != null || row.provisionedAtMs === null || (row.lastError !== null && row.lastError !== recovery) ||
     definition.version === 2 && row.catalogVersion !== definition.originCatalogVersion ||
     definition.version === 1 && (row.catalogVersion !== '111k-v8' ||
       row.templateSha256 !== '07608824a33f42b56858a32cb675067fc633239cad9be461de01c62a2f2df9e9')) {
@@ -244,6 +245,16 @@ export class EthereumMixedAllocationOperation {
         this.host.sql.exec("SELECT 1 FROM sqlite_schema WHERE name='owner_hatching_preparations'").toArray().length &&
         this.host.sql.exec("SELECT 1 FROM owner_hatching_preparations WHERE phase NOT IN ('complete','cancelled') LIMIT 1").toArray().length) {
         throw new Error('A catalog or owner operation is already running.');
+      }
+      if (this.host.sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reveal_drifella_pages'").toArray().length &&
+        this.host.sql.exec(`SELECT 1 FROM reveal_drifella_pages d
+          LEFT JOIN owner_hatching_tokens t ON t.token_id=d.token_id
+          LEFT JOIN owner_hatching_publication h ON h.token_id=d.token_id
+          LEFT JOIN publication p ON p.token_id=d.token_id
+          WHERE CASE WHEN t.token_id IS NULL THEN p.status='published' AND p.metadata_revision>=d.metadata_revision
+            ELSE t.status='hatched' AND h.status='published' AND h.metadata_revision=t.metadata_revision
+              AND h.metadata_revision+2=d.metadata_revision END IS NOT 1 LIMIT 1`).toArray().length) {
+        throw new Error('Finish Drifella V publication before claiming the next catalog.');
       }
       const { futureCount, ordinaryCount } = mixedAllocationCounts(this.release.definition);
       this.reader.requireMixedCapacity(futureCount, ordinaryCount);

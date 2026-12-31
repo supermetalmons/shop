@@ -1,4 +1,5 @@
 import { currentTwinDeployment, EthereumTwinMetadataOperation } from './ethereumTwinMetadata.js';
+import { parseDrifellaTargets, stageDrifellaPages, verifyDrifellaRepairs } from './ethereumDrifellaPages.js';
 import { currentArtistMetadataDeployment, EthereumArtistMetadataOperation } from './ethereumArtistMetadata.js';
 import { parseArtistMetadataRequest, type ArtistMetadataPage } from '../../../../shared/ethereum/artistMetadataMaintenance.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
@@ -176,6 +177,37 @@ export class EthereumRevealObject extends DurableObject<Env> {
         wave.release();
       }
     }
+  }
+
+  async drifellaPages(value: unknown, input: unknown) {
+    const request = parseRevealMaintenanceRequest(value);
+    const targets = parseDrifellaTargets(input);
+    return this.#enqueueMixed(async () => {
+      const batchId = 'mainnet-alien-triptych-v26-20261231';
+      const { definition } = getInstalledMixedAllocation(batchId);
+      const authorize = async () => {
+        const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId, true);
+        requireMixedDeployment(deployment, definition, 'metadata-conflict');
+        if (deployment.revision !== request.expectedRevision || deployment.catalogUpdateId != null ||
+          deployment.effectiveCatalogSha256 !== definition.target.manifestSha256 || !deployment.effectivePackageSha256) {
+          throw new Error('Drifella V requires the active v26 deployment at the reviewed revision.');
+        }
+        this.requireMaintenanceInventory(deployment);
+        this.requireReady(deployment);
+        return deployment;
+      };
+      const deployment = await authorize();
+      const verified = await verifyDrifellaRepairs(this.ctx.storage.sql, targets, deployment, this.env.ETHEREUM_REVEAL_METADATA);
+      const current = verified.size ? await authorize() : deployment;
+      const reader = this.store.catalogUpdate.reader;
+      const saved = reader.settings();
+      if (saved?.active_catalog_generation !== batchId || saved.candidate_catalog_generation ||
+        saved.catalog_revision !== current.catalogRevision) throw new Error('Drifella V catalog changed.');
+      const result = this.transaction(() => stageDrifellaPages(this.ctx.storage.sql, reader, targets,
+        { verified, replayOnly: current.lastError !== null }));
+      await this.arm();
+      return result;
+    });
   }
 
   async twinMetadata(deployment: EthereumRevealDeployment, value: unknown): Promise<TwinMetadataMaintenanceResult> {

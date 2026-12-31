@@ -36,7 +36,7 @@ Display `image` in grids and reveal sequences. Size the viewer using `aspectRati
 | `video` | `videos/{id}.webp` | `videos/{id}.mp4` | Play the MP4. |
 | `3d` | `3d/{id}.png` | `3d/{id}.glb` | Open the GLB in a model viewer. |
 | `animated` | `animated/{id}.png` | `animated/{id}.gif` or `animated/{id}.mp4` | Display the GIF or play the MP4. |
-| `html` | `html/{id}.png` | `html/{id}.html` | Use an iframe with `sandbox="allow-scripts"` and `referrerpolicy="no-referrer"`. |
+| `html` | `html/{id}.png` | `html/clean/{id}.html` for Drifella V, otherwise `html/{id}.html` | Use an iframe with `sandbox="allow-scripts"` and `referrerpolicy="no-referrer"`. |
 
 Paths are relative to `https://cdn.lil.org/nft/111k/`. Use the returned URLs and check that paired files match the category and share the same media ID. Media IDs are independent of token IDs.
 

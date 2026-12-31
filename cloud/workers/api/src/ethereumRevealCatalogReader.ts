@@ -30,6 +30,7 @@ import type {
 import { RevealPackages } from './ethereumRevealPackages.js';
 import { applyRevealArtistArtworks, applyRevealArtistMetadata } from './ethereumRevealArtistAnnotations.js';
 import { applyTwinArtworks, applyTwinMetadata } from './ethereumRevealTwinAnnotations.js';
+import { applyDrifellaArtworks, applyDrifellaMetadata, compactDrifellaArtwork, drifellaInventoryRevision } from './ethereumDrifellaPages.js';
 import { revealSlotOverrideTable, type RevealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
@@ -63,6 +64,7 @@ export class EthereumRevealCatalogReader {
   private mappingOriginsAvailable: boolean | undefined;
   private mixedAssetsAvailable = false;
   private twinAnnotationsAvailable = false;
+  private drifellaPagesAvailable = false;
   private artistAnnotationsAvailable = false;
   private slotOverrideSource: RevealSlotOverrideTable = 'owner_hatching_slot_overrides';
   private legacyCatalog?: { generation: string; catalog: RevealAssetCatalog };
@@ -154,10 +156,11 @@ export class EthereumRevealCatalogReader {
     candidate_catalog_generation: string | null; allocation_base_generation: string | null;
     effective_catalog_version: string | null; effective_catalog_sha256: string | null } | null {
     const tables = this.sql.exec<{ name: string }>(`SELECT name FROM sqlite_schema WHERE name IN
-      ('settings','reveal_mixed_artworks','reveal_effective_slot_overrides','reveal_twin_annotations','reveal_artist_annotations')`).toArray();
+      ('settings','reveal_mixed_artworks','reveal_effective_slot_overrides','reveal_twin_annotations','reveal_artist_annotations','reveal_drifella_pages')`).toArray();
     this.slotOverrideSource = tables.some(table => table.name === 'reveal_effective_slot_overrides')
       ? 'reveal_effective_slot_overrides' : 'owner_hatching_slot_overrides';
     this.twinAnnotationsAvailable = tables.some(table => table.name === 'reveal_twin_annotations');
+    this.drifellaPagesAvailable = tables.some(table => table.name === 'reveal_drifella_pages');
     this.artistAnnotationsAvailable = tables.some(table => table.name === 'reveal_artist_annotations');
     this.mixedAssetsAvailable = tables.some(table => table.name === 'reveal_mixed_artworks');
     if (!tables.some(table => table.name === 'settings')) return null;
@@ -331,9 +334,11 @@ export class EthereumRevealCatalogReader {
           artwork = buildRevealedArtwork({ templateJson: deployment.templateJson, tokenId: row.token_id, crateTokenId: row.crate_token_id,
             category: effective.category, assetId: effective.assetId, observation: artwork.observation, catalog, allocatedEgg: effective.category === 'egg',
             ownerHatching: ownerOverrides[index] !== null }).artwork;
-          if (row.assignment_revision === effective.assignmentRevision && frozen.category === artwork.category && frozen.image === artwork.image &&
-            frozen.attributes?.[0]?.trait_type === 'collection block' && frozen.attributes[1]?.trait_type === 'artist') {
-            artwork.attributes = frozen.attributes;
+          if (row.assignment_revision === effective.assignmentRevision && frozen.category === artwork.category && frozen.image === artwork.image) {
+            if (frozen.category === 'html') artwork.animation_url = frozen.animation_url;
+            if (frozen.attributes?.[0]?.trait_type === 'collection block' && frozen.attributes[1]?.trait_type === 'artist') {
+              artwork.attributes = frozen.attributes;
+            }
           }
         }
         const metadataRevision = 2 * effective.assignmentRevision;
@@ -344,8 +349,9 @@ export class EthereumRevealCatalogReader {
       }
     }
     if (this.twinAnnotationsAvailable) applyTwinArtworks(this.sql, values);
+    if (this.drifellaPagesAvailable) applyDrifellaArtworks(this.sql, values);
     if (this.artistAnnotationsAvailable) applyRevealArtistArtworks(this.sql, values);
-    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [values.get(tokenId)!] : []);
+    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [compactDrifellaArtwork(values.get(tokenId)!)] : []);
   }
 
   pools(): RevealPool[] {
@@ -409,10 +415,11 @@ export class EthereumRevealCatalogReader {
       const capacity = Math.floor((SNAPSHOT_METADATA_BYTES - bytes) / MAX_REVEAL_METADATA_BYTES);
       if (capacity < 1) return { artworks, nextOffset: offset };
       const group = tokenIds.slice(offset, offset + capacity);
-      for (const { tokenId, metadataJson, metadataRevision } of this.canonicalMetadata(group)) {
+      for (const item of this.canonicalMetadata(group)) {
+        const { tokenId, metadataJson } = item;
         bytes += Buffer.byteLength(metadataJson);
         if (bytes > SNAPSHOT_METADATA_BYTES) throw new Error('Catalog snapshot exceeds its metadata limit.');
-        artworks.push({ tokenId, metadataJson, metadataRevision });
+        artworks.push({ tokenId, metadataJson, metadataRevision: drifellaInventoryRevision(item) });
       }
       offset += group.length;
     }
@@ -433,6 +440,7 @@ export class EthereumRevealCatalogReader {
     for (const value of this.canonicalMetadataBase(remaining)) values.set(value.tokenId, value);
     if (!remaining.length && values.size) this.settings();
     if (this.twinAnnotationsAvailable) applyTwinMetadata(this.sql, values);
+    if (this.drifellaPagesAvailable) applyDrifellaMetadata(this.sql, values);
     return tokenIds.flatMap(tokenId => values.has(tokenId) ? [values.get(tokenId)!] : []);
   }
 

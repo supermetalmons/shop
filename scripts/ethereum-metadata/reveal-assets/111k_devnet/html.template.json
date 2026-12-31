@@ -14,5 +14,5 @@
   },
   "category": "html",
   "revealStatus": "revealed",
-  "animation_url": "https://cdn.lil.org/nft/111k/html/{{assetId}}.html"
+  "animation_url": "https://cdn.lil.org/nft/111k/html/clean/{{assetId}}.html"
 }

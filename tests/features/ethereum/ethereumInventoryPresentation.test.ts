@@ -481,7 +481,7 @@ test('viewer hydration retains the session and source snapshot while updating it
 });
 
 const htmlArtwork = { ...item('1', 'artwork'), category: 'html' as const, image: 'https://cdn.lil.org/nft/111k/html/7.png',
-  animation_url: 'https://cdn.lil.org/nft/111k/html/7.html' };
+  animation_url: 'https://cdn.lil.org/nft/111k/html/clean/7.html' };
 const pageHeaders = () => new Response(null, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 
 test('dense reveal renders every result through the shared reveal shell without a gallery or media players', async () => {

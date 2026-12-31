@@ -67,14 +67,19 @@ test('private reveal maintenance accepts only explicit identities and revisions'
   await assert.rejects(f.maintenance.duplicateCorrection({ ...request, action: 'apply' }), /duplicate correction request/);
   await assert.rejects(f.maintenance.twinMetadata({ ...request, action: 'prepare' }), /twin metadata scope/);
   await assert.rejects(f.maintenance.artistMetadata({ ...request, action: 'start' }), /artist maintenance scope/);
+  const page = { tokenId: '1', predecessorSha256: 'a'.repeat(64), targetSha256: 'b'.repeat(64) };
+  for (const input of [[], [page, page], [{ ...page, targetSha256: 'invalid' }], [{ ...page, url: 'other' }]]) {
+    await assert.rejects(f.maintenance.drifellaPages(request, input), /Invalid Drifella V metadata targets/);
+  }
   assert.deepEqual(Object.getOwnPropertyNames(EthereumRevealMaintenance.prototype).sort(),
-    ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'duplicateCorrection', 'inspectReplacement',
+    ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'drifellaPages', 'duplicateCorrection', 'inspectReplacement',
       'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'purgeRetired',
       'retireForReplacement', 'stageMixedRelease', 'twinMetadata']);
   for (const value of [null, {}, { ...request, expectedRevision: 0 }, { ...request, expectedRevision: '4' },
     { ...request, deploymentId: '../old' }, { ...request, contractAddress: currentContract }]) {
     await assert.rejects(f.maintenance.purgeRetired(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.inspectRetired(value), /Invalid reveal maintenance/);
+    await assert.rejects(f.maintenance.drifellaPages(value, [page]), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.mixedReleasePredecessor(value), /Invalid reveal maintenance/);
     await assert.rejects(f.maintenance.stageMixedRelease(value), /package staging|reviewed release identity/);
     await assert.rejects(f.maintenance.mixedAllocation(value), /Invalid mixed allocation/);

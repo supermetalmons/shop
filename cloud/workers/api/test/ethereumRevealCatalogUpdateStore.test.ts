@@ -182,6 +182,45 @@ test('canonical metadata batches reads with bounded parameters and preserves ord
   t.diagnostic(`canonical metadata queries for 1/16/99/100/120 tokens: ${counts.join('/')}`);
 });
 
+test('HTML projections and metadata load page amendments in one query per batch', t => {
+  const f = fixture(t, { ...deployment, catalogVersion: '111k-v26' }, false);
+  const root = 'https://cdn.lil.org/nft/111k/html/';
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const ids = Array.from({ length: 500 }, (_, index) => String(index + 1));
+  const insert = f.database.prepare(`INSERT INTO assignments(category,asset_id,crate_token_id,slot,token_id,
+    artwork_json,metadata_json,placeholder_json,frozen_at_ms) VALUES('html',?,?,?,?,?,?,?,1000)`);
+  const amendments = [];
+  for (const [index, tokenId] of ids.entries()) {
+    const crateTokenId = String(111112 + Math.floor(index / 20));
+    if (index % 20 === 0) f.database.prepare('INSERT INTO crates(crate_token_id) VALUES(?)').run(crateTokenId);
+    const page = `${root}clean/${tokenId}.html`;
+    const media = { category: 'html', name: tokenId, image: `${root}${tokenId}.png`, animation_url: index % 2 ? page : `${root}${tokenId}.html`,
+      attributes: [{ trait_type: 'collection block', value: 'Drifella V: Alien Triptych Frame Card' }] };
+    const original = JSON.stringify(media) + '\n';
+    insert.run(index + 1, crateTokenId, index % 20, tokenId, JSON.stringify({ ...media, tokenId, crateTokenId, observation }), original, '{}');
+    if (index % 2 === 0) amendments.push([tokenId, index + 1, digest(original), digest(JSON.stringify({ ...media, animation_url: page }) + '\n'), page]);
+  }
+  const reader = new EthereumRevealCatalogReader(f.sql);
+  assert.equal(reader.canonicalArtworks(['1'])[0].animation_url, root + '1.html');
+  f.database.exec(`CREATE TABLE reveal_drifella_pages(token_id TEXT PRIMARY KEY,asset_id INTEGER,metadata_revision INTEGER,
+    predecessor_sha256 TEXT,target_sha256 TEXT,page TEXT)`);
+  const amend = f.database.prepare('INSERT INTO reveal_drifella_pages VALUES(?,?,2,?,?,?)');
+  for (const row of amendments) amend.run(...row);
+  f.database.exec('PRAGMA query_only=ON');
+  const artworks = f.observe(() => reader.canonicalArtworks(ids));
+  const cold = new EthereumRevealCatalogReader(f.sql);
+  const metadata = f.observe(() => cold.canonicalMetadata(ids.slice(0, 99)));
+  for (const { queries } of [artworks, metadata]) {
+    assert.equal(queries.filter(({ query }) => query.includes('reveal_drifella_pages') && !query.includes('sqlite_schema')).length, 1);
+    assert.ok(queries.every(({ bindings }) => bindings <= 100));
+  }
+  assert.ok(artworks.queries.length <= 35);
+  assert.ok(metadata.queries.length <= 12);
+  assert.deepEqual(artworks.value.map(item => item.animation_url), ids.map(id => `${root}clean/${id}.html`));
+  assert.deepEqual(metadata.value.map(item => JSON.parse(item.metadataJson).animation_url), ids.slice(0, 99).map(id => `${root}clean/${id}.html`));
+  t.diagnostic(`SQL queries for 500 HTML projections and 99 canonical records: ${artworks.queries.length} and ${metadata.queries.length}`);
+});
+
 test('canonical payload reads stay byte bounded across ordinary, enriched, mapped and owner metadata', t => {
   const f = fixture(t, deployment, false);
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');

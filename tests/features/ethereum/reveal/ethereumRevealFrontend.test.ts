@@ -195,9 +195,14 @@ test('HTML reveals and inventory require matching CDN media and keep the poster 
   assert.equal(preview.image, html.image);
   assert.equal(preview.ethereum.animation_url, html.animation_url);
   assert.equal(preview.ethereum.category, 'html');
+  asset = { ...html, animation_url: `${root}clean/7.html` };
+  assert.deepEqual((await ethereumRevealApi.transaction(config, hash)).artworks, [asset]);
+  assert.equal(ethereumInventoryView(inventory()).ethereum.animation_url, asset.animation_url);
   for (const update of [
     { animation_url: undefined }, { animation_url: 'https://example.org/7.html' },
     { animation_url: `${root}7.html?query` }, { animation_url: `${root}8.html` },
+    { animation_url: `${root}clean/8.html` }, { animation_url: `${root}clean/7.html?query` },
+    { animation_url: `${root}other/7.html` }, { animation_url: `${root}clean/../7.html` },
     { image: `${root}7.jpg` }, { image: `${root}07.png`, animation_url: `${root}07.html` },
     { image: 'https://example.org/7.png', animation_url: 'https://example.org/7.html' },
   ]) {

@@ -12,6 +12,7 @@ import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { parseHistoricalOwnerHatchingRequest } from '../../../../shared/ethereum/ownerHatchingMaintenance.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { EthereumOwnerHatchingOperations } from '../src/ethereumOwnerHatchingOperations.ts';
+import { MixedHatchVerification } from '../src/ethereumMixedHatchVerification.ts';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import type { EthereumRevealStore, RevealSql } from '../src/ethereumRevealStore.ts';
 import type { OwnerHatchingBatchInput } from '../src/ethereumOwnerHatchingTypes.ts';
@@ -245,7 +246,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
     operations = reopen();
     return run('status');
   };
-  return { state, database, store, open: reopen, run, prepared, activate, finishActivation, complete, history, staged,
+  return { state, database, sql, store, open: reopen, run, prepared, activate, finishActivation, complete, history, staged,
     reopen: () => { operations = reopen(release); }, reopenHistory: () => { operations = reopen(); },
     row: () => database.prepare('SELECT * FROM owner_hatching_preparations WHERE batch_id=?').get(request.batchId)!,
     activation: () => database.prepare('SELECT * FROM owner_hatching_activation WHERE batch_id=?').get(request.batchId)!,
@@ -1368,6 +1369,42 @@ test('mixed verification keeps unaffected pages through claims, publication dela
   assert.equal(f.count('owner_hatching_verification'), 60);
   f.confirm();
   assert.equal(f.count('owner_hatching_verification'), 0);
+});
+
+test('resuming a mixed verification pass rechecks an amended HTML hatch after publication', async t => {
+  const f = await mixedVerificationFixture(t);
+  f.claim('1');
+  const pass = 3;
+  const before = new MixedHatchVerification(f.sql);
+  const first = before.page(f.batchId, pass);
+  assert.equal(first[0].token_id, '1');
+  before.record(f.batchId, pass, first);
+  f.database.exec(`CREATE TABLE reveal_drifella_pages (token_id TEXT PRIMARY KEY,target_sha256 TEXT NOT NULL);
+    UPDATE owner_hatching_publication SET status='pending' WHERE token_id='1'`);
+  const target = digest('clean HTML page');
+  f.database.prepare('INSERT INTO reveal_drifella_pages VALUES(?,?)').run('1', target);
+  const resumed = new MixedHatchVerification(f.sql);
+  for (let i = 0; i < 3; i++) {
+    const page = resumed.page(f.batchId, pass);
+    assert.ok(page.every(row => Number(row.token_id) > first.length));
+    resumed.record(f.batchId, pass, page);
+  }
+  assert.deepEqual(resumed.page(f.batchId, pass), []);
+  assert.equal(resumed.page(f.batchId, pass, false)[0]?.token_id, '1');
+  f.database.exec("UPDATE owner_hatching_publication SET status='published' WHERE token_id='1'");
+  const changed = resumed.page(f.batchId, pass);
+  assert.deepEqual(changed.map(row => row.token_id), ['1']);
+  assert.equal(changed[0].metadata_revision, first[0].metadata_revision);
+  assert.equal(changed[0].annotation_sha256, target);
+  resumed.record(f.batchId, pass, changed);
+  assert.deepEqual(resumed.page(f.batchId, pass, false), []);
+  f.database.exec('CREATE TABLE reveal_artist_annotations (token_id TEXT PRIMARY KEY,target_sha256 TEXT NOT NULL)');
+  const credited = digest('clean HTML page with new artist credit');
+  f.database.prepare('INSERT INTO reveal_artist_annotations VALUES(?,?)').run('1', credited);
+  const updated = resumed.page(f.batchId, pass);
+  assert.deepEqual(updated.map(row => row.annotation_sha256), [credited]);
+  resumed.record(f.batchId, pass, updated);
+  assert.deepEqual(resumed.page(f.batchId, pass, false), []);
 });
 
 test('mixed completion retains verified rows across registry retries and rechecks only late claims', async t => {

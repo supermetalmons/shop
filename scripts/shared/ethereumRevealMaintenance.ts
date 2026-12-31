@@ -11,6 +11,8 @@ import type { EthereumRevealAttributeBackfillPage, EthereumRevealAttributeBackfi
   EthereumRevealReplacementInspection, EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../shared/ethereum/revealMaintenance.ts';
 
 export type EthereumRevealMaintenanceTransport = {
+  drifellaPages?(request: EthereumRevealMaintenanceRequest, targets: { tokenId: string; predecessorSha256: string; targetSha256: string }[]):
+    Promise<{ queued: number; existing: number }>;
   artistMetadata?(request: ArtistMetadataRequest): Promise<ArtistMetadataPage>;
   twinMetadata?(request: TwinMetadataMaintenanceRequest): Promise<TwinMetadataMaintenanceResult>;
   duplicateCorrection?(request: DuplicateCorrectionRequest): Promise<DuplicateCorrectionResult>;
@@ -71,7 +73,10 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
     const inspection = (value: EthereumRevealInspection): EthereumRevealInspection => ({ deploymentId: value.deploymentId,
       chainId: value.chainId, contractAddress: value.contractAddress, metadataBaseUri: value.metadataBaseUri,
       revision: value.revision, storageEmpty: value.storageEmpty, alarmCleared: value.alarmCleared });
-    return await run({ async artistMetadata(request) {
+    return await run({ async drifellaPages(request, targets) {
+      const { queued, existing } = await call(() => proxy.env.REVEAL_MAINTENANCE.drifellaPages!(request, targets));
+      return { queued, existing };
+    }, async artistMetadata(request) {
       const r = await call(() => proxy.env.REVEAL_MAINTENANCE.artistMetadata!(request));
       const s = r.scope;
       return { scope: { deploymentId: s.deploymentId, chainId: s.chainId, contractAddress: s.contractAddress,

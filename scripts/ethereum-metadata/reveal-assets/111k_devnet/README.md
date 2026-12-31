@@ -17,7 +17,7 @@ for publication and registration.
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,687 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
-| HTML | 555 | `html/{id}.png` | `html/{id}.html` | Per ID |
+| HTML | 555 | `html/{id}.png` | `html/clean/{id}.html` for Drifella V | Per ID |
 | **Artwork total** | **111,111** | | | |
 
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
@@ -259,8 +259,10 @@ npm run check:ethereum-assets
 The input must exactly cover the current catalog paths and dimensions, with a
 collection block on every entry. The generator verifies compatible ancestor media,
 binds exact catalog versions and hashes, and retains earlier bindings and labels.
-The source checksum records the normalized ordinary source bytes. The current catalog, its source,
-descriptor, templates, allocation, and publication state remain unchanged.
+The source checksum records the normalized ordinary source bytes. When dimensions
+and labels arrive separately, this step updates the HTML reference page to match
+the block for HTML asset 1. The catalog, its source, descriptor, allocation, and
+publication state remain unchanged.
 
 Both reveal endpoints add `collectionBlock` using the effective artwork category
 and asset ID. Unhatched eggs and unsupported catalog identities return `null`.
@@ -277,8 +279,9 @@ npm run ethereum:assets -- collection-blocks --check
 
 Generation shares the asset-import lock and keeps a recovery journal under
 `.cache/111k-collection-blocks/`. If interrupted, rerun the same command without
-`--check` to restore the previous source/artifact pair and retry. Check mode reports
-pending recovery without changing files.
+`--check` to restore the previous source, block artifact, and any changed HTML
+reference template before retrying. Check mode reports pending recovery without
+changing files.
 
 ## Manifest and metadata references
 
@@ -291,7 +294,10 @@ code imports that descriptor without importing the full dimensions catalog.
 Each category records its count and primary `pathTemplate`. Receipts use a
 fixed `placeholder.png` path shared by every receipt ID. Media with a separate
 poster also records an `imagePathTemplate`. HTML requires the canonical global
-`https://cdn.lil.org/nft/111k/` root. Other categories may override `baseUrl`.
+`https://cdn.lil.org/nft/111k/` root. The resolver uses the collection block to
+select `html/clean/{id}.html` for *Drifella V: Alien Triptych Frame Card*.
+Other HTML blocks use the manifest's `html/{id}.html` template.
+Other categories may override `baseUrl`.
 Ratios use either `aspectRatio: [width, height]` or
 a reduced, sorted `aspectRatioPalette` with `aspectRatioIndexById`. For a category
 with `assetIds`, use the asset's zero-based position in that list as the index.

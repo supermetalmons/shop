@@ -1,4 +1,5 @@
 import { currentTwinDeployment } from './ethereumTwinMetadata.js';
+import { parseDrifellaTargets } from './ethereumDrifellaPages.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
 import { duplicateCorrectionDefinition, duplicateCorrectionIdentity } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
 import { parseDuplicateCorrectionRequest, requireDuplicateCorrectionScope, type DuplicateCorrectionResult } from '../../../../shared/ethereum/duplicateCorrection.js';
@@ -37,6 +38,16 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
       finally { timeout.dispose(); }
     }
     return this.#coordinator(deployment).artistMetadata(deployment, request);
+  }
+
+  async drifellaPages(value: unknown, input: unknown) {
+    const request = parseRevealMaintenanceRequest(value);
+    const targets = parseDrifellaTargets(input);
+    const deployment = await this.#mixedDeployment(request);
+    if (deployment.deploymentId !== 'mainnet-v1' || deployment.chainId !== 1 || deployment.revision !== request.expectedRevision ||
+      deployment.catalogUpdateId != null) throw new Error('Unexpected Drifella V deployment.');
+    await verifyRevealDeployment(this.env, deployment, AbortSignal.timeout(25_000));
+    return this.#coordinator(deployment).drifellaPages(request, targets);
   }
 
   async twinMetadata(value: unknown): Promise<TwinMetadataMaintenanceResult> {

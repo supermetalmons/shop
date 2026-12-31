@@ -14,6 +14,8 @@ import { lookupRevealCollectionBlock, type RevealCollectionBlocks } from '../../
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { mixedAllocationHash, mixedReleaseBlockData, mixedReleaseBlockHash } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { acknowledgeRevealArtistAnnotation, initializeRevealArtistAnnotations, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
+import { parseDrifellaTargets, stageDrifellaPages, verifyDrifellaRepairs } from '../src/ethereumDrifellaPages.ts';
+import { EthereumMixedAllocationOperation, requireMixedDeployment } from '../src/ethereumMixedAllocationOperation.ts';
 import { EthereumArtistMetadataOperation } from '../src/ethereumArtistMetadata.ts';
 import { fetchRevealAttributePayload } from '../src/ethereumRevealAttributes.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
@@ -548,8 +550,53 @@ async function prepareArtistPackage(t: TestContext, deploymentId = 'mainnet-v1')
   return { sql, ledger, ops, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos, choices, freeze, egg };
 }
 
-test('the first HTML package expands an active mainnet ledger and supports both hatches and future reveals', async t => {
-  const { ops, reader, store, stage, successor, choices, freeze, egg, batchId: predecessor } = await prepareArtistPackage(t);
+const drifella = 'Drifella V: Alien Triptych Frame Card';
+test('other HTML blocks retain their page paths and publication revisions', async t => {
+  const { reader, claimed, revealed } = await htmlPackage(t, 'Interactive');
+  const ids = [claimed.tokenId, revealed.tokenId];
+  assert.deepEqual(reader().snapshotPage(ids).artworks.map(item => item.metadataRevision),
+    reader().canonicalMetadata(ids).map(item => item.metadataRevision));
+});
+test('fresh Drifella V hatches and crate reveals keep enriched traits ahead of delayed responses and artist corrections', async t => {
+  const { sql, reader, claimed, revealed, hatch, store } = await htmlPackage(t, drifella);
+  const ids = [claimed.tokenId, revealed.tokenId];
+  const jobs = store.claimPublications(Date.now(), 64);
+  store.completePublications(jobs.map(job => ({ job, status: 'published' })), Date.now());
+  const initial = reader().canonicalMetadata(ids);
+  const check = (artist: string) => {
+    const compact = reader().canonicalArtworks(ids);
+    const snapshots = reader().snapshotPage(ids).artworks;
+    assert.deepEqual(hatch(), compact[0]);
+    for (const [i, snapshot] of snapshots.entries()) {
+      const metadata = JSON.parse(snapshot.metadataJson);
+      assert.equal(compact[i].animation_url, metadata.animation_url);
+      assert.equal(compact[i].attributes![1].value, artist);
+      assert.equal(metadata.attributes[1].value, artist);
+      assert.equal(compact[i].attributes!.some(trait => trait.trait_type === 'frame'), false);
+      assert.deepEqual(metadata.attributes.at(-1), { trait_type: 'frame', value: 'silver' });
+      assert.equal(compact[i].metadataRevision! % 2, 0);
+      assert.equal(snapshot.metadataRevision, compact[i].metadataRevision! + 1);
+    }
+    return snapshots;
+  };
+  const before = check('Interactive artist');
+  assert.equal(before[0].metadataRevision, claimed.metadataRevision! + 1);
+  assert.equal(before[1].metadataRevision, revealed.metadataRevision! + 1);
+  assert.deepEqual(reader().canonicalMetadata(ids), initial);
+  initializeRevealArtistAnnotations(sql);
+  for (const item of initial) assert.ok(stageRevealArtistAnnotation(sql, item, drifella, ['Revised'], 'artist-correction', 'old-etag'));
+  const after = check('Revised');
+  for (const [i, value] of reader().canonicalMetadata(ids).entries()) {
+    assert.equal(value.metadataRevision, initial[i].metadataRevision + 2);
+    assert.ok(after[i].metadataRevision > before[i].metadataRevision);
+    assert.equal(after[i].metadataJson, value.metadataJson);
+    assert.equal(sha256Text(after[i].metadataJson), value.targetSha256);
+  }
+});
+
+async function htmlPackage(t: TestContext, block: string, legacy = false) {
+  const directory = block === drifella && !legacy ? 'clean/' : '';
+  const { sql, ledger, ops, reader, store, stage, successor, service, choices, freeze, egg, current, batchId: predecessor } = await prepareArtistPackage(t);
   const { mixed, ownerHatching } = store.catalogUpdate;
   ops.prepare('UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE batch_id=?')
     .run(mixedAllocationHash(mixed.verify(predecessor)), predecessor);
@@ -565,7 +612,6 @@ test('the first HTML package expands an active mainnet ledger and supports both 
   catalog.categories.eggs.count -= 2;
   catalog.categories.html = { count: 2, pathTemplate: 'html/{id}.html', imagePathTemplate: 'html/{id}.png', aspectRatio: [4, 3] };
   const target = computeRevealCatalogDescriptor(catalog);
-  const block = 'Interactive';
   successor.catalog = encodeRevealCatalog(catalog, target);
   const blocks = successor.collectionBlocks;
   blocks.source = catalog.source;
@@ -582,7 +628,7 @@ test('the first HTML package expands an active mainnet ledger and supports both 
   const attributes = await Promise.all(mixed.pendingTraits(batchId).map(async asset => {
     const attributesJson = await fetchRevealAttributePayload(asset.category, asset.assetId, new AbortController().signal, async url => {
       assert.equal(url, `https://cdn.lil.org/nft/111k/html/json/v0/${asset.assetId}.json`);
-      return Response.json({ 'collection block': block, attributes: [] });
+      return Response.json({ 'collection block': block, attributes: [{ trait_type: 'frame', value: 'silver' }] });
     }, catalog);
     return { ...asset, attributesJson, sha256: sha256Text(attributesJson) };
   }));
@@ -601,15 +647,36 @@ test('the first HTML package expands an active mainnet ledger and supports both 
   assert.equal(pools.find(pool => pool.category === 'html')?.available, 1);
   assert.equal(pools.reduce((sum, pool) => sum + pool.total, 0), 111_111);
   assert.equal(store.frozen([ready.tokenId])[0].category, 'egg');
-  const claim = ownerHatching.hatch(ready.tokenId);
-  assert.equal(claim.kind, 'hatched');
+  if (legacy) {
+    const exec = sql.exec.bind(sql);
+    t.mock.method(sql, 'exec', (...params: Parameters<RevealSql['exec']>) => {
+      const [query, ...args] = params;
+      if (query.startsWith('UPDATE assignments SET token_id=')) {
+        for (const index of [1, 2]) args[index] = String(args[index]).replace('/html/clean/', '/html/');
+      }
+      if (query.startsWith("UPDATE owner_hatching_tokens SET status='hatched'")) {
+        const record = JSON.parse(String(args[0]).replaceAll('/html/clean/', '/html/'));
+        record.targetSha256 = sha256Text(record.metadataJson);
+        args[0] = JSON.stringify(record);
+      }
+      return exec(query, ...args);
+    });
+  }
+  const hatch = () => {
+    const claim = ownerHatching.hatch(ready.tokenId);
+    assert.equal(claim.kind, 'hatched');
+    return claim.artwork;
+  };
+  if (legacy) hatch();
+  const claimed = hatch();
   choices.push(pools.filter(pool => pool.category < 'html').reduce((sum, pool) => sum + pool.total, 0), 0);
   const revealed = freeze(2);
-  assert.notEqual(revealed.image, claim.artwork.image);
-  for (const artwork of [claim.artwork, revealed]) {
+  assert.notEqual(revealed.image, claimed.image);
+  for (const artwork of [claimed, revealed]) {
     assert.equal(artwork.category, 'html');
     assert.match(artwork.image, /^https:\/\/cdn\.lil\.org\/nft\/111k\/html\/[12]\.png$/);
-    assert.equal(artwork.animation_url, artwork.image.replace('.png', '.html'));
+    assert.equal(artwork.animation_url, artwork.image.replace('/html/', '/html/' + directory).replace('.png', '.html'));
+    assert.equal(reader().canonicalArtworks([artwork.tokenId])[0].animation_url, artwork.animation_url);
     assert.deepEqual(artwork.aspectRatio, { width: 4, height: 3 });
     assert.deepEqual(artwork.attributes, [{ trait_type: 'collection block', value: block },
       { trait_type: 'artist', value: 'Interactive artist' }, { trait_type: 'type', value: 'html' }]);
@@ -617,6 +684,120 @@ test('the first HTML package expands an active mainnet ledger and supports both 
     assert.equal(JSON.parse(canonical.metadataJson).animation_url, artwork.animation_url);
   }
   assert.equal(mixed.verify(batchId).hatched, 1);
+  return { sql, ledger, ops, reader, store, mixed, batchId, egg, claimed, revealed, hatch, current, service, successor, definition: successor.definition };
+}
+
+async function legacyDrifella(t: TestContext) {
+  const fixture = await htmlPackage(t, drifella, true);
+  const { sql, ledger, reader, store, claimed, revealed } = fixture;
+  const ids = [claimed.tokenId, revealed.tokenId];
+  const targets = reader().canonicalMetadata(ids).map(value => ({ tokenId: value.tokenId, predecessorSha256: value.targetSha256,
+    targetSha256: sha256Text(value.metadataJson.replace(/(html\/)(\d+\.html)/, '$1clean/$2')) }));
+  function amend(input: unknown, recovery?: Parameters<typeof stageDrifellaPages>[3]) {
+    ledger.exec('BEGIN');
+    try {
+      const result = stageDrifellaPages(sql, reader(), parseDrifellaTargets(input), recovery);
+      ledger.exec('COMMIT');
+      return result;
+    } catch (error) { ledger.exec('ROLLBACK'); throw error; }
+  }
+  assert.throws(() => amend(targets), /publication is not current/);
+  const jobs = store.claimPublications(Date.now(), 64);
+  store.completePublications(jobs.map(job => ({ job, status: 'published' })), Date.now());
+  const old = reader().canonicalMetadata(ids);
+  return { ...fixture, ids, targets, amend, old };
+}
+
+test('published Drifella V hatches and crate reveals retain ordered revisions and exact publication checks', async t => {
+  const { sql, ids, targets, old, amend, reader, store, mixed, batchId, egg, claimed, hatch } = await legacyDrifella(t);
+  assert.throws(() => amend([targets[0], { ...targets[1], targetSha256: '0'.repeat(64) }]), /checksum/);
+  assert.throws(() => amend([{ ...targets[0], predecessorSha256: '0'.repeat(64) }]), /predecessor/);
+  assert.throws(() => amend([{ ...targets[0], tokenId: egg.tokenId }]), /Expected a revealed/);
+  assert.deepEqual(reader().canonicalMetadata(ids), old);
+  assert.deepEqual(amend(targets), { queued: 2, existing: 0 });
+  const publish = store.claimPublications(Date.now(), 64);
+  assert.equal(publish.length, 2);
+  for (const [index, item] of reader().canonicalMetadata(ids).entries()) {
+    const job = publish.find(row => row.token_id === item.tokenId)!;
+    assert.equal(job.metadata_json, item.metadataJson);
+    assert.equal(item.metadataRevision, old[index].metadataRevision + 2);
+    assert.equal(item.targetSha256, targets[index].targetSha256);
+    assert.deepEqual(JSON.parse(job.expected_jsons_json!), [old[index].metadataJson]);
+    assert.equal(job.allow_missing, false);
+    const [compact] = reader().canonicalArtworks([item.tokenId]);
+    const [inventory] = reader().snapshotPage([item.tokenId]).artworks;
+    assert.equal(compact.animation_url, item.artwork.animation_url);
+    assert.ok(compact.metadataRevision! >= item.metadataRevision);
+    assert.equal(compact.metadataRevision! % 2, 0);
+    assert.equal(inventory.metadataRevision, compact.metadataRevision! + 1);
+    assert.equal(inventory.metadataJson, item.metadataJson);
+    assert.equal(compact.attributes!.some(trait => trait.trait_type === 'frame'), false);
+    assert.deepEqual(JSON.parse(inventory.metadataJson).attributes.at(-1), { trait_type: 'frame', value: 'silver' });
+    assert.equal(store.validateMetadataWrite({ ...item, metadataJson: old[index].metadataJson }), false);
+    assert.equal(store.validateMetadataWrite(item), true);
+  }
+  assert.equal(store.completePublications(publish.map(job => ({ job, status: 'published' })), Date.now()).length, 2);
+  assert.equal(hatch().animation_url, claimed.animation_url!.replace('/html/', '/html/clean/'));
+  assert.deepEqual(amend(targets), { queued: 0, existing: 2 });
+  assert.deepEqual(store.claimPublications(Date.now(), 64), []);
+  assert.equal(mixed.verify(batchId).hatched, 1);
+  const before = reader().snapshotPage(ids).artworks;
+  initializeRevealArtistAnnotations(sql);
+  for (const item of reader().canonicalMetadata(ids)) {
+    assert.ok(stageRevealArtistAnnotation(sql, item, drifella, ['New artist'], 'artist-operation', 'previous'));
+  }
+  for (const [i, item] of reader().snapshotPage(ids).artworks.entries()) {
+    assert.equal(item.metadataRevision, before[i].metadataRevision + 2);
+    assert.equal(reader().canonicalArtworks([item.tokenId])[0].metadataRevision, item.metadataRevision - 1);
+  }
+});
+
+test('Drifella V rechecks repaired conflicts for both publication queues without authorizing unrelated writes', async t => {
+  const { sql, reader, store, targets, ids, old, amend, current, definition } = await legacyDrifella(t);
+  const deployment = { ...current(), lastError: 'metadata-conflict' };
+  assert.throws(() => requireMixedDeployment(deployment, definition), /does not match/);
+  requireMixedDeployment(deployment, definition, 'metadata-conflict');
+  assert.throws(() => requireMixedDeployment({ ...deployment, lastError: 'other' }, definition, 'metadata-conflict'), /does not match/);
+  assert.throws(() => amend(targets, { replayOnly: true, verified: new Set() }), /Only existing/);
+  assert.deepEqual(amend(targets), { queued: 2, existing: 0 });
+  const jobs = store.claimPublications(Date.now(), 64);
+  assert.equal(store.completePublications(jobs.map(job => ({ job, status: 'conflict' })), Date.now()).length, 2);
+  assert.equal(store.publicationError(), 'metadata-conflict');
+  assert.throws(() => amend(targets), /verified repair/);
+  const objects = new Map<string, string>();
+  const bucket = { async get(key: string) {
+    const value = objects.get(key);
+    if (value === undefined) return null;
+    const bytes = new TextEncoder().encode(value);
+    return { size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
+  } } as unknown as Pick<R2Bucket, 'get'>;
+  const verify = (input = targets) => verifyDrifellaRepairs(sql, input, deployment, bucket);
+  await assert.rejects(verify([{ ...targets[0], predecessorSha256: '0'.repeat(64) }]), /original reviewed hashes/);
+  await assert.rejects(verify(), /missing or oversized/);
+  objects.set(`111k/${ids[0]}.json`, old[0].metadataJson);
+  objects.set(`111k/${ids[1]}.json`, 'foreign');
+  await assert.rejects(verify(), /differs from both/);
+  assert.deepEqual(store.claimPublications(Date.now(), 64), []);
+  const corrected = reader().canonicalMetadata(ids);
+  objects.set(`111k/${ids[1]}.json`, corrected[1].metadataJson);
+  const verified = await verify();
+  assert.deepEqual(verified, new Set(ids));
+  const recovery = { verified, replayOnly: true };
+  assert.deepEqual(amend(targets, recovery), { queued: 2, existing: 0 });
+  const retries = store.claimPublications(Date.now(), 64);
+  assert.deepEqual(amend(targets, recovery), { queued: 0, existing: 2 });
+  assert.equal(retries.length, 2);
+  for (const job of retries) {
+    const index = ids.indexOf(job.token_id);
+    assert.equal(job.metadata_revision, corrected[index].metadataRevision);
+    assert.equal(job.metadata_json, corrected[index].metadataJson);
+    assert.deepEqual(JSON.parse(job.expected_jsons_json!), [old[index].metadataJson]);
+    assert.equal(job.allow_missing, false);
+  }
+  assert.equal(store.completePublications(retries.map(job => ({ job, status: 'published' })), Date.now()).length, 2);
+  assert.equal(store.publicationError(), null);
+  assert.equal((await verify()).size, 0);
+  assert.deepEqual(amend(targets), { queued: 0, existing: 2 });
 });
 
 test('artist maintenance rolls back a correction that contradicts immutable published credits', async t => {
@@ -904,3 +1085,47 @@ for (const suspension of ['version check', 'journal write']) {
     }
   });
 }
+
+test('a successor waits for Drifella V hatch and crate amendments before claiming the registry', async t => {
+  const { sql, ledger, ops, current, reader, store, mixed, batchId, service, successor, amend, targets, egg } = await legacyDrifella(t);
+  ops.exec('UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=9');
+  ops.prepare('UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE batch_id=?')
+    .run(mixedAllocationHash(mixed.verify(batchId)), batchId);
+  const next = structuredClone(successor);
+  Object.assign(next.definition, { batchId: 'next-ordinary', predecessor: next.definition.target, groups: [], ordinaryCount: 1 });
+  const receipt = await service.stageMixedRelease({ ...request(next), expectedRevision: current().revision });
+  const saved = new Map<string, unknown>();
+  const storage = { get: async (key: string) => saved.get(key),
+    put: async (key: string, value: unknown) => { saved.set(key, value); } } as unknown as DurableObjectStorage;
+  const operation = new EthereumMixedAllocationOperation({ sql, db: d1Database(ops), storage,
+    operations: () => { throw new Error('Stopped after registry claim'); } },
+    { batchId: receipt.batchId, ...reader().packages.get(receipt.batchId)! });
+  const begin = () => operation.run({ ...receipt, action: 'begin' });
+  const blocked = async () => {
+    await assert.rejects(begin(), /Drifella V publication/);
+    assert.equal(saved.size, 0);
+    assert.equal(current().catalogUpdateId, null);
+    assert.equal(current().revision, receipt.expectedRevision);
+  };
+  for (const target of targets) {
+    assert.equal(amend([target]).queued, 1);
+    await blocked();
+    const [job] = store.claimPublications(Date.now());
+    assert.equal(job.token_id, target.tokenId);
+    store.completePublications([{ job, status: 'conflict' }], Date.now());
+    await blocked();
+    assert.equal(amend([target], { verified: new Set([target.tokenId]), replayOnly: true }).queued, 1);
+    const [retry] = store.claimPublications(Date.now());
+    await blocked();
+    store.completePublications([{ job: retry, status: 'published' }], Date.now());
+    const table = reader().ownerHatching.token(target.tokenId) ? 'owner_hatching_publication' : 'publication';
+    ledger.exec('SAVEPOINT stale_publication');
+    ledger.prepare(`UPDATE ${table} SET metadata_revision=metadata_revision-1 WHERE token_id=?`).run(target.tokenId);
+    await blocked();
+    ledger.exec('ROLLBACK TO stale_publication; RELEASE stale_publication');
+  }
+  ledger.prepare("UPDATE owner_hatching_publication SET status='pending',next_check_ms=0 WHERE token_id=?").run(egg.tokenId);
+  assert.equal(store.claimPublications(Date.now())[0]?.token_id, egg.tokenId);
+  await assert.rejects(begin(), /Stopped after registry claim/);
+  assert.equal(current().catalogUpdateId, receipt.batchId);
+});

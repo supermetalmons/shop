@@ -194,7 +194,9 @@ export function revealCatalogAssetOrdinal(definition: Pick<RevealAssetCategory, 
   return ids[low] === assetId ? low + 1 : 0;
 }
 
-export function revealCatalogMedia(catalog: RevealAssetCatalog, category: EthereumArtworkCategory, assetId: number): {
+export const DRIFELLA_V_BLOCK = 'Drifella V: Alien Triptych Frame Card';
+
+export function revealCatalogMedia(catalog: RevealAssetCatalog, category: EthereumArtworkCategory, assetId: number, collectionBlock?: string | null): {
   image: string; animation_url?: string; aspectRatio: { width: number; height: number };
 } {
   if (!Object.hasOwn(REVEAL_ASSET_FAMILIES, category)) invalid('unknown artwork category');
@@ -203,10 +205,12 @@ export function revealCatalogMedia(catalog: RevealAssetCatalog, category: Ethere
   if (!definition || !ordinal) invalid('invalid asset ID');
   const pair = definition.aspectRatio ?? definition.aspectRatioPalette[definition.aspectRatioIndexById[ordinal - 1]];
   const isGif = definition.gifAssetIds && revealCatalogAssetOrdinal({ count: definition.gifAssetIds.length, assetIds: definition.gifAssetIds }, assetId) > 0;
+  const original = category === 'html' && collectionBlock === DRIFELLA_V_BLOCK ? 'html/clean/{id}.html'
+    : isGif ? definition.pathTemplate.replace(/\.mp4$/, '.gif') : definition.pathTemplate;
   const url = (path: string) => `${definition.baseUrl ?? catalog.baseUrl}${path.replace('{id}', String(assetId))}`;
   return {
     image: url(definition.imagePathTemplate ?? definition.pathTemplate),
-    ...(definition.imagePathTemplate ? { animation_url: url(isGif ? definition.pathTemplate.replace(/\.mp4$/, '.gif') : definition.pathTemplate) } : {}),
+    ...(definition.imagePathTemplate ? { animation_url: url(original) } : {}),
     aspectRatio: { width: pair[0], height: pair[1] },
   };
 }

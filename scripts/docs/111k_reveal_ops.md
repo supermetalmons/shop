@@ -79,7 +79,7 @@ existing dimensions and recorded labels.
 | `videos.json` | `videos/{id}.webp` and `videos/{id}.mp4` | Use identical pixel dimensions and collection block labels for both files. |
 | `3d.json` | `3d/{id}.png` | Publish the corresponding `3d/{id}.glb`. |
 | `animated.json` | `animated/{id}.png` | Use the root GIF or MP4. The mid MP4 is a separate preview. |
-| `html.json` | `html/{id}.png` | Publish `html/{id}.html`. An optional page row must match the poster dimensions and block exactly. |
+| `html.json` | `html/{id}.png` | Publish `html/clean/{id}.html` for Drifella V and `html/{id}.html` for other blocks. An optional source row at `html/{id}.html` must match the poster dimensions and block exactly. |
 | `relics.json` | `relics/{id}.png` | Preserve the existing relic dimensions. Relics are excluded from artwork allocation. |
 
 For each new artwork, record the actual dimensions and exact block name as
@@ -377,6 +377,35 @@ documents private.
 npm run ethereum:twin-metadata -- inspect --manifest "$manifest"
 npm run ethereum:twin-metadata -- verify --manifest "$manifest"
 ```
+
+## Drifella V HTML pages
+
+The v26 package and allocation history preserve their original checksums.
+New reveals and hatches resolve the page by the exact collection block.
+For previously published Drifella V works, the private `drifellaPages`
+maintenance method accepts the active `mainnet-v1` deployment ID and expected
+registry revision, plus up to 16 reviewed targets per call. Each target contains
+`tokenId`, `predecessorSha256` and `targetSha256`. Verify the original CDN
+bytes against the attribute audit and change only the `animation_url` path
+when computing the target. Keep both versions and the target list private.
+
+The ledger records each amendment once, advances the stored publication revision
+by two and queues conditional publication over the exact predecessor. After
+a holder hatch, page amendment or artist correction, public Drifella V reveal
+responses use the first even revision at or above the stored revision. Inventory
+uses the next odd revision so the full traits take precedence. Ordinary crate
+reveals keep their existing base and enrichment revisions. Publication uses
+the original hashes and stored revision.
+
+Resume with the same targets after interruption. For a publication conflict,
+investigate the object first. After restoring the exact reviewed predecessor
+or target, replay the original targets. The Worker checks the R2 bytes before
+requeuing the affected entries. Missing or different bytes keep the conflict
+open. While the deployment reports a conflict, only existing amendments can
+be retried. The next mixed allocation cannot claim the registry until all
+Drifella V amendments have matching publication acknowledgements. Confirm
+publication and compare the CDN and reveal API with the reviewed targets
+after a scheduler interval.
 
 ## Mainnet artwork artist credits
 

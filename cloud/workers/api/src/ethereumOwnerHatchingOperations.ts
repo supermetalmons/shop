@@ -549,9 +549,11 @@ export class EthereumOwnerHatchingOperations {
     const page = progress?.page(row.batch_id, pass);
     const tokens = page ?? this.options.sql.exec<{ token_id: string }>(`SELECT token_id FROM owner_hatching_tokens WHERE batch_id=?
       AND CAST(token_id AS INTEGER)>? ORDER BY CAST(token_id AS INTEGER) LIMIT 16`, row.batch_id, Number(row.verification_cursor ?? 0)).toArray();
-    const currentMetadata = (tokenId: string) => readRevealArtistAnnotation(this.options.sql, tokenId)
-      ? this.options.store.catalogUpdate.reader.canonicalMetadata([tokenId])[0]
-      : this.options.store.catalogUpdate.ownerHatching.reader.canonical(tokenId);
+    const currentMetadata = (tokenId: string) => {
+      const owner = this.options.store.catalogUpdate.ownerHatching.reader.canonical(tokenId);
+      return owner?.category === 'html' || readRevealArtistAnnotation(this.options.sql, tokenId)
+        ? this.options.store.catalogUpdate.reader.canonicalMetadata([tokenId])[0] : owner;
+    };
     const verified = await Promise.all(tokens.map(async ({ token_id: tokenId }, index) => {
       const { metadataRevision, targetSha256 } = currentMetadata(tokenId)!;
       const url = ethereumTokenMetadataUri(deployment, tokenId);

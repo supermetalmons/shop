@@ -57,7 +57,7 @@ export async function preflightMixedMedia(definition: MixedAllocationDefinition,
     for (const group of definition.groups) {
       for (let id = group.firstId; id <= group.lastId; id++) {
         const supplemental = definition.version === 1 && group.category === 'animated';
-        const media = supplemental ? getOwnerHatchingGrail(group.category, id) : revealCatalogMedia(catalog, group.category, id);
+        const media = supplemental ? getOwnerHatchingGrail(group.category, id) : revealCatalogMedia(catalog, group.category, id, group.collectionBlock);
         if (!media) throw new Error('Missing mixed release media.');
         yield () => checkMedia(media.image);
         if (media.animation_url) yield () => checkMedia(media.animation_url!);

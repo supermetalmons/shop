@@ -44,7 +44,8 @@ export function revealCrateSize(crateTokenId: string): number {
   return crate.artworkCount;
 }
 
-function revealAssetMedia(category: EthereumArtworkCategory, assetId: number, selected: RevealAssetCatalog, ownerHatching = false, allocatedEgg = false) {
+function revealAssetMedia(category: EthereumArtworkCategory, assetId: number, selected: RevealAssetCatalog, collectionBlock: string | null,
+  ownerHatching = false, allocatedEgg = false) {
   const grail = ownerHatching ? getOwnerHatchingGrail(category, assetId) : undefined;
   if (grail) return { image: grail.image, animation_url: grail.animation_url, aspectRatio: grail.aspectRatio };
   if ((ownerHatching || allocatedEgg) && category === 'egg' && Number.isSafeInteger(assetId) && assetId > selected.categories.eggs.count &&
@@ -52,7 +53,7 @@ function revealAssetMedia(category: EthereumArtworkCategory, assetId: number, se
     return { image: `${selected.categories.eggs.baseUrl ?? selected.baseUrl}eggs/${assetId}.png`,
       aspectRatio: { width: selected.importSettings.eggAspectRatio[0], height: selected.importSettings.eggAspectRatio[1] } };
   }
-  return revealCatalogMedia(selected, category, assetId);
+  return revealCatalogMedia(selected, category, assetId, collectionBlock);
 }
 
 type RevealArtworkInput = {
@@ -72,7 +73,6 @@ function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean
     name: string; description?: string; image: string; attributes?: EthereumArtworkAttribute[];
   };
   const selected = input.catalog ?? getCurrentRevealCatalog();
-  const media = revealAssetMedia(input.category, input.assetId, selected, input.ownerHatching, input.allocatedEgg);
   const name = input.category === 'egg' ? `Egg #${input.assetId}` : template.name;
   const description = input.category === 'egg' ? 'a unrevealed gan egg. what will hatch from it?' : template.description;
   let attributes = [...(template.attributes || []).filter(attribute => attribute.trait_type !== 'type'),
@@ -92,6 +92,7 @@ function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean
       ? withMainnet111kArtistTraits(attributes, collectionBlock, lookup(collectionBlock, input.category, input.assetId))
       : [{ trait_type: 'collection block', value: collectionBlock }, ...attributes.filter(attribute => attribute.trait_type !== 'collection block')];
   }
+  const media = revealAssetMedia(input.category, input.assetId, selected, collectionBlock, input.ownerHatching, input.allocatedEgg);
   const metadata = { ...template, name, description, ...media, attributes, category: input.category, revealStatus: 'revealed' as const };
   return {
     collectionBlock,

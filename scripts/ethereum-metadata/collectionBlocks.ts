@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildRevealAssetCatalog, withRevealAssetImportLock } from './assetImport.ts';
+import { buildRevealAssetCatalog, referenceAssetUrl, withRevealAssetImportLock } from './assetImport.ts';
 import { readCatalogArchive } from './catalogArchive.ts';
 import { ASSET_DIRECTORY as ASSETS, readRevealCatalogHistory } from './revealCatalogHistory.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
@@ -14,6 +14,7 @@ import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateReve
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FILES = ['collection-blocks.source.json', 'collection-blocks.json'] as const;
+const RECOVERY_FILES = [...FILES, 'html.template.json'];
 const STATE = '.cache/111k-collection-blocks';
 const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 type Source = Record<string, [number, number, string?]>;
@@ -140,7 +141,9 @@ function collectionBlockFileSet(root: string) {
     staging: 'flat',
     restoreUnchanged: true,
     decodeJournal(entries): FileSetRecoveryEntry[] {
-      if (!Array.isArray(entries) || entries.length !== FILES.length) throw new Error('Invalid collection block recovery journal.');
+      if (!Array.isArray(entries) || entries.length !== FILES.length && entries.length !== RECOVERY_FILES.length) {
+        throw new Error('Invalid collection block recovery journal.');
+      }
       return entries.map((entry: unknown, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
           !('previous' in entry) || entry.previous !== null && typeof entry.previous !== 'string' ||
@@ -148,7 +151,7 @@ function collectionBlockFileSet(root: string) {
           typeof entry.previous === 'string' && Buffer.from(entry.previous, 'base64').toString('base64') !== entry.previous) {
           throw new Error('Invalid collection block recovery entry.');
         }
-        return { path: join(root, ASSETS, FILES[index]),
+        return { path: join(root, ASSETS, RECOVERY_FILES[index]),
           previous: entry.previous === null ? null : Buffer.from(entry.previous as string, 'base64'), nextSha256: entry.nextSha256 };
       });
     },
@@ -174,6 +177,12 @@ async function savedCollectionBlocks(directory: string, catalogs: readonly Revea
     previous = value;
   }
   return { previous, savedSource, savedArtifact };
+}
+
+export async function recordedHtmlBlock(root: string, catalogs: readonly RevealAssetCatalog[]) {
+  if (await optional(join(root, STATE, 'recovery.json'))) throw new Error('Resume interrupted collection block import before reading HTML labels.');
+  const { previous } = await savedCollectionBlocks(join(root, ASSETS), catalogs);
+  return previous?.ranges.html?.[0]?.[1];
 }
 
 export async function previewMixedCollectionBlocks(root: string, source: Buffer, catalog: RevealAssetCatalog,
@@ -212,11 +221,21 @@ async function runImport(root: string, options: RevealCollectionBlocksImportOpti
   const artifact = buildRevealCollectionBlocks({ source, frozenSource, catalog, ancestors, previous });
   const next = [source, Buffer.from(`${JSON.stringify(artifact, null, 2)}\n`)];
   const old = [savedSource, savedArtifact];
-  const changedFiles = FILES.flatMap((file, index) => old[index]?.equals(next[index]) ? [] : [relative(root, join(directory, file))]);
+  const outputs = FILES.map((file, index) => ({ path: join(directory, file), bytes: next[index], previous: old[index] }));
+  if (catalog.categories.html) {
+    const path = join(directory, 'html.template.json');
+    const previous = await readFile(path);
+    const reference = JSON.parse(previous.toString('utf8'));
+    const page = (label?: string) => referenceAssetUrl(revealCatalogMedia(catalog, 'html', 1, label).animation_url!);
+    const animation_url = page(artifact.ranges.html![0][1]);
+    if (reference.animation_url !== animation_url) {
+      if (reference.animation_url !== page()) throw new Error('Unexpected HTML reference page in html.template.json.');
+      outputs.push({ path, previous, bytes: Buffer.from(`${JSON.stringify({ ...reference, animation_url }, null, 2)}\n`) });
+    }
+  }
+  const changedFiles = outputs.filter(file => !file.previous?.equals(file.bytes)).map(file => relative(root, file.path));
   if (options.check && changedFiles.length) throw new Error(`Collection block outputs are stale: ${changedFiles.join(', ')}`);
-  if (!options.check && changedFiles.length) await collectionBlockFileSet(root).write(FILES.map((file, index) => ({
-    path: join(root, ASSETS, file), bytes: next[index], previous: old[index],
-  })));
+  if (!options.check && changedFiles.length) await collectionBlockFileSet(root).write(outputs);
   return { status: options.check ? 'checked' as const : changedFiles.length ? 'updated' as const : 'unchanged' as const,
     sourceSha256: artifact.source.sha256, catalogs: artifact.catalogs.map(({ catalogVersion }) => catalogVersion),
     rangeCount: Object.values(artifact.ranges).reduce((count, ranges) => count + ranges.length, 0), changedFiles };
