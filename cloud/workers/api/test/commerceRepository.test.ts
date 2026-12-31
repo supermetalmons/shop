@@ -585,8 +585,12 @@ test('Stripe operation lookups use the full index as a drop grows after migratio
     }
   });
   statements.length = 0;
-  const checkout = await repository.getStripeCheckoutOperation('drop', 'buyer', operations[19]);
-  assert.equal(checkout?.key.documentId, 'cs_test_new_19');
+  const checkout = await repository.stripeCheckouts.getByOperation('drop', 'buyer', operations[19]);
+  assert.ok(checkout);
+  assert.equal(checkout.key.documentId, 'cs_test_new_19');
+  assert.deepEqual(checkout.metadata, { owner: 'buyer', operationId: operations[19] });
+  assert.equal(checkout.state.status, 'created');
+  assert.equal(checkout.state.documentVersion, 1);
   const sql = statements.find((statement) => statement.includes('$.operationId'));
   assert.ok(sql);
   const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('buyer', 'drop', operations[19])

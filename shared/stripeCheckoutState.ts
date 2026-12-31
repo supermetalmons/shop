@@ -1,4 +1,5 @@
 import { isCommerceDocumentSegment } from './commerceDocumentPath.ts';
+import { STRIPE_CHECKOUT_STATUS } from './stripeCheckoutStatus.ts';
 
 export const STRIPE_CHECKOUT_STATE_FIELD_COLUMNS = {
   status: 'status',
@@ -16,7 +17,13 @@ export const STRIPE_CHECKOUT_STATE_FIELD_COLUMNS = {
 
 export const STRIPE_CHECKOUT_STATE_FIELDS = Object.keys(STRIPE_CHECKOUT_STATE_FIELD_COLUMNS) as Array<keyof typeof STRIPE_CHECKOUT_STATE_FIELD_COLUMNS>;
 
-export type StripeCheckoutStatus = 'created' | 'fulfillment_pending' | 'processing' | 'fulfilled' | 'fulfillment_failed';
+export type StripeCheckoutStatus = typeof STRIPE_CHECKOUT_STATUS[keyof typeof STRIPE_CHECKOUT_STATUS];
+
+const checkoutStatuses = new Set<unknown>(Object.values(STRIPE_CHECKOUT_STATUS));
+
+function isStripeCheckoutStatus(value: unknown): value is StripeCheckoutStatus {
+  return checkoutStatuses.has(value);
+}
 
 export type StripeCheckoutState = {
   documentPath: string;
@@ -52,13 +59,12 @@ export function stripeCheckoutStateFromDocument(
   const match = /^drops\/([^/]+)\/stripeCheckouts\/([^/]+)$/.exec(documentPath);
   if (!match || !isCommerceDocumentSegment(match[1]) || !isCommerceDocumentSegment(match[2]) ||
     !Number.isSafeInteger(documentVersion) || documentVersion < 1) invalid();
-  if (!['created', 'fulfillment_pending', 'processing', 'fulfilled', 'fulfillment_failed'].includes(String(data.status)) ||
-    typeof data.status !== 'string') invalid();
+  if (!isStripeCheckoutStatus(data.status)) invalid();
   const attemptId = data.processingAttemptId;
   if (attemptId !== undefined && attemptId !== null &&
     (typeof attemptId !== 'string' || attemptId.length < 1 || attemptId.length > 128)) invalid();
   return {
-    documentPath, documentVersion, status: data.status as StripeCheckoutStatus,
+    documentPath, documentVersion, status: data.status,
     processingAttemptId: attemptId == null ? null : attemptId as string,
     processingAttemptCount: optionalInteger(data.processingAttemptCount),
     processingStartedAt: optionalInteger(data.processingStartedAt),

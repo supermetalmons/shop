@@ -103,10 +103,10 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         const checkouts = await readDmxOrderProjections(
           dependencies.createRepository(env.COMMERCE_DB), network, body.sessionIds, subject, deadline.signal, 'orders',
         );
-        const pendingPayments = checkouts.flatMap(({ order, fields }) => {
+        const pendingPayments = checkouts.flatMap(({ order, fields, status }) => {
           if (order.state !== 'awaiting_payment') return [];
           const checkout = validateStripeCheckoutDocumentData({ dropId: network.dropId, sessionId: order.sessionId,
-            expectedLivemode: network.livemode, checkout: fields });
+            expectedLivemode: network.livemode, checkout: fields, status });
           order.state = 'unavailable';
           return [{ checkout, order }];
         });

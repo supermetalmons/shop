@@ -26,7 +26,7 @@ import { handleDmxStripeHistory } from '../src/dmxStripeHistory.ts';
 import { mergeAnonymousStripeOwnerBatch } from '../src/profileCommerceStore.ts';
 import { handleStripeCheckoutSession } from '../src/stripeCheckout.ts';
 import {stripeClientForKey} from '../src/stripeCheckout/provider.ts';
-import { stripeCheckoutJsonObject } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutJsonObject } from '../src/stripeCheckout/writes.ts';
 import { processDmxStripeCheckoutFulfillment } from '../src/stripeCheckout/dmxFulfillment.ts';
 import { StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
@@ -297,7 +297,7 @@ test('mainnet admission preserves the Stripe operation after a failed Commerce w
   assert.equal(failed.status, 502);
   assert.equal(failed.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
   assert.equal(creates[0].idempotencyKey, `mons-checkout:${operationId}:${IDENTITY.ownerKind}:${IDENTITY.owner}`);
-  assert.equal(await f.repository.getStripeCheckoutOperation(DROP, IDENTITY.owner, operationId), null);
+  assert.equal(await f.repository.stripeCheckouts.getByOperation(DROP, IDENTITY.owner, operationId), null);
   for (const [admission, status] of [['paused', 409], ['unavailable', 409], ['sale', 502], ['allocator', 503], ['allocator-rpc', 502],
     ['during-check', 409], [429, 502], [503, 502]] as const) {
     const blocked = await checkout(admission);
@@ -311,7 +311,7 @@ test('mainnet admission preserves the Stripe operation after a failed Commerce w
   assert.deepEqual(await recovered.json(), original);
   assert.equal(creates.length, 2);
   assert.deepEqual(creates[1], creates[0]);
-  assert.equal((await f.repository.getStripeCheckoutOperation(DROP, IDENTITY.owner, operationId))?.data.sessionId, SESSION);
+  assert.equal((await f.repository.stripeCheckouts.getByOperation(DROP, IDENTITY.owner, operationId))?.metadata.sessionId, SESSION);
 });
 
 for (const failure of ['d1', 'admission-paused', 'admission-unavailable', 'stripe-429', 'stripe-503', 'stripe-404', 'expired', 'stale-price'] as const) {

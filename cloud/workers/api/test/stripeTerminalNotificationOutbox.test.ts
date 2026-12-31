@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildStripeCheckoutDocument, createStripeCheckoutIdentity } from '../../../../shared/stripeCheckoutSession.ts';
 import { commerceKeys } from '../src/commerceRepository.ts';
-import { stripeCheckoutWriteData } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutWriteData } from '../src/stripeCheckout/writes.ts';
 import { applyStripeCheckoutWebhook } from '../src/stripeCheckout/sessionStore.ts';
 import { markStripeCheckoutFulfillmentFailed, releaseStripeCheckoutFulfillmentForRetry, startStripeCheckoutFulfillmentDocument } from '../src/stripeCheckout/store.ts';
 import { enqueueStripeTerminalNotifications } from '../src/stripeCheckout/notificationOutboxState.ts';
@@ -49,14 +49,18 @@ test('Stripe manual-review jobs retain their identity and immutable checkout con
   assert.equal(job.context.sessionId, 'cs_notification');
 });
 
-test('manual-review publication does not coerce an unrelated malformed delivery ID', async (context) => {
-  const state = await notificationFixture(context, 'stripe_terminal', { outcome: 'manual_review' });
-  await state.repository.run(OUTBOX_NOW, (unit) => unit.update(state.parentKey, {
-    deliveryId: { toString: false, valueOf: false },
-  }));
-  assert.deepEqual(await state.publish(), { outcome: 'manual_review', publication: 'queued', queuedJobs: 1 });
-  assert.equal(state.sent[0][0].kind, 'stripe_checkout_manual_review');
-});
+for (const replay of [false, true]) {
+  test(`manual-review ${replay ? 'outbox recovery' : 'publication'} does not coerce an unrelated malformed delivery ID`, async context => {
+    const state = await notificationFixture(context, 'stripe_terminal', { outcome: 'manual_review', create: !replay });
+    await state.repository.run(OUTBOX_NOW, (unit) => unit.update(state.parentKey, {
+      deliveryId: { toString: false, valueOf: false },
+    }));
+    state.setTime(OUTBOX_NOW + 1);
+    const result = await state.publish({ initializeMissing: replay });
+    assert.deepEqual(result, { outcome: 'manual_review', publication: 'queued', queuedJobs: 1 });
+    assert.equal(state.sent[0][0].kind, 'stripe_checkout_manual_review');
+  });
+}
 
 test('Stripe optional recipients complete unused entries without sending those jobs', async (context) => {
   const state = await notificationFixture(context, 'stripe_terminal');
@@ -71,12 +75,12 @@ test('Stripe terminal outcome replacement is atomic and allocates a new generati
   const state = await notificationFixture(context, 'stripe_terminal', { outcome: 'manual_review' });
   const before = await state.read();
   await state.repository.run(OUTBOX_NOW, async (unit) => {
-    const checkout = await unit.get(state.parentKey);
+    const key = { ...state.parentKey, kind: 'stripe_checkout' } as const;
+    const checkout = await unit.stripeCheckouts.get(key);
     assert.ok(checkout);
-    await enqueueStripeTerminalNotifications({ transaction: unit,
-      key: { ...state.parentKey, kind: 'stripe_checkout' }, before: checkout.data,
+    await enqueueStripeTerminalNotifications({ transaction: unit, key, before: checkout,
       outcome: 'fulfilled', deliveryId: 7, nowMs: OUTBOX_NOW });
-    await unit.update(state.parentKey, { status: 'fulfilled', deliveryId: 7 });
+    await unit.stripeCheckouts.update(key, { status: 'fulfilled', deliveryId: 7 });
   });
   const after = await state.read();
   assert.notEqual(after.generation, before.generation);

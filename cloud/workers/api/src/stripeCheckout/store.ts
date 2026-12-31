@@ -5,11 +5,9 @@ import { createDeliveryOrder } from '../deliveryOrderStore.js';
 import {
   applyStripeCheckoutTransition,
   runStripeCheckoutTransition,
-  stripeCheckoutRecord,
-  stripeCheckoutJsonObject,
-  stripeCheckoutWriteData,
   type StripeCheckoutCommerceContext,
 } from './commerce.js';
+import { stripeCheckoutJsonObject, stripeCheckoutWriteData } from './writes.js';
 import {
   buildStripeOffchainDeliveryOrderDocument,
   buildStripeOffchainOrderMarkerDocument,
@@ -207,8 +205,9 @@ export function publishStripeOffchainDeliveryOrder(params: {
   const orderKey = commerceKeys.deliveryOrder(dropId, String(deliveryId));
   const claimKeys = claimCodes.map((claimCode) => commerceKeys.claimCode(claimCode));
   return runCommerceTransaction(commerce, async (tx) => {
-    const [marker, checkoutSnap] = await tx.getMany([markerKey, checkoutKey]);
-    const checkout = stripeCheckoutRecord(checkoutKey, checkoutSnap);
+    await tx.prefetch([markerKey, checkoutKey]);
+    const marker = await tx.get(markerKey);
+    const checkout = await tx.stripeCheckouts.get(checkoutKey);
     if (marker && order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
       const stored = parseDmxStripeAllocation(marker.data.dmx);
       if (marker.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !stored ||
@@ -229,7 +228,7 @@ export function publishStripeOffchainDeliveryOrder(params: {
       return { deliveryId: existingOrder.deliveryId, checkoutStatus };
     }
     if (checkoutStatus === 'already_fulfilled') {
-      const deliveryId = checkout?.fulfillmentDeliveryId;
+      const deliveryId = positiveInteger(checkout?.metadata.deliveryId);
       return deliveryId ? { deliveryId, checkoutStatus } : { checkoutStatus };
     }
 
@@ -250,7 +249,7 @@ export function publishStripeOffchainDeliveryOrder(params: {
       metadataIds,
       stripeReceiptClaims,
     };
-    await tx.getMany([orderKey, ...claimKeys]);
+    await tx.prefetch([orderKey, ...claimKeys]);
     const { stripeCheckoutSessionId, ...orderFields } = buildStripeOffchainDeliveryOrderDocument(deliveryOrder);
     await createDeliveryOrder(tx, orderKey, {
       ...orderFields,

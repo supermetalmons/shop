@@ -5,6 +5,7 @@ import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation, parseDmxStripeId
 import type { DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
 import { isPositiveSafeInteger, parsePositiveSafeInteger } from '../../../../shared/positiveInteger.js';
+import type { StripeCheckoutStatus } from '../../../../shared/stripeCheckoutState.js';
 import { raceReadWithSignal } from './boundedRequest.js';
 import { commerceKeys, type CommerceDocumentData, type CommerceDocumentRecord, type D1CommerceRepository } from './commerceRepository.js';
 import { buyerShipmentSummary } from './deliveryOrderSummaries.js';
@@ -13,7 +14,7 @@ import { stripeCheckoutSessionOrderHash } from './stripeCheckout/contract.js';
 import { toMillisMaybe } from './time.js';
 
 type ProjectedOrder = DmxStripeOrderSummary & Required<Pick<DmxStripeOrderSummary, 'assignment' | 'revision'>>;
-type Checkout = { fields: CommerceDocumentData; input: DmxStripeAllocationInput; order: ProjectedOrder };
+type Checkout = { fields: CommerceDocumentData; status: StripeCheckoutStatus; input: DmxStripeAllocationInput; order: ProjectedOrder };
 
 function sameCards(value: unknown, ids: readonly number[]) {
   return Array.isArray(value) && value.length === ids.length && value.every((id, i) => id === ids[i]);
@@ -57,7 +58,9 @@ function projectDelivery({ fields, input, order }: Checkout, record: CommerceDoc
   order.assignment = 'confirmed';
 }
 
-export type DmxOrderRepository = Pick<D1CommerceRepository, 'getDmxCheckouts' | 'getMany'>;
+export type DmxOrderRepository = Pick<D1CommerceRepository, 'getMany'> & {
+  stripeCheckouts: Pick<D1CommerceRepository['stripeCheckouts'], 'getDmxCheckouts'>;
+};
 
 export async function readDmxOrderProjections(
   repository: DmxOrderRepository,
@@ -70,13 +73,13 @@ export async function readDmxOrderProjections(
   signal.throwIfAborted();
   const ids = [...new Set(sessionIds)];
   if (!ids.length) return [];
-  const records = await raceReadWithSignal(repository.getDmxCheckouts({
+  const records = await raceReadWithSignal(repository.stripeCheckouts.getDmxCheckouts({
     dropId: network.dropId, owner: stripeCheckoutAnonymousOwnerId(subject), sessionIds: ids, history: mode === 'history',
   }), signal);
   signal.throwIfAborted();
   const checkouts = records.flatMap((record, index): Checkout[] => {
-    if (!record || record.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return [];
-    const fields = record.data;
+    if (!record || record.metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return [];
+    const { metadata: fields, state: { status, documentVersion } } = record;
     let owner;
     try {
       owner = normalizeStripeCheckoutIdentity(fields);
@@ -97,18 +100,18 @@ export async function readDmxOrderProjections(
       if (mode === 'history') return [];
       throw new Error('Invalid stored DMX quantity.');
     }
-    const fulfilled = fields.status === 'fulfilled';
-    const retrying = fields.dmxAllocationAttention === true && !fulfilled && fields.status !== 'fulfillment_failed';
-    const manualReview = fields.status === 'fulfillment_failed' || retrying;
+    const fulfilled = status === 'fulfilled';
+    const retrying = fields.dmxAllocationAttention === true && !fulfilled && status !== 'fulfillment_failed';
+    const manualReview = status === 'fulfillment_failed' || retrying;
     const disputed = fulfilled || (!manualReview && record.conflictingShipments);
     const order: ProjectedOrder = {
-      sessionId, quantity, revision: { checkout: record.version, delivery: 0 }, assignment: disputed ? 'disputed' : 'none',
+      sessionId, quantity, revision: { checkout: documentVersion, delivery: 0 }, assignment: disputed ? 'disputed' : 'none',
       state: manualReview ? 'manual_review' : fields.paymentStatus === 'paid' || disputed ? 'allocating' : 'awaiting_payment',
       ...(retrying ? { retrying: true } : {}),
     };
-    return [{ fields, input: { ...dmx, sessionId, quantity }, order }];
+    return [{ fields, status, input: { ...dmx, sessionId, quantity }, order }];
   });
-  const fulfilled = checkouts.filter(({ fields }) => fields.status === 'fulfilled' && isPositiveSafeInteger(fields.deliveryId));
+  const fulfilled = checkouts.filter(({ status, fields }) => status === 'fulfilled' && isPositiveSafeInteger(fields.deliveryId));
   if (fulfilled.length) {
     const deliveries = await raceReadWithSignal(repository.getMany(
       fulfilled.map(({ fields }) => commerceKeys.deliveryOrder(network.dropId, String(fields.deliveryId))),

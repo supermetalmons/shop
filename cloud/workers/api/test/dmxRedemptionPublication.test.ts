@@ -140,7 +140,7 @@ for (const concurrent of [false, true]) {
     };
     const commerce: StripeCheckoutCommerceContext = {
       nowMs: () => 3000,
-      repository: { get: repository.get.bind(repository), notificationOutbox: repository.notificationOutbox,
+      repository: { stripeCheckouts: repository.stripeCheckouts, get: repository.get.bind(repository), notificationOutbox: repository.notificationOutbox,
         run: (now, operation) => repository.run(now, async unit => {
           if (concurrent) {
             const create = unit.create.bind(unit);

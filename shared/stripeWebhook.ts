@@ -1,3 +1,4 @@
+import type { StripeCheckoutStatus } from './stripeCheckoutState.ts';
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
 import { DMX_STRIPE_FULFILLMENT_MODE, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
   type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
@@ -219,6 +220,7 @@ export function validateStripeCheckoutDocumentData(params: {
   sessionId: string;
   expectedLivemode?: boolean;
   checkout: unknown;
+  status?: StripeCheckoutStatus;
 }): StripeCheckoutDocumentData {
   const checkout = params.checkout && typeof params.checkout === 'object' && !Array.isArray(params.checkout)
     ? params.checkout as Record<string, unknown>
@@ -275,7 +277,7 @@ export function validateStripeCheckoutDocumentData(params: {
     quantity,
     unitAmountCents,
     livemode: expectedLivemode,
-    status: normalizedString(checkout.status),
+    status: params.status ?? normalizedString(checkout.status),
     ...(deliveryId != null ? { deliveryId } : {}),
   };
 }
@@ -353,9 +355,10 @@ export function resolveStripeWebhookAction(
 export function stripeWebhookTransition(
   checkout: unknown,
   action: Extract<StripeWebhookAction, { kind: 'enqueue' }>,
+  status?: StripeCheckoutStatus,
 ): StripeWebhookTransition {
   const checkoutData = validateStripeCheckoutDocumentData({
-    checkout,
+    checkout, status,
     dropId: action.dropId,
     expectedLivemode: action.expectedLivemode,
     sessionId: action.sessionId,

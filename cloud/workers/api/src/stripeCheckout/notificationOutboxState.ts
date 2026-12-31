@@ -1,17 +1,17 @@
 import { NOTIFICATION_PUBLICATION_RETRY_WINDOW_MS } from '../notificationOutboxPublication.js';
 import { STRIPE_CHECKOUT_STATUS } from '../../../../../shared/stripeCheckoutSession.js';
-import type { StripeCheckoutTerminalState } from './readModel.js';
+import type { StripeCheckoutSnapshot } from './repository.js';
 
 export type StripeTerminalNotificationOutcome = 'fulfilled' | 'manual_review';
 type StripeTerminalNotificationKind = 'buyer_order_received' | 'shipper_ready_to_ship' | 'stripe_checkout_manual_review';
 
 export function stripeTerminalNotificationOutcome(
-  checkout: StripeCheckoutTerminalState | null,
+  checkout: StripeCheckoutSnapshot | null,
 ): StripeTerminalNotificationOutcome | null {
-  if (checkout?.status === STRIPE_CHECKOUT_STATUS.FULFILLED) return 'fulfilled';
+  if (checkout?.state.status === STRIPE_CHECKOUT_STATUS.FULFILLED) return 'fulfilled';
   if (
-    checkout?.status === STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED &&
-    checkout.manualRefundReviewRequired === true
+    checkout?.state.status === STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED &&
+    checkout.metadata.manualRefundReviewRequired === true
   ) return 'manual_review';
   return null;
 }
@@ -45,7 +45,7 @@ function createStripeTerminalNotificationIntent(args: {
 export async function enqueueStripeTerminalNotifications(args: {
   transaction: import('../commerceRepository.js').CommerceUnitOfWork;
   key: import('../commerceRepository.js').CommerceDocumentKey<'stripe_checkout'>;
-  before: StripeCheckoutTerminalState | null;
+  before: StripeCheckoutSnapshot | null;
   outcome: StripeTerminalNotificationOutcome;
   deliveryId?: number;
   nowMs: number;

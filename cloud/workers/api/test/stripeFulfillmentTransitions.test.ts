@@ -2,17 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { commerceKeys } from '../src/commerceRepository.ts';
 import { isCommerceDeleteField, isCommerceTimestamp } from '../src/commerceRepositoryTypes.ts';
-import { stripeCheckoutRecord } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutStateFromDocument } from '../../../../shared/stripeCheckoutState.ts';
 import { stripeFulfillmentTransitions as transitions } from '../src/stripeCheckout/transitions.ts';
 
 const processingAttemptId = 'current';
 
 function checkout(status: string, attempt = processingAttemptId) {
   const key = commerceKeys.stripeCheckout('drop', 'cs_session');
-  return stripeCheckoutRecord(key, {
-    key, version: 1, processedAt: null, createTime: '', updateTime: '',
-    data: { status, processingAttemptId: attempt },
-  });
+  return { key, metadata: {}, state: stripeCheckoutStateFromDocument(key.path, { status, processingAttemptId: attempt }, 1) };
 }
 
 test('inline retries keep the lease, queue retries release it, and terminal states keep the start time', () => {

@@ -120,17 +120,17 @@ export function parseStripeCheckoutRequeueCandidate(
   cutoffMs: number,
 ): StripeCheckoutRequeueCandidate | null {
   const document = parseRow(row);
-  if (document.key.kind !== 'stripe_checkout' || !document.key.dropId) return null;
-  const fields = document.data;
+  const { checkoutState: state, data: fields } = document;
+  if (!state || !document.key.dropId) return null;
   if (
-    (fields.status !== STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING && fields.status !== STRIPE_CHECKOUT_STATUS.PROCESSING) ||
+    (state.status !== STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING && state.status !== STRIPE_CHECKOUT_STATUS.PROCESSING) ||
     fields.fulfillmentProcessor !== STRIPE_CHECKOUT_FULFILLMENT_PROCESSOR ||
-    typeof fields.updatedAt !== 'number' || fields.updatedAt > cutoffMs ||
+    typeof state.updatedAt !== 'number' || state.updatedAt > cutoffMs ||
     typeof fields.lastStripeWebhookEventId !== 'string'
   ) return null;
   return {
     checkoutPath: document.key.path,
-    updatedAtMs: fields.updatedAt,
+    updatedAtMs: state.updatedAt,
     dropId: document.key.dropId,
     sessionId: document.key.documentId,
     stripeEventId: fields.lastStripeWebhookEventId,

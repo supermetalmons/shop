@@ -6,8 +6,8 @@ import {
   claimNotificationOutbox, markClaimedNotificationQueued, persistClaimedNotificationJobs,
   releaseNotificationOutboxClaim,
 } from '../notificationOutboxStore.js';
-import { getStripeCheckout, type StripeCheckoutCommerceContext } from './commerce.js';
-import type { StripeCheckoutNotificationView } from './readModel.js';
+import type { StripeCheckoutCommerceContext } from './commerce.js';
+import { stripeCheckoutNotificationView, type StripeCheckoutNotificationView } from './readModel.js';
 import { enqueueStripeTerminalNotifications, stripeTerminalNotificationOutcome, type StripeTerminalNotificationOutcome } from './notificationOutboxState.js';
 
 export type StripeTerminalNotificationStoreOptions = {
@@ -45,24 +45,26 @@ function skipped(
 export async function claimStripeTerminalNotifications(args: StripeTerminalNotificationStoreOptions): Promise<ClaimResult> {
   args.signal.throwIfAborted();
   const key = commerceKeys.stripeCheckout(args.dropId, args.sessionId);
-  const document = await getStripeCheckout(args.commerce.repository, key);
+  const document = await args.commerce.repository.stripeCheckouts.get(key);
   if (!document) return { result: skipped('invalid', 'none', 'missing_checkout') };
   const outcome = stripeTerminalNotificationOutcome(document);
   if (!outcome) return { result: skipped('not_terminal', 'none') };
+  const parentVersion = document.state.documentVersion;
   let record = await args.commerce.repository.notificationOutbox.get(key.path, 'stripe_terminal');
   if (record && record.outcome !== outcome && record.state === 'pending') {
     await args.commerce.repository.notificationOutbox.compareAndSet({
-      expected: record, parentVersion: document.version, nowMs: (args.nowMs || args.commerce.nowMs)(),
+      expected: record, parentVersion, nowMs: (args.nowMs || args.commerce.nowMs)(),
       changes: { state: 'cancelled', claimId: null, claimExpiresAtMs: null, nextAttemptAtMs: null,
         lastErrorCode: 'checkout-not-terminal', entries: record.entries.map(withoutNotificationPayload) },
     });
   }
   if (!record && args.initializeMissing) {
     await runCommerceTransaction(args.commerce, async (transaction) => {
-      const current = await getStripeCheckout(transaction, key);
+      const current = await transaction.stripeCheckouts.get(key);
       if (!current || stripeTerminalNotificationOutcome(current) !== outcome) return;
       await enqueueStripeTerminalNotifications({
-        transaction, key, before: current, outcome, deliveryId: current.notification.deliveryId,
+        transaction, key, before: current, outcome,
+        deliveryId: outcome === 'fulfilled' ? stripeCheckoutNotificationView(current).deliveryId : undefined,
         nowMs: (args.nowMs || args.commerce.nowMs)(), initializeMissing: true,
       });
     });
@@ -75,7 +77,7 @@ export async function claimStripeTerminalNotifications(args: StripeTerminalNotif
   if (record.state !== 'pending') return { result: skipped(outcome, record.state) };
   const result = await claimNotificationOutbox({
     repository: args.commerce.repository, parentPath: key.path, family: 'stripe_terminal',
-    nowMs: args.nowMs || args.commerce.nowMs, signal: args.signal, parentVersion: document.version,
+    nowMs: args.nowMs || args.commerce.nowMs, signal: args.signal, parentVersion,
     initialRecord: record,
   });
   if (result.outcome !== 'claimed') {
@@ -84,7 +86,7 @@ export async function claimStripeTerminalNotifications(args: StripeTerminalNotif
       state === 'queued' || state === 'failed' ? state : state === 'pending' ? 'busy' : 'none',
       state === 'failed' ? result.record?.lastErrorCode || 'manual-review-required' : undefined) };
   }
-  return { claim: { record: result.claim, checkout: document.notification, parentVersion: document.version } };
+  return { claim: { record: result.claim, checkout: stripeCheckoutNotificationView(document), parentVersion } };
 }
 
 function claimOptions(args: StripeTerminalNotificationStoreOptions, claim: NotificationClaim) {
@@ -97,9 +99,9 @@ export async function persistStripeTerminalNotificationJobs(
   jobs: NotificationEmailJobV1[],
 ): Promise<NotificationOutboxRecord | null> {
   const key = commerceKeys.stripeCheckout(args.dropId, args.sessionId);
-  const current = await getStripeCheckout(args.commerce.repository, key);
+  const current = await args.commerce.repository.stripeCheckouts.get(key);
   if (!current || stripeTerminalNotificationOutcome(current) !== claim.record.outcome) return null;
-  return persistClaimedNotificationJobs({ ...claimOptions(args, claim), jobs, parentVersion: current.version, completeMissing: true });
+  return persistClaimedNotificationJobs({ ...claimOptions(args, claim), jobs, parentVersion: current.state.documentVersion, completeMissing: true });
 }
 
 export async function markStripeTerminalNotificationsQueued(

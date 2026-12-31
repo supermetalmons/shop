@@ -11,14 +11,12 @@ import { commerceFieldValue, type CommerceDocumentKey } from '../commerceReposit
 import { commerceTimestamp } from '../commerceTransactions.js';
 import {
   validateStripeCheckoutForFulfillment,
-  type StripeCheckoutRecord,
-  type StripeCheckoutUpdate,
-  type StripeCheckoutWebhookUpdate,
   type ValidatedStripeCheckoutRecord,
 } from './commerce.js';
+import type { StripeCheckoutSnapshot, StripeCheckoutUpdate, StripeCheckoutWebhookUpdate } from './repository.js';
 import { STRIPE_CHECKOUT_PROCESSING_LEASE_MS } from './contract.js';
 
-type Checkout = StripeCheckoutRecord | null;
+type Checkout = StripeCheckoutSnapshot | null;
 type Skipped = 'already_fulfilled' | 'stale_processing_attempt';
 type AttemptTransition<Result extends string> = StripeFulfillmentTransition<{ status: Result | Skipped }>;
 
@@ -74,18 +72,18 @@ function clear<Field extends StripeWebhookTransition['deleteFields'][number]>(fi
   return updates;
 }
 
-function leaseExpired(checkout: StripeCheckoutRecord, nowMs: number): boolean {
-  const { processingLeaseExpiresAtMs: expires, processingStartedAtMs: started } = checkout;
-  if (expires !== undefined) return expires <= nowMs;
-  return started !== undefined && nowMs - started >= STRIPE_CHECKOUT_PROCESSING_LEASE_MS;
+function leaseExpired(checkout: StripeCheckoutSnapshot, nowMs: number): boolean {
+  const { processingLeaseExpiresAt: expires, processingStartedAt: started } = checkout.state;
+  if (expires) return expires <= nowMs;
+  return Boolean(started && nowMs - started >= STRIPE_CHECKOUT_PROCESSING_LEASE_MS);
 }
 
 function staleAttempt(checkout: Checkout, processingAttemptId?: string): boolean {
-  return Boolean(processingAttemptId && checkout?.processingAttemptId !== processingAttemptId);
+  return Boolean(processingAttemptId && checkout?.state.processingAttemptId !== processingAttemptId);
 }
 
 function skipAttempt(checkout: Checkout, processingAttemptId?: string): Skipped | undefined {
-  if (checkout?.status === STATUS.FULFILLED) return 'already_fulfilled';
+  if (checkout?.state.status === STATUS.FULFILLED) return 'already_fulfilled';
   if (staleAttempt(checkout, processingAttemptId)) return 'stale_processing_attempt';
 }
 
@@ -109,11 +107,11 @@ export function normalizedMetadataIds(metadataIds: unknown, metadataId: unknown)
 }
 
 export const stripeFulfillmentTransitions = {
-  webhook(checkout: unknown, action: Extract<StripeWebhookAction, { kind: 'enqueue' }>): {
+  webhook(checkout: StripeCheckoutSnapshot, action: Extract<StripeWebhookAction, { kind: 'enqueue' }>): {
     value: Pick<StripeWebhookTransition, 'outcome' | 'deliveryId'>;
     update: StripeCheckoutWebhookUpdate;
   } {
-    const transition = stripeWebhookTransition(checkout, action);
+    const transition = stripeWebhookTransition(checkout.metadata, action, checkout.state.status);
     const update: StripeCheckoutWebhookUpdate = {
       ...transition.fields,
       stripeWebhookEventIds: commerceFieldValue.arrayUnion(action.eventId),
@@ -129,7 +127,7 @@ export const stripeFulfillmentTransitions = {
   }): StripeFulfillmentTransition<StripeCheckoutFulfillmentStart> {
     const skip = (reason: StripeCheckoutFulfillmentStartSkippedReason) => ({ value: { started: false as const, reason } });
     if (!checkout) return skip('not_pending');
-    switch (checkout.status) {
+    switch (checkout.state.status) {
       case STATUS.FULFILLED: return skip('already_fulfilled');
       case STATUS.FULFILLMENT_FAILED: return skip('failed');
       case STATUS.PROCESSING:
@@ -140,15 +138,15 @@ export const stripeFulfillmentTransitions = {
     }
 
     const { dropId, sessionId, expectedLivemode, nowMs, processingAttemptId } = input;
-    const { variantKey } = checkout;
+    const variantKey = String(checkout.metadata.variantKey || '').trim();
     const variant = variantKey ? { variantKey } : {};
     const validated = validateStripeCheckoutForFulfillment(checkout, { dropId, sessionId, expectedLivemode, ...variant });
     return {
       value: { started: true, checkoutKey: checkout.key, checkout: validated, ...variant, processingAttemptId },
       update: {
         ...clear(STRIPE_FAILURE_FIELDS),
-        ...(checkout.fields.dmxAllocationAttention === true ? {
-          ...dmxAttention, lastFulfillmentError: checkout.fields.lastFulfillmentError,
+        ...(checkout.metadata.dmxAllocationAttention === true ? {
+          ...dmxAttention, lastFulfillmentError: checkout.metadata.lastFulfillmentError,
         } : {}),
         status: STATUS.PROCESSING,
         processingStartedAt: commerceFieldValue.serverTimestamp(),
@@ -189,7 +187,7 @@ export const stripeFulfillmentTransitions = {
 
   attention(checkout: Checkout, processingAttemptId: string, reason: string): StripeFulfillmentTransition<boolean> {
     if (skipAttempt(checkout, processingAttemptId)) return { value: false };
-    if (checkout?.fields.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) throw new Error('Invalid DMX attention marker.');
+    if (checkout?.metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) throw new Error('Invalid DMX attention marker.');
     return {
       value: true,
       update: {

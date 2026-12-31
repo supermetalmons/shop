@@ -1546,7 +1546,7 @@ test('createOrGetStripeOffchainDeliveryOrder retries allocation collisions after
         ...commerce,
         repository: {
           notificationOutbox: repository.notificationOutbox,
-          get: repository.get.bind(repository),
+          stripeCheckouts: repository.stripeCheckouts, get: repository.get.bind(repository),
           run: (now, operation) => repository.run(now, async (unit) => {
             attempts += 1;
             const create = unit.create.bind(unit);

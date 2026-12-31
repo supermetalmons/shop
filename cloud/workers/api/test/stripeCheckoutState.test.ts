@@ -87,6 +87,33 @@ test('checkout updates persist timestamp projections even when the metadata JSON
   }
 });
 
+test('checkout creation and replacement preserve literal dotted keys while patches guard lifecycle fields', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const metadata = { 'status.tag': 'legacy', 'updatedAt.source': 'import' };
+  const data = { ...metadata, status: 'created', updatedAt: 100 };
+  await repository.run(100, unit => unit.create(key, data));
+  const created = await repository.get(key);
+  assert.ok(created);
+  assert.deepEqual(created.data, data);
+  await repository.run(200, unit => unit.set(key, { ...created.data, status: 'processing' }));
+  const replaced = await repository.stripeCheckouts.get(key);
+  assert.deepEqual(replaced?.metadata, metadata);
+  assert.equal(replaced?.state.status, 'processing');
+  assert.equal(replaced?.state.updatedAt, 100);
+
+  const patch = { 'status.tag': 'changed' };
+  const invalid = { code: 'invalid-argument', message: 'Invalid Stripe checkout state.' };
+  await repository.run(300, async unit => {
+    await unit.get(key);
+    assert.throws(() => unit.previewUpdate(key, patch), invalid);
+    await assert.rejects(unit.update(key, patch), invalid);
+    await assert.rejects(unit.set(key, patch, { merge: true }), invalid);
+  });
+  assert.deepEqual(await repository.stripeCheckouts.get(key), replaced);
+});
+
 test('checkout mutations reject invalid state before changing either persisted row', async (context) => {
   const invalidData: CommerceDocumentWriteData[] = [
     { status: 'other' },

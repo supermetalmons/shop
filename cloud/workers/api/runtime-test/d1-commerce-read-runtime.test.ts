@@ -1116,7 +1116,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
         ['missing-owner', 'target', undefined],
       ] as const) {
         observedPreparedSql.length = 0;
-        const checkout = await observedRepository.getStripeCheckoutOperation('stripe-indexes', owner, operationId);
+        const checkout = await observedRepository.stripeCheckouts.getByOperation('stripe-indexes', owner, operationId);
         assert.equal(checkout?.key.path, expected);
         const rowsRead = Number(latestObservedBatchResults()?.[1]?.meta.rows_read);
         assert.ok(rowsRead <= 12, `Stripe operation lookup read ${rowsRead} rows (analyzed: ${analyze})`);

@@ -132,6 +132,24 @@ test('twenty fulfilled DMX orders use two D1 batches and preserve request order'
   assert.deepEqual(f.d1Calls, ['batch', 'batch']);
 });
 
+test('DMX checkout reads keep processing state separate from payment metadata and shipment conflicts', async context => {
+  const f = fixture(context);
+  f.checkout({ status: 'processing', processingAttemptId: 'attempt', paymentStatus: 'paid' }, SESSION, 7);
+  f.delivery({ deliveryId: 41 });
+  f.delivery({ deliveryId: 42 });
+  const [record] = await f.repository.stripeCheckouts.getDmxCheckouts({
+    dropId: DMX_STRIPE_DROP_ID, owner: createStripeCheckoutIdentity(SUBJECT).owner, sessionIds: [SESSION], history: false,
+  });
+  assert.ok(record);
+  assert.equal(record.state.documentVersion, 7);
+  assert.equal(record.state.status, 'processing');
+  assert.equal(record.state.processingAttemptId, 'attempt');
+  assert.equal(record.metadata.paymentStatus, 'paid');
+  assert.equal('status' in record.metadata, false);
+  assert.equal('processingAttemptId' in record.metadata, false);
+  assert.equal(record.conflictingShipments, true);
+});
+
 test('DMX conflict detection uses the shipment index for both buyer and checkout session', context => {
   const { database } = createCommerceD1Harness();
   context.after(() => database.close());
@@ -325,8 +343,12 @@ test('a repository failure cannot turn DMX history into a successful empty page'
   const f = fixture(context);
   f.checkout({ status: 'fulfilled', paymentStatus: 'paid', deliveryId: 42 });
   f.delivery();
-  for (const method of ['getDmxCheckouts', 'getMany'] as const) {
-    const read = context.mock.method(f.repository, method, async () => { throw new Error(PRIVATE); });
+  const fail = async () => { throw new Error(PRIVATE); };
+  for (const stub of [
+    () => context.mock.method(f.repository.stripeCheckouts, 'getDmxCheckouts', fail),
+    () => context.mock.method(f.repository, 'getMany', fail),
+  ]) {
+    const read = stub();
     const result = await handleDmxStripeHistory(request({}, 'POST', 'history'), f.env, {}, {
       verifyIdentity: f.dependencies.verifyIdentity, createRepository: () => f.repository,
     });
@@ -636,7 +658,7 @@ test('DMX customer order request validation runs before authentication or data r
 
 test('DMX customer order failures do not leak provider or stored sensitive errors', async context => {
   const f = fixture(context);
-  const failed = context.mock.method(f.repository, 'getDmxCheckouts', async () => { throw new Error(`${RAW} ${PRIVATE} ${ADDRESS}`); });
+  const failed = context.mock.method(f.repository.stripeCheckouts, 'getDmxCheckouts', async () => { throw new Error(`${RAW} ${PRIVATE} ${ADDRESS}`); });
   const result = await handleDmxStripeOrders(request(), f.env, {}, { ...f.dependencies,
     createRepository: () => f.repository,
   });

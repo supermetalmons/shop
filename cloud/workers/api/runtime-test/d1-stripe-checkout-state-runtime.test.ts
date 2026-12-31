@@ -53,6 +53,7 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
     ]);
     const repository = new D1CommerceRepository(db);
     await assert.rejects(repository.get(key), { code: 'unavailable' });
+    await assert.rejects(repository.stripeCheckouts.get(key), { code: 'unavailable' });
     const sourceJson = (await db.prepare('SELECT document_json FROM commerce_documents WHERE document_path = ?').bind(key.path).first<{ document_json: string }>())!.document_json;
     await db.batch([lease(db),
       db.prepare(`UPDATE commerce_authority_control SET authority_state = 'paused', revision = revision + 1,
@@ -69,21 +70,30 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
     await db.batch(resume(db));
     const first = await repository.begin(Date.now());
     const stale = await repository.begin(Date.now());
-    await first.get(key);
+    const checkout = await first.stripeCheckouts.get(key);
+    assert.ok(checkout);
+    assert.deepEqual(checkout.state, imported);
+    assert.deepEqual(checkout.metadata, { retained: { provider: true } });
     await stale.get(key);
-    await first.update(key, { status: 'processing', processingAttemptId: 'winner', updatedAt: commerceFieldValue.serverTimestamp() });
+    await first.stripeCheckouts.update(key, { status: 'processing', processingAttemptId: 'winner', updatedAt: commerceFieldValue.serverTimestamp() });
     await stale.update(key, { processingAttemptId: 'loser' });
     await first.commit();
     await assert.rejects(stale.commit(), CommerceWriteConflict);
     await repository.run(Date.now(), async (unit) => {
-      await unit.get(key);
-      await unit.update(key, { status: 'fulfilled', processingAttemptId: commerceFieldValue.delete(),
+      assert.equal((await unit.stripeCheckouts.get(key))?.state.processingAttemptId, 'winner');
+      await unit.stripeCheckouts.update(key, { status: 'fulfilled', processingAttemptId: commerceFieldValue.delete(),
         nextFulfillmentRetryAt: commerceFieldValue.delete(), updatedAt: commerceFieldValue.serverTimestamp() });
       await unit.enqueueNotificationOutbox({ parentPath: key.path, family: 'stripe_terminal', dropId: 'drop',
         generation: crypto.randomUUID(), outcome: 'fulfilled', retryUntilMs: Date.now() + 60000,
         entries: [{ kind: 'buyer_order_received', jobId: crypto.randomUUID(), idempotencyKey: 'drop:1:order_received', state: 'pending' }] });
     });
     const record = (await repository.get(key))!;
+    const completed = await repository.stripeCheckouts.get(key);
+    assert.ok(completed);
+    assert.equal(completed.state.documentVersion, record.version);
+    assert.equal(completed.state.status, 'fulfilled');
+    assert.equal(completed.state.processingAttemptId, null);
+    assert.equal(Object.hasOwn(completed.metadata, 'nextFulfillmentRetryAt'), false);
     assert.equal(record.version, 4);
     assert.equal(record.data.status, 'fulfilled');
     assert.equal(Object.hasOwn(record.data, 'processingAttemptId'), false);

@@ -16,13 +16,13 @@ import {
 } from './commerceRepositoryTypes.js';
 import { formatCommerceDocumentPath, parseCommerceDocumentPath } from '../../../../shared/commerceDocumentPath.js';
 import { isObject, unavailableCommerceData } from './commerceRepositorySupport.js';
-import { hydrateStripeCheckoutState } from '../../../../shared/stripeCheckoutState.js';
+import { hydrateStripeCheckoutState, stripeCheckoutStateMetadata, type StripeCheckoutState } from '../../../../shared/stripeCheckoutState.js';
 import { stripeCheckoutStateFromJoinedRow } from './stripeCheckoutStateStore.js';
 
 export type StoredDocument = {
   createTime: string;
   data: CommerceDocumentData;
-  rawData: CommerceDocumentData;
+  checkoutState: StripeCheckoutState | null;
   key: CommerceDocumentKey;
   processedAt: CommerceTimestamp | null;
   updateTime: string;
@@ -250,12 +250,12 @@ export function parseRow(value: unknown): StoredDocument {
   if (processedAt && !validTimestamp(processedAt as CommerceTimestamp)) {
     throw unavailableCommerceData();
   }
+  const checkoutState = key.kind === 'stripe_checkout' ? stripeCheckoutStateFromJoinedRow(row, documentPath, version) : null;
+  const fields = data as CommerceDocumentData;
   return {
     createTime,
-    data: key.kind === 'stripe_checkout'
-      ? hydrateStripeCheckoutState(data as CommerceDocumentData, stripeCheckoutStateFromJoinedRow(row, documentPath, version))
-      : data as CommerceDocumentData,
-    rawData: data as CommerceDocumentData,
+    data: checkoutState ? stripeCheckoutStateMetadata(fields) : fields,
+    checkoutState,
     key,
     processedAt: processedAt as CommerceTimestamp | null,
     updateTime,
@@ -266,7 +266,7 @@ export function parseRow(value: unknown): StoredDocument {
 export function publicRecord(document: StoredDocument): CommerceDocumentRecord {
   return Object.freeze({
     createTime: document.createTime,
-    data: cloneData(document.data),
+    data: cloneData(document.checkoutState ? hydrateStripeCheckoutState(document.data, document.checkoutState) : document.data),
     key: document.key,
     processedAt: document.processedAt ? { ...document.processedAt } : null,
     updateTime: document.updateTime,

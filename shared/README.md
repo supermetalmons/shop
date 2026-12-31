@@ -55,6 +55,14 @@ and applies the same deployment checks before issuing receipts.
 Fulfillment retries a collection mismatch only when all other deployment
 checks pass. A supply, metadata or payment routing mismatch takes priority.
 
+Read checkouts through the [Stripe repository](../cloud/workers/api/src/stripeCheckout/repository.ts)
+on `repository.stripeCheckouts` or `transaction.stripeCheckouts`. Each snapshot
+keeps order metadata separate from [lifecycle state](stripeCheckoutState.ts).
+Use `state.status` and `state.documentVersion` for decisions. The transaction
+applies only the supplied fields and can advance the version without rewriting
+unchanged metadata. Generic Commerce reads still combine both rows for callers
+that consume the document format.
+
 The [Stripe fulfillment transitions](../cloud/workers/api/src/stripeCheckout/transitions.ts)
 use the [webhook rules](stripeWebhook.ts) for paid events and check lease ownership
 before a worker completes or releases an attempt. Duplicate events preserve

@@ -55,12 +55,12 @@ export async function recoverDmxCheckout(env: ReplayEnv, input: DmxCheckoutRepla
     throw error;
   };
   const record = await new D1CommerceRepository(env.COMMERCE_DB)
-    .getStripeCheckoutOperation(product.dropId, identity.owner, operationId).catch(lookupFailed);
+    .stripeCheckouts.getByOperation(product.dropId, identity.owner, operationId).catch(lookupFailed);
   if (!record) {
     await requireCheckoutOpen(env, product);
     return null;
   }
-  const order = record.data;
+  const order = record.metadata;
   const dmx = parseDmxStripeIdentity(order.dmx);
   if (order.authSubject !== identity.authSubject || order.ownerKind !== identity.ownerKind || order.owner !== identity.owner ||
     order.operationId !== operationId || order.dropId !== product.dropId || order.sessionId !== record.key.documentId ||

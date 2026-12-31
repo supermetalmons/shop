@@ -8,7 +8,6 @@ import {
   type CommerceDocumentKey,
   type CommerceDocumentRecord,
   type CommerceDocumentWriteData,
-  type CommerceJsonValue,
   type CommerceTimestamp,
   type CommerceUpdateValue,
 } from './commerceRepositoryTypes.js';
@@ -18,22 +17,15 @@ import {
 } from './commerceQueries.js';
 import {
   assertDocumentIdentity,
-  cloneData,
   compareTimestamps,
-  dataField,
   documentKeysByPath,
-  materializeDocument,
-  materializeUpdate,
   nextTimestamp,
   parseDocumentBatch,
   parseRow,
   parseTimestampString,
-  processedTimestampForUpdate,
   publicRecord,
-  setDataField,
   timestampFromMilliseconds,
   timestampMilliseconds,
-  timestampString,
   type StoredDocument,
 } from './commerceDocumentCodec.js';
 import {
@@ -53,14 +45,10 @@ import type {
   NotificationOutboxRecord,
 } from '../../../../shared/notificationOutbox.js';
 import { NotificationOutboxRepository, notificationOutboxWriteStatement } from './notificationOutboxRepository.js';
-import { stripeCheckoutStateFromDocument } from '../../../../shared/stripeCheckoutState.js';
-import {
-  isStripeCheckoutStateOnlyUpdate,
-  stripeCheckoutDocumentRawData,
-  stripeCheckoutStateWriteStatement,
-} from './stripeCheckoutStateStore.js';
+import { StripeCheckoutTransaction } from './stripeCheckout/repository.js';
+import { stripeCheckoutStateWriteStatement } from './stripeCheckoutStateStore.js';
 import { packStatusOutboxInsertStatement } from './packStatusOutboxRepository.js';
-import { commerceDocumentWriteStatement } from './commerceDocumentPersistence.js';
+import { commerceDocumentWriteStatement, documentWrite, prepareDocument, type DocumentWrite } from './commerceDocumentPersistence.js';
 import { CommerceRecoveryStaging, rejectDeliveryRecoveryUpdates } from './commerceRecoveryStaging.js';
 import { CommerceOutboxStaging, requireStagedReadyDelivery } from './commerceOutboxStaging.js';
 import {
@@ -117,6 +105,11 @@ function parseConflictResult(result: D1Result<Record<string, unknown>>): boolean
 }
 
 export class CommerceUnitOfWork {
+  readonly stripeCheckouts = new StripeCheckoutTransaction(
+    key => this.readDocument(key),
+    async (key, mode, write) => { await this.stageDocument(key, mode, write); },
+  );
+
   private authorityChecked = false;
   private checkoutStateChecked = false;
   private readonly recovery = new CommerceRecoveryStaging();
@@ -139,12 +132,14 @@ export class CommerceUnitOfWork {
     this.commitTimestamp = timestampFromMilliseconds(nowMs);
   }
 
-  async get(
-    key: CommerceDocumentKey,
-  ): Promise<CommerceDocumentRecord | null> {
+  private async readDocument(key: CommerceDocumentKey): Promise<StoredDocument | null> {
     this.assertOpen();
     if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
-    const document = await this.load(key);
+    return this.load(key);
+  }
+
+  async get(key: CommerceDocumentKey): Promise<CommerceDocumentRecord | null> {
+    const document = await this.readDocument(key);
     return document ? publicRecord(document) : null;
   }
 
@@ -258,10 +253,7 @@ export class CommerceUnitOfWork {
     return this.outboxes.stageNotification(input, current, parent, timestampMilliseconds(this.commitTimestamp));
   }
 
-  async getMany(
-    keys: readonly CommerceDocumentKey[],
-    signal?: AbortSignal,
-  ): Promise<Array<CommerceDocumentRecord | null>> {
+  async prefetch(keys: readonly CommerceDocumentKey[], signal?: AbortSignal): Promise<void> {
     this.assertOpen();
     if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
     const uniqueKeys = documentKeysByPath(keys);
@@ -272,6 +264,13 @@ export class CommerceUnitOfWork {
       await this.loadBatch(uncachedKeys.slice(offset, offset + COMMERCE_READ_BATCH_SIZE));
     }
     signal?.throwIfAborted();
+  }
+
+  async getMany(
+    keys: readonly CommerceDocumentKey[],
+    signal?: AbortSignal,
+  ): Promise<Array<CommerceDocumentRecord | null>> {
+    await this.prefetch(keys, signal);
     return keys.map((key) => {
       const document = this.original.get(key.path);
       if (!document) return null;
@@ -316,23 +315,33 @@ export class CommerceUnitOfWork {
     });
   }
 
-  async create(
+  private async stageDocument(
     key: CommerceDocumentKey,
-    data: CommerceDocumentWriteData,
-  ): Promise<CommerceDocumentRecord> {
+    mode: 'create' | 'replace' | 'merge' | 'update',
+    write: DocumentWrite,
+  ): Promise<StoredDocument> {
     this.assertOpen();
+    if (mode === 'update') rejectDeliveryRecoveryUpdates(key, write.metadata);
     const current = await this.loadForMutation(key);
-    if (current) throw new CommerceWriteConflict('already-exists');
-    this.createPaths.add(key.path);
-    const document = this.newDocument(key, data);
-    if (key.kind === 'delivery_order') {
+    if (mode === 'create' && current) throw new CommerceWriteConflict('already-exists');
+    if (mode === 'update' && !current) throw new CommerceWriteConflict('failed-precondition');
+    if (current && mode !== 'update') rejectDeliveryRecoveryUpdates(key, write.metadata);
+    const creating = mode === 'create' || (!current && key.kind === 'delivery_order');
+    const document = prepareDocument(key, current, this.nextDocumentVersion(key, current),
+      this.commitTimestamp, write, creating || mode === 'replace');
+    if (creating && key.kind === 'delivery_order') {
       const receiptRecoveryJson = Object.hasOwn(document.data, 'receiptRecovery') ? JSON.stringify(document.data.receiptRecovery) : null;
       this.recovery.create(key.path, receiptRecoveryJson, this.nowMs);
       delete document.data.receiptRecovery;
-      document.rawData = document.data;
     }
+    if (creating) this.createPaths.add(key.path);
+    if (mode === 'update' && !this.createPaths.has(key.path)) this.existingPaths.add(key.path);
     this.pending.set(key.path, document);
-    return publicRecord(document);
+    return document;
+  }
+
+  async create(key: CommerceDocumentKey, data: CommerceDocumentWriteData): Promise<CommerceDocumentRecord> {
+    return publicRecord(await this.stageDocument(key, 'create', documentWrite(key, data)));
   }
 
   async set(
@@ -340,19 +349,7 @@ export class CommerceUnitOfWork {
     data: CommerceDocumentWriteData,
     options: Readonly<{ merge?: boolean }> = {},
   ): Promise<void> {
-    this.assertOpen();
-    const current = await this.loadForMutation(key);
-    if (key.kind === 'delivery_order' && !current) {
-      await this.create({ ...key, kind: 'delivery_order' }, data);
-      return;
-    }
-    rejectDeliveryRecoveryUpdates(key, data);
-    if (!options.merge) {
-      this.pending.set(key.path, this.replaceDocument(key, current, data));
-      return;
-    }
-    const updates = Object.fromEntries(Object.entries(data)) as Record<string, CommerceUpdateValue>;
-    this.pending.set(key.path, this.patchDocument(key, current, updates, false));
+    await this.stageDocument(key, options.merge ? 'merge' : 'replace', documentWrite(key, data));
   }
 
   previewUpdate(key: CommerceDocumentKey, updates: Readonly<Record<string, CommerceUpdateValue>>): CommerceDocumentRecord {
@@ -363,16 +360,12 @@ export class CommerceUnitOfWork {
     }
     assertDocumentIdentity(current.key, key);
     rejectDeliveryRecoveryUpdates(key, updates);
-    return publicRecord(this.patchDocument(key, current, updates, true));
+    return publicRecord(prepareDocument(key, current, this.nextDocumentVersion(key, current),
+      this.commitTimestamp, documentWrite(key, updates), false));
   }
 
   async update(key: CommerceDocumentKey, updates: Readonly<Record<string, CommerceUpdateValue>>): Promise<void> {
-    this.assertOpen();
-    rejectDeliveryRecoveryUpdates(key, updates);
-    const current = await this.loadForMutation(key);
-    if (!current) throw new CommerceWriteConflict('failed-precondition');
-    if (!this.createPaths.has(key.path)) this.existingPaths.add(key.path);
-    this.pending.set(key.path, this.patchDocument(key, current, updates, true));
+    await this.stageDocument(key, 'update', documentWrite(key, updates));
   }
 
   stagedDocument(key: CommerceDocumentKey): CommerceDocumentRecord {
@@ -436,10 +429,7 @@ export class CommerceUnitOfWork {
     ];
     for (const [path, document] of this.pending) {
       statements.push(commerceDocumentWriteStatement(this.db, path, document, this.original.get(path)));
-      if (document?.key.kind === 'stripe_checkout') {
-        statements.push(stripeCheckoutStateWriteStatement(this.db,
-          stripeCheckoutStateFromDocument(path, document.data, document.version)));
-      }
+      if (document?.checkoutState) statements.push(stripeCheckoutStateWriteStatement(this.db, document.checkoutState));
     }
     for (const state of this.recovery.pending.values()) {
       statements.push(deliveryRecoveryWriteStatement(this.db, state, this.recovery.original.get(state.parentPath) === null));
@@ -660,88 +650,6 @@ export class CommerceUnitOfWork {
     this.writesStarted = true;
     if (this.pending.has(key.path)) return this.pending.get(key.path) || null;
     return this.load(key);
-  }
-
-  private newDocument(key: CommerceDocumentKey, data: CommerceDocumentWriteData): StoredDocument {
-    const now = this.commitTimestamp;
-    const materialized = materializeDocument(data, now);
-    const commitTime = timestampString(now);
-    const version = this.nextDocumentVersion(key, null);
-    return {
-      createTime: commitTime,
-      data: materialized.data,
-      rawData: key.kind === 'stripe_checkout'
-        ? stripeCheckoutDocumentRawData({ documentPath: key.path, data: materialized.data, documentVersion: version,
-          previousRawData: this.original.get(key.path)?.rawData })
-        : materialized.data,
-      key,
-      processedAt: materialized.processedAt,
-      updateTime: commitTime,
-      version,
-    };
-  }
-
-  private replaceDocument(
-    key: CommerceDocumentKey,
-    current: StoredDocument | null,
-    data: CommerceDocumentWriteData,
-  ): StoredDocument {
-    const now = this.commitTimestamp;
-    const materialized = materializeDocument(data, now);
-    const version = this.nextDocumentVersion(key, current);
-    const commitTime = timestampString(now);
-    return {
-      createTime: current?.createTime || commitTime,
-      data: materialized.data,
-      rawData: key.kind === 'stripe_checkout'
-        ? stripeCheckoutDocumentRawData({ documentPath: key.path, data: materialized.data, documentVersion: version,
-          previousRawData: current?.rawData ?? this.original.get(key.path)?.rawData })
-        : materialized.data,
-      key,
-      processedAt: materialized.processedAt,
-      updateTime: commitTime,
-      version,
-    };
-  }
-
-  private patchDocument(
-    key: CommerceDocumentKey,
-    current: StoredDocument | null,
-    updates: Readonly<Record<string, CommerceUpdateValue>>,
-    requireExisting: boolean,
-  ): StoredDocument {
-    if (requireExisting && !current) throw new CommerceWriteConflict('failed-precondition');
-    const now = this.commitTimestamp;
-    const stateOnly = key.kind === 'stripe_checkout' && isStripeCheckoutStateOnlyUpdate(updates);
-    const data = current ? stateOnly ? { ...current.data } : cloneData(current.data) : {};
-    let processedAt = current?.processedAt || null;
-    for (const [fieldPath, update] of Object.entries(updates)) {
-      if (!fieldPath || fieldPath.split('.').some((part) => !part)) {
-        throw new CommerceRepositoryError('invalid-argument', 'Invalid commerce field path.');
-      }
-      const currentValue = dataField(data, fieldPath) as CommerceJsonValue | undefined;
-      const value = materializeUpdate(currentValue, update, now);
-      setDataField(data, fieldPath, value);
-      if (fieldPath === 'processedAt') {
-        processedAt = processedTimestampForUpdate(processedAt, currentValue, update, value, now);
-      }
-    }
-    const version = this.nextDocumentVersion(key, current);
-    const commitTime = timestampString(now);
-    const rawData = key.kind === 'stripe_checkout'
-      ? stripeCheckoutDocumentRawData({ documentPath: key.path, data, documentVersion: version,
-        previousRawData: current?.rawData ?? this.original.get(key.path)?.rawData,
-        reuseRawData: current ? stateOnly ? 'unchanged' : 'if-equal' : undefined })
-      : data;
-    return {
-      createTime: current?.createTime || commitTime,
-      data,
-      rawData,
-      key,
-      processedAt,
-      updateTime: commitTime,
-      version,
-    };
   }
 
   private nextDocumentVersion(key: CommerceDocumentKey, current: StoredDocument | null): number {

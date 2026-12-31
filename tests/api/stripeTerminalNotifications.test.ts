@@ -5,6 +5,9 @@ import {
   prepareStripeCheckoutTerminalNotifications,
 } from '../../cloud/workers/api/src/stripeCheckout/terminalNotifications.ts';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../shared/fulfillmentSources.ts';
+import { commerceKeys } from '../../cloud/workers/api/src/commerceDocumentCodec.ts';
+import { stripeCheckoutStateFromDocument, stripeCheckoutStateMetadata } from '../../shared/stripeCheckoutState.ts';
+import type { CommerceDocumentData } from '../../cloud/workers/api/src/commerceRepositoryTypes.ts';
 import { stripeCheckoutNotificationView } from '../../cloud/workers/api/src/stripeCheckout/readModel.ts';
 
 const DROP_ID = 'card_nft_2';
@@ -28,15 +31,23 @@ function readyOrder() {
   };
 }
 
+function notificationView(checkout: CommerceDocumentData) {
+  return stripeCheckoutNotificationView({
+    key: commerceKeys.stripeCheckout(DROP_ID, SESSION_ID),
+    metadata: stripeCheckoutStateMetadata(checkout),
+    state: stripeCheckoutStateFromDocument(CHECKOUT_PATH, checkout, 1),
+  });
+}
+
 function dependencies(args: {
-  checkout?: Record<string, unknown> | null;
+  checkout?: CommerceDocumentData | null;
   order?: Record<string, unknown> | null;
   createJobId?: () => string;
 } = {}) {
   return {
     loadCheckout: async () => args.checkout === null
       ? null
-      : { path: CHECKOUT_PATH, data: stripeCheckoutNotificationView(args.checkout || { status: 'processing' }) },
+      : { path: CHECKOUT_PATH, data: notificationView(args.checkout || { status: 'processing' }) },
     loadDeliveryOrder: async () => args.order === null ? null : args.order || readyOrder(),
     getDropName: () => 'Card NFT 2',
     ...(args.createJobId ? { createJobId: args.createJobId } : {}),
@@ -56,7 +67,7 @@ test('fulfilled checkout reloads terminal state and prepares exact buyer and shi
         checkoutReads += 1;
         return {
           path: CHECKOUT_PATH,
-          data: stripeCheckoutNotificationView({ status: STRIPE_CHECKOUT_STATUS.FULFILLED, deliveryId: 7 }),
+          data: notificationView({ status: STRIPE_CHECKOUT_STATUS.FULFILLED, deliveryId: 7 }),
         };
       },
       loadDeliveryOrder: async (_dropId, deliveryId) => {
@@ -129,10 +140,11 @@ test('manual-review checkout prepares the existing bounded notification with its
 });
 
 test('nonterminal and unflagged failed checkouts return no notification jobs', async () => {
-  for (const checkout of [
+  const checkouts: CommerceDocumentData[] = [
     { status: STRIPE_CHECKOUT_STATUS.PROCESSING },
     { status: STRIPE_CHECKOUT_STATUS.FULFILLMENT_FAILED, manualRefundReviewRequired: false },
-  ]) {
+  ];
+  for (const checkout of checkouts) {
     const result = await prepareStripeCheckoutTerminalNotifications({
       dropId: DROP_ID,
       sessionId: SESSION_ID,

@@ -8,13 +8,11 @@ import {
 } from '../src/commerceRepository.ts';
 import { commerceTimestamp } from '../src/commerceTransactions.ts';
 import {
-  getStripeCheckout,
-  stripeCheckoutRecord,
-  stripeCheckoutWriteData,
-  updateStripeCheckout,
   validateStripeCheckoutForFulfillment,
   type StripeCheckoutCommerceContext,
 } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutWriteData } from '../src/stripeCheckout/writes.ts';
+import { StripeCheckoutRepository, type StripeCheckoutTransaction } from '../src/stripeCheckout/repository.ts';
 import { StripeCheckoutFulfillmentError } from '../src/stripeCheckout/errors.ts';
 import { createStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.ts';
 import { markStripeCheckoutFulfillmentFulfilled } from '../src/stripeCheckout/store.ts';
@@ -24,26 +22,27 @@ import {
   recordStripeCheckoutReconciliationFailure,
 } from '../src/stripeCheckout/sessionStore.ts';
 
-if (false) {
-  const transaction = { update: async () => {} };
+function checkUpdateTypes(checkouts: StripeCheckoutTransaction) {
   const key = commerceKeys.stripeCheckout('drop', 'session');
   // @ts-expect-error Reconciliation timestamps must not accept strings.
-  void updateStripeCheckout(transaction, key, { fulfillmentQueueReenqueuedAt: 'today' });
+  void checkouts.update(key, { fulfillmentQueueReenqueuedAt: 'today' });
   // @ts-expect-error Reconciliation failures require a string name.
-  void updateStripeCheckout(transaction, key, { lastFulfillmentReconciliationError: { name: 1 } });
+  void checkouts.update(key, { lastFulfillmentReconciliationError: { name: 1 } });
   // @ts-expect-error Checkout mutations must not accept delivery-order keys.
-  void updateStripeCheckout(transaction, commerceKeys.deliveryOrder('drop', '1'), { status: 'fulfilled' });
+  void checkouts.update(commerceKeys.deliveryOrder('drop', '1'), { status: 'fulfilled' });
   // @ts-expect-error Checkout lifecycle fields must be spelled correctly.
-  void updateStripeCheckout(transaction, key, { processingAttempId: 'attempt' });
+  void checkouts.update(key, { processingAttempId: 'attempt' });
   // @ts-expect-error Checkout state must be a supported status.
-  void updateStripeCheckout(transaction, key, { status: 'shipped' });
+  void checkouts.update(key, { status: 'shipped' });
   // @ts-expect-error Numeric identifiers must not accept strings.
-  void updateStripeCheckout(transaction, key, { deliveryId: '123' });
+  void checkouts.update(key, { deliveryId: '123' });
   // @ts-expect-error Increment operations cannot be applied to string fields.
-  void updateStripeCheckout(transaction, key, { processingAttemptId: commerceFieldValue.increment(1) });
+  void checkouts.update(key, { processingAttemptId: commerceFieldValue.increment(1) });
   // @ts-expect-error Plain JSON cannot impersonate a native delete operation.
-  void updateStripeCheckout(transaction, key, { processingAttemptId: { kind: 'delete-field' } });
+  void checkouts.update(key, { processingAttemptId: { kind: 'delete-field' } });
 }
+
+void checkUpdateTypes;
 
 test('checkout reconciliation transitions retain sparse records and unknown fields', async (context) => {
   const harness = createCommerceD1Harness();
@@ -57,22 +56,22 @@ test('checkout reconciliation transitions retain sparse records and unknown fiel
     legacy,
     lastFulfillmentReconciliationError: { name: false },
   } });
-  const initial = await getStripeCheckout(repository, key);
-  assert.equal(initial?.fulfillmentQueueReenqueuedAtMs, undefined);
-  assert.equal(initial?.lastFulfillmentReconciliationError, undefined);
-  assert.equal(initial?.lastFulfillmentReconciliationErrorAtMs, undefined);
+  const initial = await repository.stripeCheckouts.get(key);
+  assert.equal(initial?.state.fulfillmentQueueReenqueuedAt, null);
+  assert.deepEqual(initial?.metadata.lastFulfillmentReconciliationError, { name: false });
+  assert.equal(initial?.state.lastFulfillmentReconciliationErrorAt, null);
   const nowMs = 1_800_000_000_000;
   const commerce = { repository, nowMs };
   await markStripeCheckoutReenqueued(commerce, identity);
   await recordStripeCheckoutReconciliationFailure({ ...commerce, nowMs: nowMs + 10 }, identity,
     { name: 'RetryError', message: 'retry later' });
-  const checkout = await getStripeCheckout(repository, key);
-  assert.equal(checkout?.fulfillmentQueueReenqueuedAtMs, nowMs);
-  assert.equal(checkout?.lastFulfillmentReconciliationErrorAtMs, nowMs + 10);
-  assert.deepEqual(checkout?.lastFulfillmentReconciliationError, { name: 'RetryError', message: 'retry later' });
-  assert.deepEqual(checkout?.fields.legacy, legacy);
-  assert.equal(checkout?.fields.updatedAt, nowMs + 10);
-  assert.equal(checkout?.status, 'created');
+  const checkout = await repository.stripeCheckouts.get(key);
+  assert.equal(checkout?.state.fulfillmentQueueReenqueuedAt, nowMs);
+  assert.equal(checkout?.state.lastFulfillmentReconciliationErrorAt, nowMs + 10);
+  assert.deepEqual(checkout?.metadata.lastFulfillmentReconciliationError, { name: 'RetryError', message: 'retry later' });
+  assert.deepEqual(checkout?.metadata.legacy, legacy);
+  assert.equal(checkout?.state.updatedAt, nowMs + 10);
+  assert.equal(checkout?.state.status, 'created');
   await assert.rejects(markStripeCheckoutReenqueued(commerce, { ...identity, sessionId: 'missing' }),
     (error: unknown) => error instanceof CommerceWriteConflict && error.code === 'failed-precondition');
 });
@@ -82,7 +81,7 @@ test('typed checkout reads preserve sparse lifecycle records and historical meta
   context.after(() => harness.database.close());
   const repository = new D1CommerceRepository(harness.db);
   const key = commerceKeys.stripeCheckout('drop', 'session');
-  assert.equal(await getStripeCheckout(repository, key), null);
+  assert.equal(await repository.stripeCheckouts.get(key), null);
   seedCommerceDocument(harness, {
     key,
     data: {
@@ -91,19 +90,53 @@ test('typed checkout reads preserve sparse lifecycle records and historical meta
       historicalField: { retained: true },
     },
   });
-  const checkout = await getStripeCheckout(repository, key);
+  const checkout = await repository.stripeCheckouts.get(key);
   assert.ok(checkout);
-  assert.equal(checkout.status, 'created');
-  assert.equal(checkout.processingAttemptId, '');
-  assert.equal(checkout.processingLeaseExpiresAtMs, undefined);
-  assert.equal(checkout.processingStartedAtMs, 1_800_000_000_000);
-  assert.deepEqual(checkout.fields.historicalField, { retained: true });
+  assert.equal(checkout.state.status, 'created');
+  assert.equal(checkout.state.processingAttemptId, null);
+  assert.equal(checkout.state.processingLeaseExpiresAt, null);
+  assert.equal(checkout.state.processingStartedAt, 1_800_000_000_000);
+  assert.deepEqual(checkout.metadata.historicalField, { retained: true });
   await repository.run(1_800_000_000_100, async (unit) => {
-    assert.deepEqual(await getStripeCheckout(unit, key), checkout);
-    await updateStripeCheckout(unit, key, { status: 'processing', processingAttemptId: 'current' });
+    assert.deepEqual(await unit.stripeCheckouts.get(key), checkout);
+    await unit.stripeCheckouts.update(key, { status: 'processing', processingAttemptId: 'current' });
   });
-  assert.equal((await getStripeCheckout(repository, key))?.processingAttemptId, 'current');
+  assert.equal((await repository.stripeCheckouts.get(key))?.state.processingAttemptId, 'current');
   assert.deepEqual((await repository.get(key))?.data.historicalField, { retained: true });
+});
+
+test('typed and generic reads share a checkout snapshot without leaking mutations or rewriting metadata', async context => {
+  const writes: string[] = [];
+  const harness = createCommerceD1Harness({
+    observeStatement: ({ method, sql }) => { if (method === 'run') writes.push(sql); },
+  });
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const key = commerceKeys.stripeCheckout('drop', 'session');
+  const data = { status: 'processing', processingAttemptId: 'old', historical: { keep: true } };
+  seedCommerceDocument(harness, { key, data });
+  writes.length = 0;
+  await repository.run(1_800_000_000_000, async unit => {
+    const checkout = await unit.stripeCheckouts.get(key);
+    assert.ok(checkout);
+    assert.ok(Object.isFrozen(checkout.state));
+    assert.deepEqual(checkout.metadata, { historical: { keep: true } });
+    assert.ok(typeof checkout.metadata.historical === 'object' && checkout.metadata.historical);
+    Object.assign(checkout.metadata.historical, { keep: false });
+    assert.deepEqual((await unit.get(key))?.data, data);
+    await unit.stripeCheckouts.update(key, { processingAttemptId: commerceFieldValue.delete() });
+    await unit.stripeCheckouts.update(key, { processingAttemptCount: commerceFieldValue.increment(1) });
+    await assert.rejects(unit.stripeCheckouts.get(key), /reads must precede writes/);
+  });
+  const parentWrites = writes.filter(sql => /(?:INSERT INTO|UPDATE) commerce_documents\b/.test(sql));
+  assert.equal(parentWrites.length, 1);
+  assert.doesNotMatch(parentWrites[0], /document_json/);
+  const checkout = await repository.stripeCheckouts.get(key);
+  assert.equal(checkout?.state.documentVersion, 3);
+  assert.equal(checkout?.state.processingAttemptId, null);
+  assert.deepEqual((await repository.get(key))?.data, {
+    status: 'processing', processingAttemptCount: 1, historical: { keep: true },
+  });
 });
 
 test('typed checkout persistence rejects malformed operational state without changing the record', async (context) => {
@@ -142,7 +175,7 @@ test('validated checkout reads reuse contract normalization and reject mismatche
       status: 'fulfillment_pending',
     },
   });
-  const checkout = await getStripeCheckout(repository, key);
+  const checkout = await repository.stripeCheckouts.get(key);
   assert.ok(checkout);
   const validated = validateStripeCheckoutForFulfillment(checkout, { dropId: 'drop', sessionId: 'cs_session' });
   assert.deepEqual(validated, {
@@ -158,9 +191,12 @@ test('validated checkout reads reuse contract normalization and reject mismatche
     () => validateStripeCheckoutForFulfillment(checkout, { dropId: 'other', sessionId: 'cs_session' }),
     (error: unknown) => error instanceof StripeCheckoutFulfillmentError && error.code === 'failed-precondition',
   );
-  const stored = await repository.get(key);
-  assert.throws(
-    () => stripeCheckoutRecord(commerceKeys.stripeCheckout('drop', 'other'), stored),
+  const reader = new StripeCheckoutRepository(async () => ({
+    key, data: checkout.metadata, checkoutState: checkout.state, version: checkout.state.documentVersion,
+    createTime: '', updateTime: '', processedAt: null,
+  }), async () => assert.fail('Unexpected query'));
+  await assert.rejects(
+    reader.get(commerceKeys.stripeCheckout('drop', 'other')),
     /Invalid Stripe checkout document identity/,
   );
 });
@@ -254,7 +290,7 @@ test('Stripe checkout retries aborted commits with a fresh clock and processing-
   const commerce: StripeCheckoutCommerceContext = {
     nowMs: () => nowMs + clockCalls++,
     repository: {
-      get: repository.get.bind(repository),
+      stripeCheckouts: repository.stripeCheckouts, get: repository.get.bind(repository),
       notificationOutbox: repository.notificationOutbox,
       run: (now, operation) => repository.run(now, async (unit) => {
         operationTimes.push(now);
@@ -290,7 +326,7 @@ test('Stripe checkout missing-document updates surface failed preconditions with
   const commerce: StripeCheckoutCommerceContext = {
     nowMs: () => 1_800_000_000_000,
     repository: {
-      get: repository.get.bind(repository),
+      stripeCheckouts: repository.stripeCheckouts, get: repository.get.bind(repository),
       notificationOutbox: repository.notificationOutbox,
       run: (now, operation) => {
         attempts += 1;

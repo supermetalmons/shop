@@ -17,7 +17,7 @@ import { handleStripeCheckoutSession } from '../src/stripeCheckout.ts';
 import { processStripeCheckoutFulfillmentJob } from '../src/stripeCheckoutFulfillment.ts';
 import { reconcileStaleStripeFulfillments, STRIPE_FULFILLMENT_REQUEUE_AFTER_MS } from '../src/stripeCheckoutReconciliation.ts';
 import { processDmxStripeCheckoutFulfillment } from '../src/stripeCheckout/dmxFulfillment.ts';
-import { stripeCheckoutJsonObject } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutJsonObject } from '../src/stripeCheckout/writes.ts';
 import { StripeCheckoutFulfillmentError, StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import { stripeClientForKey } from '../src/stripeCheckout/provider.ts';
 import { applyStripeCheckoutWebhook } from '../src/stripeCheckout/sessionStore.ts';

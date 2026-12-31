@@ -1,3 +1,4 @@
+import type { StripeCheckoutStatus } from '../../../../../shared/stripeCheckoutState.js';
 import {
   normalizeStripeCheckoutIdentity,
   type StripeCheckoutIdentity,
@@ -7,16 +8,11 @@ import {
   manualReviewCheckoutFromRecord,
 } from '../../../../../shared/fulfillmentReadModel.js';
 import type { CommerceDocumentRecord } from '../commerceRepository.js';
-import { isRecord } from '../dataAccess.js';
+import type { StripeCheckoutSnapshot } from './repository.js';
 import { toMillisMaybe } from '../time.js';
 
-export type StripeCheckoutTerminalState = {
-  status?: string;
-  manualRefundReviewRequired?: boolean;
-};
-
 export type StripeCheckoutNotificationView = {
-  status: string;
+  status: StripeCheckoutStatus;
   manualRefundReviewRequired: boolean;
   deliveryId: number | undefined;
   identity: StripeCheckoutIdentity | null;
@@ -34,10 +30,9 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-export function stripeCheckoutNotificationView(value: unknown): StripeCheckoutNotificationView {
-  const fields = isRecord(value) ? value : {};
+export function stripeCheckoutNotificationView({ metadata: fields, state }: StripeCheckoutSnapshot): StripeCheckoutNotificationView {
   return {
-    status: typeof fields.status === 'string' ? fields.status : '',
+    status: state.status,
     manualRefundReviewRequired: fields.manualRefundReviewRequired === true,
     get deliveryId() {
       const deliveryId = Number(fields.deliveryId);
@@ -52,7 +47,7 @@ export function stripeCheckoutNotificationView(value: unknown): StripeCheckoutNo
     lastFulfillmentError: fields.lastFulfillmentError,
     get createdAtMs() { return toMillisMaybe(fields.createdAt); },
     get fulfillmentRequestedAtMs() { return toMillisMaybe(fields.fulfillmentRequestedAt); },
-    get processingStartedAtMs() { return toMillisMaybe(fields.processingStartedAt); },
+    processingStartedAtMs: state.processingStartedAt || undefined,
     get failedAtMs() { return toMillisMaybe(fields.failedAt); },
   };
 }

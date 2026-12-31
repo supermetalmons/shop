@@ -24,7 +24,6 @@ import {
   deliveryRecoveryStateQuery,
   deliveryRecoveryPageQuery,
   type DeliveryRecoveryPageQuery,
-  dmxCheckoutsQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
   fulfillmentFigureInputsQuery,
@@ -40,7 +39,7 @@ import {
   type ManualReviewCheckoutsQueryArgs,
 } from './commerceQueries.js';
 import {
-  assertDocumentIdentity, commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
+  commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
 } from './commerceDocumentCodec.js';
 import {
   parseReadyNotificationCandidate, parseStripeCheckoutRequeueCandidate, parseStripeTerminalNotificationCandidate,
@@ -68,6 +67,7 @@ import {
   unavailableCommerce,
   unavailableCommerceData,
 } from './commerceRepositorySupport.js';
+import { StripeCheckoutRepository } from './stripeCheckout/repository.js';
 import { CommerceUnitOfWork } from './commerceUnitOfWork.js';
 import { PackStatusOutboxRepository } from './packStatusOutboxRepository.js';
 import {
@@ -90,6 +90,10 @@ function parseFigureField(value: unknown): unknown {
 }
 
 export class D1CommerceRepository {
+  readonly stripeCheckouts = new StripeCheckoutRepository(
+    key => this.readDocument(key),
+    query => this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true),
+  );
   readonly notificationOutbox: NotificationOutboxRepository;
   readonly packStatusOutbox: PackStatusOutboxRepository;
 
@@ -133,18 +137,7 @@ export class D1CommerceRepository {
     return result.results[0] ? publicRecord(parseRow(result.results[0])) : null;
   }
 
-  async getStripeCheckoutOperation(dropId: string, owner: string, operationId: string): Promise<CommerceDocumentRecord | null> {
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
-      FROM commerce_documents INDEXED BY commerce_stripe_checkout_operation
-      WHERE document_kind = 'stripe_checkout' AND owner = ? AND drop_id = ?
-        AND json_extract(document_json, '$.operationId') = ? LIMIT 2`).bind(owner, dropId, operationId), false, true);
-    if (result.results.length > 1) throw unavailableCommerceData();
-    return result.results[0] ? publicRecord(parseRow(result.results[0])) : null;
-  }
-
-  async get(
-    key: CommerceDocumentKey,
-  ): Promise<CommerceDocumentRecord | null> {
+  private async readDocument(key: CommerceDocumentKey) {
     const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
       FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
       WHERE authority.singleton = 1 AND authority.authority_state = 'd1' AND document_path = ?
@@ -156,7 +149,12 @@ export class D1CommerceRepository {
       document.key.dropId !== key.dropId ||
       document.key.documentId !== key.documentId
     )) throw new CommerceRepositoryError('internal', 'Commerce document identity mismatch.');
-    return document ? publicRecord(document) : null;
+    return document;
+  }
+
+  async get(key: CommerceDocumentKey): Promise<CommerceDocumentRecord | null> {
+    const document = await this.readDocument(key);
+    return document && publicRecord(document);
   }
 
   async getMany(keys: readonly CommerceDocumentKey[]): Promise<Array<CommerceDocumentRecord | null>> {
@@ -172,32 +170,6 @@ export class D1CommerceRepository {
       const document = documents.get(key.path);
       return document ? publicRecord(document) : null;
     });
-  }
-
-  async getDmxCheckouts(args: { dropId: string; owner: string; sessionIds: readonly string[]; history: boolean }) {
-    if (!args.sessionIds.length) return [];
-    if (args.sessionIds.length > MAX_SHIPMENT_PAGE_LIMIT) throw new CommerceRepositoryError('invalid-argument', 'Too many DMX sessions.');
-    const keys = args.sessionIds.map(id => commerceKeys.stripeCheckout(args.dropId, id));
-    const byPath = documentKeysByPath(keys);
-    const query = dmxCheckoutsQuery(deliveryOwner(args.owner), [...byPath.keys()]);
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
-    reportInefficientQuery('dmx-checkouts', 'stripe_checkout', result, result.results.length);
-    const documents = new Map<string, CommerceDocumentRecord & { conflictingShipments: boolean }>();
-    for (const row of result.results) {
-      if (row.conflicting_shipments !== 0 && row.conflicting_shipments !== 1) throw unavailableCommerceData();
-      let document;
-      try {
-        document = parseRow(row);
-      } catch (error) {
-        if (args.history && error instanceof CommerceRepositoryError) continue;
-        throw error;
-      }
-      const key = byPath.get(document.key.path);
-      if (!key || documents.has(key.path)) throw unavailableCommerceData();
-      assertDocumentIdentity(document.key, key);
-      documents.set(key.path, { ...publicRecord(document), conflictingShipments: row.conflicting_shipments === 1 });
-    }
-    return keys.map(key => documents.get(key.path) ?? null);
   }
 
   async queryShipmentHistoryPage(args: {

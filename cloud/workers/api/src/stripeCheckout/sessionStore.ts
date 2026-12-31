@@ -12,21 +12,9 @@ import {
   type CommerceDocumentKey,
 } from '../commerceRepository.js';
 import { runCommerceTransaction, type CommerceTransactionTarget } from '../commerceTransactions.js';
-import {
-  getStripeCheckout,
-  stripeCheckoutWriteData,
-  updateStripeCheckout,
-  updateStripeCheckoutWebhook,
-  type StripeReconciliationFailure,
-} from './commerce.js';
+import type { StripeCheckoutCreate, StripeReconciliationFailure } from './repository.js';
 
 type StripeCheckoutIdentity = { dropId: string; sessionId: string };
-type WithoutTimestamps<T> = T extends unknown ? Omit<T, 'createdAt' | 'updatedAt'> & {
-  createdAt?: never;
-  updatedAt?: never;
-} : never;
-
-export type StripeCheckoutCreate = WithoutTimestamps<StripeCheckoutCreatedDocument>;
 
 export function stripeCheckoutCreateInput(document: StripeCheckoutCreatedDocument): StripeCheckoutCreate {
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...fields } = document;
@@ -47,20 +35,16 @@ export function createStripeCheckoutDocument(
   document: StripeCheckoutCreate,
 ): Promise<void> {
   return runCommerceTransaction(commerce, async (transaction) => {
-    const existing = await getStripeCheckout(transaction, key);
+    const existing = await transaction.stripeCheckouts.get(key);
     if (existing) {
       if (
-        existing.identity.operationId === document.operationId &&
-        existing.identity.sessionId === document.sessionId &&
-        existing.identity.dropId === document.dropId
+        existing.metadata.operationId === document.operationId &&
+        existing.metadata.sessionId === document.sessionId &&
+        existing.metadata.dropId === document.dropId
       ) return;
       throw new StripeCheckoutSessionError('failed-precondition', 'Stripe checkout operation conflicts with an existing session.');
     }
-    await transaction.create(key, stripeCheckoutWriteData({
-      ...document,
-      createdAt: commerceFieldValue.serverTimestamp(),
-      updatedAt: commerceFieldValue.serverTimestamp(),
-    }));
+    await transaction.stripeCheckouts.create(key, document);
   }, { shouldRetry: (error) => error.code === 'aborted' });
 }
 
@@ -70,10 +54,10 @@ export function applyStripeCheckoutWebhook(
 ): Promise<Pick<StripeWebhookTransition, 'outcome' | 'deliveryId'>> {
   const key = commerceKeys.stripeCheckout(action.dropId, action.sessionId);
   return runCommerceTransaction(commerce, async transaction => {
-    const document = await transaction.get(key);
+    const document = await transaction.stripeCheckouts.get(key);
     if (!document) throw new Error('Stripe checkout session was not created by this app');
-    const { value, update } = stripeFulfillmentTransitions.webhook(document.data, action);
-    await updateStripeCheckoutWebhook(transaction, key, update);
+    const { value, update } = stripeFulfillmentTransitions.webhook(document, action);
+    await transaction.stripeCheckouts.applyWebhook(key, update);
     return value;
   });
 }
@@ -82,8 +66,7 @@ export function markStripeCheckoutReenqueued(
   commerce: CommerceTransactionTarget,
   identity: StripeCheckoutIdentity,
 ): Promise<void> {
-  return runCommerceTransaction(commerce, (transaction) => updateStripeCheckout(
-    transaction,
+  return runCommerceTransaction(commerce, (transaction) => transaction.stripeCheckouts.update(
     commerceKeys.stripeCheckout(identity.dropId, identity.sessionId),
     {
       fulfillmentQueueReenqueuedAt: commerceFieldValue.serverTimestamp(),
@@ -97,8 +80,7 @@ export function recordStripeCheckoutReconciliationFailure(
   identity: StripeCheckoutIdentity,
   failure: StripeReconciliationFailure,
 ): Promise<void> {
-  return runCommerceTransaction(commerce, (transaction) => updateStripeCheckout(
-    transaction,
+  return runCommerceTransaction(commerce, (transaction) => transaction.stripeCheckouts.update(
     commerceKeys.stripeCheckout(identity.dropId, identity.sessionId),
     {
       lastFulfillmentReconciliationError: failure,

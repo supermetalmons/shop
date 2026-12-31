@@ -1,19 +1,17 @@
 import { commerceFieldValue, commerceKeys, type CommerceUnitOfWork } from '../src/commerceRepository.js';
-import { updateStripeCheckoutWebhook, type StripeCheckoutRecord } from '../src/stripeCheckout/commerce.js';
-import {
-  createStripeCheckoutDocument,
-  type StripeCheckoutCreate,
-} from '../src/stripeCheckout/sessionStore.js';
+import type { StripeCheckoutSnapshot, StripeCheckoutCreate } from '../src/stripeCheckout/repository.js';
+import { stripeCheckoutNotificationView } from '../src/stripeCheckout/readModel.js';
+import { createStripeCheckoutDocument } from '../src/stripeCheckout/sessionStore.js';
 
 function checkoutTypeContracts(
   commerce: Parameters<typeof createStripeCheckoutDocument>[0],
   transaction: CommerceUnitOfWork,
   create: StripeCheckoutCreate,
-  checkout: StripeCheckoutRecord,
+  checkout: StripeCheckoutSnapshot,
 ): void {
   const key = commerceKeys.stripeCheckout('drop', 'cs_session');
   void createStripeCheckoutDocument(commerce, key, create);
-  void updateStripeCheckoutWebhook(transaction, key, {
+  void transaction.stripeCheckouts.applyWebhook(key, {
     lastStripeWebhookEventId: 'evt_paid',
     stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt_paid'),
     updatedAt: commerceFieldValue.serverTimestamp(),
@@ -29,15 +27,15 @@ function checkoutTypeContracts(
   // @ts-expect-error A new checkout cannot start fulfilled.
   void createStripeCheckoutDocument(commerce, key, { ...create, status: 'fulfilled' });
   // @ts-expect-error Webhook changes cannot target a delivery order.
-  void updateStripeCheckoutWebhook(transaction, commerceKeys.deliveryOrder('drop', '1'), { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt') });
+  void transaction.stripeCheckouts.applyWebhook(commerceKeys.deliveryOrder('drop', '1'), { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt') });
   // @ts-expect-error Webhook patches reject unknown checkout field names.
-  void updateStripeCheckoutWebhook(transaction, key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), fulfilmentRequestedAt: 1 });
+  void transaction.stripeCheckouts.applyWebhook(key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), fulfilmentRequestedAt: 1 });
   // @ts-expect-error Webhook timestamp fields require native server timestamps.
-  void updateStripeCheckoutWebhook(transaction, key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), updatedAt: 1 });
+  void transaction.stripeCheckouts.applyWebhook(key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), updatedAt: 1 });
   // @ts-expect-error Webhook reset fields accept only native delete transforms.
-  void updateStripeCheckoutWebhook(transaction, key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), processingAttemptId: 'another-attempt' });
+  void transaction.stripeCheckouts.applyWebhook(key, { lastStripeWebhookEventId: 'evt', stripeWebhookEventIds: commerceFieldValue.arrayUnion('evt'), processingAttemptId: 'another-attempt' });
   // @ts-expect-error Notification views do not expose arbitrary persisted fields.
-  void checkout.notification.historicalField;
+  void stripeCheckoutNotificationView(checkout).historicalField;
 }
 
 void checkoutTypeContracts;

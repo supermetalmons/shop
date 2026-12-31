@@ -198,7 +198,8 @@ test('guest shipment history pages only its own DMX orders and rejects other sco
     {...f.env, COMMERCE_DB: commerce.db}, {}, {
       nowMs: () => NOW,
       createRepository: () => ({queryShipmentHistoryPage: async () => page,
-        getDmxCheckouts: async () => assert.fail('Unexpected checkout lookup'), getMany: async () => assert.fail('Unexpected delivery lookup')}),
+        stripeCheckouts: { getDmxCheckouts: async () => assert.fail('Unexpected checkout lookup') },
+        getMany: async () => assert.fail('Unexpected delivery lookup')}),
     });
   assert.equal(wrongNetwork.response.status, 500);
   assert.deepEqual(await wrongNetwork.response.json(), {ok: false, error: {code: 'internal', message: 'Profile request failed.'}});

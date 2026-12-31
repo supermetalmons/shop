@@ -6,7 +6,8 @@ import {
   StripeCheckoutSessionError,
 } from '../../../../shared/stripeCheckoutSession.ts';
 import { CommerceWriteConflict, commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
-import { getStripeCheckout, stripeCheckoutJsonObject, type StripeCheckoutCommerceContext } from '../src/stripeCheckout/commerce.ts';
+import { stripeCheckoutJsonObject } from '../src/stripeCheckout/writes.ts';
+import type { StripeCheckoutCommerceContext } from '../src/stripeCheckout/commerce.ts';
 import {
   createStripeCheckoutDocument,
   stripeCheckoutCreateInput,
@@ -78,6 +79,26 @@ test('checkout creation retains an advanced same-operation record and rejects co
   assert.deepEqual(await repository.get(CHECKOUT_KEY), advanced);
 });
 
+test('creation routes lifecycle fields to the state row and keeps the transaction timestamps', async context => {
+  const { repository, commerce } = fixture(context);
+  const input = {
+    ...stripeCheckoutCreateInput(buildStripeCheckoutDocument({
+      ...createStripeCheckoutIdentity('store-subject'), dropId: 'drop', sessionId: 'cs_store',
+      unitAmountCents: 100, createdAt: 0, updatedAt: 0,
+    })),
+    processingAttemptCount: 0,
+  };
+  await createStripeCheckoutDocument(commerce, CHECKOUT_KEY, input);
+  const checkout = await repository.stripeCheckouts.get(CHECKOUT_KEY);
+  assert.ok(checkout);
+  assert.equal(checkout.metadata.createdAt, NOW_MS);
+  assert.equal(checkout.state.updatedAt, NOW_MS);
+  assert.equal(checkout.state.processingAttemptCount, 0);
+  for (const field of ['status', 'updatedAt', 'processingAttemptCount']) {
+    assert.equal(Object.hasOwn(checkout.metadata, field), false);
+  }
+});
+
 test('reconciliation domain writes preserve checkout state and historical fields', async (context) => {
   const { harness, repository, commerce } = fixture(context);
   seedCommerceDocument(harness, {
@@ -111,8 +132,8 @@ test('duplicate creation and active lease reads do not coerce unrelated historic
     deliveryId: { toString: false, valueOf: false },
   };
   seedCommerceDocument(harness, { key: CHECKOUT_KEY, data: stripeCheckoutJsonObject(stored) });
-  const checkout = await getStripeCheckout(repository, CHECKOUT_KEY);
-  assert.equal(checkout?.processingAttemptId, 'current');
+  const checkout = await repository.stripeCheckouts.get(CHECKOUT_KEY);
+  assert.equal(checkout?.state.processingAttemptId, 'current');
   await createStripeCheckoutDocument(commerce, CHECKOUT_KEY, document);
   assert.deepEqual(await startStripeCheckoutFulfillmentDocument({
     commerce, checkoutKey: CHECKOUT_KEY, dropId: 'drop', sessionId: 'cs_store', nowMs: NOW_MS,
@@ -183,7 +204,7 @@ test('atomic publication retries recheck the lease before creating order, marker
   const commerce: StripeCheckoutCommerceContext = {
     nowMs: () => NOW_MS,
     repository: {
-      get: repository.get.bind(repository),
+      stripeCheckouts: repository.stripeCheckouts, get: repository.get.bind(repository),
       notificationOutbox: repository.notificationOutbox,
       run: (now, operation) => repository.run(now, async (transaction) => {
         attempts += 1;

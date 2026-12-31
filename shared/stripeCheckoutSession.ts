@@ -4,6 +4,7 @@ import type { DecodedBoxMinterConfigData } from './boxMinterConfigCodec.ts';
 import { committedDropConfigMismatch, type CommittedDropConfig } from './committedDropConfig.ts';
 import type { MintSelectionConfig } from './deploymentCore.ts';
 import type { DeploymentDropProjectionCore } from './deploymentProjection.ts';
+import { STRIPE_CHECKOUT_STATUS } from './stripeCheckoutStatus.ts';
 import { DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
   type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
 import {
@@ -51,13 +52,7 @@ export type StripeCheckoutAllowedCountry =
   | typeof STRIPE_CHECKOUT_DEFAULT_SHIPPING_COUNTRIES[number]
   | typeof STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES[number];
 
-export const STRIPE_CHECKOUT_STATUS = {
-  CREATED: 'created',
-  FULFILLED: 'fulfilled',
-  PROCESSING: 'processing',
-  FULFILLMENT_PENDING: 'fulfillment_pending',
-  FULFILLMENT_FAILED: 'fulfillment_failed',
-} as const;
+export { STRIPE_CHECKOUT_STATUS };
 
 const DEFAULT_STRIPE_RETURN_URL = 'https://mons.shop';
 const STRIPE_PRODUCT_TAX_CODE_RE = /^txcd_\d{8}$/;
