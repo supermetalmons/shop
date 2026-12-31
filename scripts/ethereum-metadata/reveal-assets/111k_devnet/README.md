@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v28` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v29` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | `image` | `animation_url` | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 9,375 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 95,770 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 7,365 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 97,780 | `paintings/{id}.png` | — | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,687 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
@@ -23,7 +23,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–9,375 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–7,365 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -71,7 +71,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v29
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v30
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -132,8 +132,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v27 > .cache/111k-v27.json
-gzip -dc releases/111k-catalog-v27/manifest.json.gz | cmp .cache/111k-v27.json -
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v28 > .cache/111k-v28.json
+gzip -dc releases/111k-catalog-v28/manifest.json.gz | cmp .cache/111k-v28.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -285,7 +285,7 @@ changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v28` catalog revision.
+Storage format version 2 is distinct from the `111k-v29` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -421,7 +421,17 @@ added 2,111 paintings from *Micro-horses? and Friends: Gallop to the End Of The 
 by gremlins2movie. It made 300 eggs ready for signed holder claims and added
 1,811 paintings to the future crate pool.
 
-Existing deployments retain access to catalogs v5 through v27 until their own catalog updates activate.
+The [v29 mainnet release](../../../../releases/111k-catalog-v29/README.md)
+added 2,010 paintings. It made 744 eggs ready for signed holder claims
+and added 1,266 paintings to the future crate pool.
+
+| Collection block | Artist | Ready eggs | Future crates |
+| --- | --- | ---: | ---: |
+| Drifess Story | meinong | 400 | 933 |
+| Elite Conspiracy 2 | evil biscuit | 333 | 333 |
+| super metal lands | meinong, supermetalxbosch | 11 | 0 |
+
+Existing deployments retain access to catalogs v5 through v28 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

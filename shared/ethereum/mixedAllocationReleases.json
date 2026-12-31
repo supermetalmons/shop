@@ -686,5 +686,53 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-drifess-elite-lands-v29-20261231",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "2bbd0cd78cbbf4b441288c2c8014b23790cd386ca8f78657a38f57cd1d58813c",
+    "predecessor": {
+      "catalogVersion": "111k-v28",
+      "manifestSha256": "618a563dcc6c4d1691f76d903ec5b87494f331e1d38e79d1bb9e9d3d6f9d632b"
+    },
+    "target": {
+      "catalogVersion": "111k-v29",
+      "manifestSha256": "173b8908bbf62bd594768c2c916ed14ddd4ad9e8d7f18c7411b542c2a9dcd5b9"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "61150dc9035926bd8bfa42d383e066e24f1ca905ac7c29a9cd78b4580b9e5815",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Drifess Story",
+        "firstId": 95771,
+        "lastId": 97103,
+        "ownerCount": 400,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Elite Conspiracy 2",
+        "firstId": 97104,
+        "lastId": 97769,
+        "ownerCount": 333,
+        "pool": "quota-1"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "super metal lands",
+        "firstId": 97770,
+        "lastId": 97780,
+        "ownerCount": 11,
+        "pool": "quota-2"
+      }
+    ]
   }
 ]

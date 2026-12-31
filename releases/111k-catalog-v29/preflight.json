@@ -1,0 +1,103 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-drifess-elite-lands-v29-20261231",
+  "definitionSha256": "2104d6c6b8bd79b332bcbed6cc8bb0b40547e00c62343b216291b900a3c4439f",
+  "packageSha256": "d2272b6c6abcd9dfadb931539688df72655e82116faf20f86a94986dfa5ad947",
+  "sourceSha256": "2bbd0cd78cbbf4b441288c2c8014b23790cd386ca8f78657a38f57cd1d58813c",
+  "predecessor": {
+    "catalogVersion": "111k-v28",
+    "manifestSha256": "618a563dcc6c4d1691f76d903ec5b87494f331e1d38e79d1bb9e9d3d6f9d632b"
+  },
+  "target": {
+    "catalogVersion": "111k-v29",
+    "manifestSha256": "173b8908bbf62bd594768c2c916ed14ddd4ad9e8d7f18c7411b542c2a9dcd5b9"
+  },
+  "preassignedCount": 744,
+  "totalCount": 2010,
+  "ordinaryCount": 0,
+  "readyCount": 744,
+  "futureCount": 1266,
+  "originalRevision": 69,
+  "sourceCatalogRevision": 21,
+  "observationUntilMs": 1798757612498,
+  "collectionBlocksFileSha256": "5f924151350f5aec876c8ce40cefdf667a9601ec7a72e2b1a374f400024fccf5",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "582f408db91c09056ed3ebbf28e4a2056e2f022a5eef22417b7c74c6eee0cf11",
+      "families": [
+        "paintings"
+      ],
+      "rows": 166760
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "2104d6c6b8bd79b332bcbed6cc8bb0b40547e00c62343b216291b900a3c4439f",
+    "checkedAt": "2026-12-31T22:16:56.842Z",
+    "traitSources": 2010,
+    "mediaObjects": 2010
+  },
+  "applyMedia": {
+    "definitionSha256": "2104d6c6b8bd79b332bcbed6cc8bb0b40547e00c62343b216291b900a3c4439f",
+    "checkedAt": "2026-12-31T22:19:23.117Z",
+    "traitSources": 2010,
+    "mediaObjects": 2010
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 2010,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "png": 2010
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "Drifess Story",
+        "added": 1333,
+        "credits": [
+          {
+            "artists": [
+              "meinong"
+            ],
+            "count": 1333
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "Elite Conspiracy 2",
+        "added": 666,
+        "credits": [
+          {
+            "artists": [
+              "evil biscuit"
+            ],
+            "count": 666
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "super metal lands",
+        "added": 11,
+        "credits": [
+          {
+            "artists": [
+              "meinong",
+              "supermetalxbosch"
+            ],
+            "count": 11
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "39742742d014d04c253e1523dec3af588ab3795bd766da8e0ab26c8c43a66e87"
+  }
+}
