@@ -3,6 +3,7 @@ import {
   resolveMedianFrameInterval,
   resolveAdaptiveSlowFrameThreshold,
 } from '../lib/adaptiveFrameRate';
+import type { WebGLRuntime } from '../lib/webglRuntime';
 import type { ClearCardThreeViewerProps } from './types';
 
 const INTERACTION_FRAME_INTERVAL_MS = 1_000 / 30;
@@ -13,7 +14,7 @@ const DISPLAY_CADENCE_SAMPLE_SIZE = 8;
 const DISPLAY_CADENCE_MAX_ATTEMPTS = 24;
 const DISPLAY_CADENCE_MAX_INTERVAL_MS = 100;
 
-export function createClearCardFrameLoop(options: {
+export function createClearCardFrameLoop(runtime: WebGLRuntime, options: {
   interactionFrameRateMode: NonNullable<ClearCardThreeViewerProps['interactionFrameRateMode']>;
   canRequestRender: () => boolean;
   canRender: () => boolean;
@@ -22,10 +23,12 @@ export function createClearCardFrameLoop(options: {
   onIdle: () => void;
 }) {
   const { interactionFrameRateMode } = options;
-  let disposed = false;
-  let initializationFrameId: number | null = null;
-  let frameId: number | null = null;
-  let displayCadenceFrameId: number | null = null;
+  const { signal } = runtime;
+  const frame = runtime.frame(renderFrame);
+  const cadence = runtime.frame(sampleDisplayCadence);
+  let previousFrameTime: number | null = null;
+  const frameIntervals: number[] = [];
+  let attemptCount = 0;
   let lastFrameTime = 0;
   let lastInteractionFrameTime = 0;
   let interactionActive = false;
@@ -37,14 +40,8 @@ export function createClearCardFrameLoop(options: {
   let displayFrameIntervalMs = 1_000 / 60;
   let adaptiveFrameRateMonitor = createAdaptiveFrameRateMonitor();
 
-  const renderFrame = (now: number) => {
-    frameId = null;
-    if (
-      disposed ||
-      !options.canRender()
-    ) {
-      return;
-    }
+  function renderFrame(now: number) {
+    if (!options.canRender()) return;
     if (interactionThrottleReleasePending && !options.isSnapBackActive()) {
       interactionThrottleReleasePending = false;
       interactionActive = false;
@@ -57,7 +54,7 @@ export function createClearCardFrameLoop(options: {
       lastInteractionFrameTime > 0 &&
       now - lastInteractionFrameTime < INTERACTION_FRAME_INTERVAL_MS
     ) {
-      frameId = window.requestAnimationFrame(renderFrame);
+      frame.request();
       return;
     }
     if (interactionThrottleActive) lastInteractionFrameTime = now;
@@ -83,17 +80,17 @@ export function createClearCardFrameLoop(options: {
     lastFrameTime = now;
     const continuing = options.render(deltaSeconds);
     if (continuing || interactionThrottleReleasePending || interactionProbeActive) {
-      if (frameId === null) frameId = window.requestAnimationFrame(renderFrame);
+      frame.request();
     } else {
       options.onIdle();
       lastFrameTime = 0;
     }
-  };
+  }
 
   const requestRender = () => {
-    if (disposed || !options.canRequestRender() || frameId !== null) return;
+    if (!options.canRequestRender() || frame.pending) return;
     lastFrameTime = 0;
-    frameId = window.requestAnimationFrame(renderFrame);
+    frame.request();
   };
 
   const setInteractionThrottle = (active: boolean) => {
@@ -104,39 +101,30 @@ export function createClearCardFrameLoop(options: {
     lastInteractionFrameTime = 0;
   };
 
-  const stopDisplayCadenceCalibration = () => {
-    if (displayCadenceFrameId === null) return;
-    window.cancelAnimationFrame(displayCadenceFrameId);
-    displayCadenceFrameId = null;
-  };
+  function sampleDisplayCadence(now: number) {
+    if (interactionActive) return;
+    attemptCount += 1;
+    if (previousFrameTime !== null) {
+      const intervalMs = now - previousFrameTime;
+      if (intervalMs > 0 && intervalMs <= DISPLAY_CADENCE_MAX_INTERVAL_MS) {
+        frameIntervals.push(intervalMs);
+      }
+    }
+    previousFrameTime = now;
+    if (frameIntervals.length >= DISPLAY_CADENCE_SAMPLE_SIZE) {
+      displayFrameIntervalMs = resolveMedianFrameInterval(frameIntervals);
+      return;
+    }
+    if (attemptCount < DISPLAY_CADENCE_MAX_ATTEMPTS) cadence.request();
+  }
 
   const startDisplayCadenceCalibration = () => {
-    if (interactionFrameRateMode !== 'adaptive' || disposed || interactionActive) return;
-    stopDisplayCadenceCalibration();
-    let previousFrameTime: number | null = null;
-    const frameIntervals: number[] = [];
-    let attemptCount = 0;
-
-    const sampleDisplayCadence = (now: number) => {
-      displayCadenceFrameId = null;
-      if (disposed || interactionActive) return;
-      attemptCount += 1;
-      if (previousFrameTime !== null) {
-        const intervalMs = now - previousFrameTime;
-        if (intervalMs > 0 && intervalMs <= DISPLAY_CADENCE_MAX_INTERVAL_MS) {
-          frameIntervals.push(intervalMs);
-        }
-      }
-      previousFrameTime = now;
-      if (frameIntervals.length >= DISPLAY_CADENCE_SAMPLE_SIZE) {
-        displayFrameIntervalMs = resolveMedianFrameInterval(frameIntervals);
-        return;
-      }
-      if (attemptCount >= DISPLAY_CADENCE_MAX_ATTEMPTS) return;
-      displayCadenceFrameId = window.requestAnimationFrame(sampleDisplayCadence);
-    };
-
-    displayCadenceFrameId = window.requestAnimationFrame(sampleDisplayCadence);
+    if (interactionFrameRateMode !== 'adaptive' || signal.aborted || interactionActive) return;
+    cadence.cancel();
+    previousFrameTime = null;
+    frameIntervals.length = 0;
+    attemptCount = 0;
+    cadence.request();
   };
 
   const startAdaptiveInteractionProbe = () => {
@@ -154,7 +142,7 @@ export function createClearCardFrameLoop(options: {
       interactionThrottleReleasePending = false;
       return;
     }
-    stopDisplayCadenceCalibration();
+    cadence.cancel();
     interactionActive = true;
     interactionThrottleReleasePending = false;
     if (interactionFrameRateMode === 'adaptive' && adaptiveInteractionThrottleRequired) {
@@ -206,35 +194,20 @@ export function createClearCardFrameLoop(options: {
     }
   };
 
-  const stop = () => {
-    stopDisplayCadenceCalibration();
-    if (frameId !== null) {
-      window.cancelAnimationFrame(frameId);
-      frameId = null;
-    }
-  };
-
   return {
     requestRender,
     beginInteraction: beginInteractionThrottle,
     releaseInteraction: releaseInteractionThrottle,
     startCalibration: startDisplayCadenceCalibration,
     scheduleInitialization(initialize: () => void) {
-      initializationFrameId = window.requestAnimationFrame(() => {
-        initializationFrameId = null;
-        if (disposed) return;
+      runtime.frame(() => {
         restoreAdaptiveThrottle();
         initialize();
-      });
+      }).request();
     },
-    stop,
-    dispose() {
-      disposed = true;
-      if (initializationFrameId !== null) {
-        window.cancelAnimationFrame(initializationFrameId);
-        initializationFrameId = null;
-      }
-      stop();
+    stop() {
+      cadence.cancel();
+      frame.cancel();
     },
   };
 }

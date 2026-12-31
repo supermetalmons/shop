@@ -55,7 +55,8 @@ type TestModel = {
   rejectReady: (error: Error) => void;
   star: string;
   color: string;
-  disposed: boolean;
+  disposeCount: number;
+  readonly disposed: boolean;
   setColor: (value: string) => void;
   setFolderPhase: () => void;
   dispose: () => void;
@@ -76,7 +77,8 @@ function createTestModel({ color, star }: { color: string; star: MiNotePackStar 
     group, flipRoot, material, mesh, ready, resolveReady, rejectReady,
     star: star.id,
     color,
-    disposed: false,
+    disposeCount: 0,
+    get disposed() { return this.disposeCount > 0; },
     setColor(value: string) {
       assert.equal(model.disposed, false);
       model.color = value;
@@ -84,8 +86,7 @@ function createTestModel({ color, star }: { color: string; star: MiNotePackStar 
     },
     setFolderPhase() { assert.equal(model.disposed, false); },
     dispose() {
-      assert.equal(model.disposed, false);
-      model.disposed = true;
+      model.disposeCount++;
       rejectReady(new dom.window.DOMException('Cancelled', 'AbortError'));
       mesh.geometry.dispose();
       material.dispose();
@@ -111,7 +112,8 @@ class FakeWebGLRenderer {
   capabilities = { getMaxAnisotropy: () => 8 };
   rendered: RenderedFrame[] = [];
   compiled = false;
-  disposed = false;
+  disposeCount = 0;
+  get disposed() { return this.disposeCount > 0; }
   disposedInsideShaderCallback = false;
   contextLost = false;
   pixelRatio = 0;
@@ -146,7 +148,8 @@ class FakeWebGLRenderer {
       position: model.group.position.toArray(), scale: model.group.scale.toArray(), camera: camera.clone(),
     });
   }
-  dispose() { assert.equal(this.disposed, false); this.disposed = true; }
+  dispose() { this.disposeCount++; }
+  getContext() { return { isContextLost: () => false }; }
   forceContextLoss() { this.contextLost = true; }
 }
 const renderers: FakeWebGLRenderer[] = [];
@@ -154,7 +157,7 @@ const bridgeKey = '__miNotePackShowcaseTest';
 Object.defineProperty(globalThis, bridgeKey, { configurable: true, value: { FakeWebGLRenderer, createTestModel } });
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/components/MiNotePackShowcase.tsx')) {
+    if (context.parentURL?.endsWith('/lib/webglRuntime.ts') || context.parentURL?.endsWith('/components/MiNotePackShowcase.tsx')) {
       if (specifier === 'three') return { url: 'test:mi-note-showcase-three', shortCircuit: true };
       if (specifier.endsWith('/miNotePackModel')) return { url: 'test:mi-note-showcase-model', shortCircuit: true };
     }
@@ -191,8 +194,11 @@ afterEach(async () => {
   assert.equal(frames.size, 0);
   assert.equal(resizeObservers.size, 0);
   assert.equal(intersectionObservers.size, 0);
-  assert.ok(models.every(model => model.disposed));
-  assert.ok(renderers.every(renderer => renderer.disposed && renderer.contextLost));
+  for (const model of models) assert.equal(model.disposeCount, 1, model.star);
+  for (const renderer of renderers) {
+    assert.equal(renderer.disposeCount, 1);
+    assert.equal(renderer.contextLost, true);
+  }
   assert.ok(renderers.every(renderer => !renderer.disposedInsideShaderCallback), 'Cleanup must wait until Three returns');
 });
 after(() => { Reflect.deleteProperty(globalThis, bridgeKey); dom.window.close(); });
@@ -412,6 +418,35 @@ test('enabling reduced motion during a later pack returns to static pack 1 and c
   advanceFrame();
   assert.deepEqual(lastPose(), pose);
   assert.equal(frames.size, 1);
+  assert.deepEqual(run.events, ['loading', 'ready']);
+});
+
+test('without ResizeObserver the showcase responds to window resize and rotation until unmount', async t => {
+  const observer = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')!;
+  t.after(() => { Object.defineProperty(globalThis, 'ResizeObserver', observer); });
+  Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  setMediaQueryMatches(motionQuery, true);
+  width = 0;
+  const run = harness();
+  await makeReady();
+  assert.equal(resizeObservers.size, 0);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(run.events, ['loading']);
+  const renderer = renderers[0];
+  for (const size of [[320, 640], [640, 320]]) {
+    [width, height] = size;
+    act(() => { window.dispatchEvent(new window.Event('resize')); });
+    advanceFrame();
+    const canvasHeight = height * MI_NOTE_PACK_SHOWCASE_VERTICAL_OVERSCAN;
+    assert.deepEqual(renderer.size, [width, canvasHeight]);
+    assert.equal(renderer.rendered.at(-1)!.camera.aspect, width / canvasHeight);
+    assert.equal(frames.size, 0);
+  }
+  run.view.unmount();
+  width = 400;
+  act(() => { window.dispatchEvent(new window.Event('resize')); });
+  assert.equal(renderer.size[0], 640);
+  assert.equal(frames.size, 0);
   assert.deepEqual(run.events, ['loading', 'ready']);
 });
 

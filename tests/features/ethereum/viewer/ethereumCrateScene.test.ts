@@ -86,7 +86,7 @@ const bridge = '__ethereumCrateSceneTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { Renderer, createModel } });
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/crate/CrateScene.tsx') || context.parentURL?.endsWith('/ethereum/revealSceneLifecycle.ts')) {
+    if (context.parentURL?.endsWith('/crate/CrateScene.tsx') || context.parentURL?.endsWith('/lib/webglRuntime.ts')) {
       if (specifier === 'three') return { url: 'test:crate-three', shortCircuit: true };
       if (specifier.endsWith('/crateModel')) return { url: 'test:crate-model', shortCircuit: true };
     }
@@ -484,6 +484,23 @@ test('context loss before model resolution ignores and disposes the late model',
   assert.equal(run.events.assets, 0);
   assert.equal(run.events.complete, 0);
   assert.equal(modelLoads[0].model.disposed, true);
+});
+
+test('context loss still reports the interruption when renderer disposal fails', async t => {
+  const run = harness();
+  await act(async () => {});
+  const renderer = renderers[0];
+  const report = t.mock.method(console, 'error', () => {});
+  t.mock.method(renderer, 'dispose', () => {
+    renderer.disposed = true;
+    throw new Error('Renderer cleanup failed');
+  });
+  act(() => renderer.domElement.dispatchEvent(new window.Event('webglcontextlost', { cancelable: true })));
+  assert.equal(report.mock.callCount(), 1);
+  assert.equal(run.events.errors.length, 1);
+  assert.match(run.events.errors[0].message, /interrupted/);
+  assert.equal(renderer.domElement.isConnected, false);
+  assert.equal(frames.size, 0);
 });
 
 test('unmount releases all preview textures and ignores a late model success', async () => {

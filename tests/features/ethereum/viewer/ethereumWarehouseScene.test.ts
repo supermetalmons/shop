@@ -136,7 +136,7 @@ const bridge = '__ethereumWarehouseSceneTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { Renderer, createModel, createCrates } });
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/warehouse/WarehouseScene.tsx') || context.parentURL?.endsWith('/ethereum/revealSceneLifecycle.ts')) {
+    if (context.parentURL?.endsWith('/warehouse/WarehouseScene.tsx') || context.parentURL?.endsWith('/lib/webglRuntime.ts')) {
       if (specifier === 'three') return { url: 'test:warehouse-three', shortCircuit: true };
       if (specifier.endsWith('/warehouseModel')) return { url: 'test:warehouse-model', shortCircuit: true };
       if (specifier.endsWith('/crateSprites')) return { url: 'test:warehouse-crates', shortCircuit: true };

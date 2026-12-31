@@ -150,7 +150,7 @@ class FakeWebGLRenderer {
     particleSystems: number;
     pose: DogeFoilPose | undefined;
   }[] = [];
-  constructor() { renderers.push(this); }
+  constructor(readonly options: THREE.WebGLRendererParameters) { renderers.push(this); }
   setClearColor() {}
   setDrawingBufferSize(width: number, height: number, density: number) {
     this.drawingBuffer = { width, height, density };
@@ -245,7 +245,7 @@ const bridge = '__dogeFoilSceneTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { FakeWebGLRenderer, createTestPack, createTestSurface } });
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/dogeDay2026/foilPackScene.ts')) {
+    if (context.parentURL?.endsWith('/lib/webglRuntime.ts') || context.parentURL?.endsWith('/dogeDay2026/foilPackScene.ts')) {
       if (specifier === 'three') return { url: 'test:doge-foil-three', shortCircuit: true };
       if (specifier.endsWith('/foilPackModel')) return { url: 'test:doge-foil-pack', shortCircuit: true };
       if (specifier.endsWith('/miNoteCardMaterial')) return { url: 'test:doge-foil-surface', shortCircuit: true };
@@ -287,7 +287,7 @@ afterEach(async () => {
   assert.equal(observers.size, 0);
   assert.ok(packs.every(pack => pack.disposeCount === 1));
   assert.ok(surfaces.every(surface => surface.disposeCount === 1));
-  assert.ok(renderers.every(renderer => renderer.disposeCount === 1 && renderer.contextLossCount === 1));
+  assert.ok(renderers.every(renderer => renderer.disposeCount === 1 && renderer.contextLossCount === (renderer.contextLost ? 0 : 1)));
   for (const renderer of renderers) {
     assert.ok([...renderer.resourceDisposals.values()].every(count => count === 1), 'Every rendered material and geometry should be disposed exactly once');
   }
@@ -461,6 +461,7 @@ test('retina desktop and phone canvases retain native resolution after slow anim
 test('display density changes refresh the drawing buffer on the next active frame', () => {
   Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
   const run = harness();
+  assert.equal(run.renderer.options.powerPreference, 'low-power');
   drainFrames();
   assert.equal(run.renderer.drawingBuffers.length, 1);
   Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 3 });
@@ -806,7 +807,7 @@ test('context loss during compilation prevents warming and allows immediate idem
   assert.equal(frames.size, 0);
   assert.equal(observers.size, 0);
   assert.equal(run.renderer.disposeCount, 1);
-  assert.equal(run.renderer.contextLossCount, 1);
+  assert.equal(run.renderer.contextLossCount, 0);
   assert.equal(run.surface.disposeCount, 1);
   assert.equal(run.pack.disposeCount, 1);
   run.controller.setCardReady(true);

@@ -31,7 +31,7 @@ class FakeRenderer {
   domElement = document.createElement('canvas');
   debug: { onShaderError?: () => void } = {};
   pixelRatio = 0;
-  disposed = false;
+  disposeCount = 0;
   lost = false;
   cameras: THREE.PerspectiveCamera[] = [];
   constructor() {
@@ -41,10 +41,11 @@ class FakeRenderer {
   setPixelRatio(value: number) { this.pixelRatio = value; }
   setSize() {}
   render(_scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
-    assert.equal(this.disposed, false);
+    assert.equal(this.disposeCount, 0);
     this.cameras.push(camera.clone());
   }
-  dispose() { assert.equal(this.disposed, false); this.disposed = true; }
+  dispose() { this.disposeCount++; }
+  getContext() { return { isContextLost: () => false }; }
   forceContextLoss() { this.lost = true; }
 }
 class FakePMREMGenerator {
@@ -70,7 +71,7 @@ const bridge = '__ethereumModelViewerTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { FakeRenderer, FakePMREMGenerator, TrackedControls, FakeLoader } });
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/ethereum/EthereumModelViewer.tsx')) {
+    if (context.parentURL?.endsWith('/lib/webglRuntime.ts') || context.parentURL?.endsWith('/ethereum/EthereumModelViewer.tsx')) {
       if (specifier === 'three') return { url: 'test:ethereum-model-three', shortCircuit: true };
       if (specifier.endsWith('/OrbitControls.js')) return { url: 'test:ethereum-model-controls', shortCircuit: true };
       if (specifier.endsWith('/GLTFLoader.js')) return { url: 'test:ethereum-model-loader', shortCircuit: true };
@@ -95,7 +96,10 @@ beforeEach(() => { frames.clear(); loads.length = 0; renderers.length = 0; contr
 afterEach(() => {
   cleanup();
   assert.equal(frames.size, 0);
-  assert.ok(renderers.every(renderer => renderer.disposed && renderer.lost));
+  for (const renderer of renderers) {
+    assert.equal(renderer.disposeCount, 1);
+    assert.equal(renderer.lost, true);
+  }
   assert.ok(controls.every(control => control.disposed));
 });
 after(() => { Reflect.deleteProperty(globalThis, bridge); dom.window.close(); });
@@ -150,6 +154,20 @@ test('model rendering fits bounds, supports keyboard orbit and zoom, and stays i
   flush();
   assert.equal(renderers[0].cameras.at(-1)!.aspect, 0.5);
   view.unmount();
+  assert.equal(loaded.disposed(), true);
+});
+
+test('cleanup releases the mounted scene independently of the loader result', async () => {
+  const loaded = model();
+  const result = { scene: loaded.scene };
+  const view = render(createElement(EthereumModelViewer, { src, label: 'Model', onReady() {}, onError: assert.fail }));
+  await waitFor(() => assert.equal(loads.length, 1));
+  await act(async () => loads[0].resolve(result));
+  flush();
+  assert.ok(loaded.scene.parent);
+  result.scene = new THREE.Group();
+  view.unmount();
+  assert.equal(loaded.scene.parent, null);
   assert.equal(loaded.disposed(), true);
 });
 

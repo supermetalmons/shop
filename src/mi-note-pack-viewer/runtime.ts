@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createWebGLRuntime } from '../lib/webglRuntime';
 import { createMiNotePackModel } from '../lib/miNotePackModel';
 import { createMiNoteTapSparkles } from '../lib/miNoteTapSparkles';
 import { playMiNotePackSound, preloadMiNotePackSounds, type MiNotePackSound } from '../lib/miNotePackSounds';
@@ -9,14 +10,15 @@ import { createMiNotePackMotion } from './motion';
 import type { MiNotePackViewerProps } from './types';
 
 export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNotePackViewerProps, props: () => MiNotePackViewerProps) {
-  let disposed = false;
+  const runtime = createWebGLRuntime();
   let failed = false;
   let width = 1;
   let height = 1;
   let pixelRatio = 0;
   let packReadyPending = false;
-  let loop: ReturnType<typeof createMiNoteFrameLoop> | undefined;
-  const active = () => !disposed && !failed;
+  const active = () => !runtime.signal.aborted && !failed;
+  const loop = createMiNoteFrameLoop(runtime, active, renderFrame);
+  const { invalidate } = loop;
   const soundEnabled = () => active() && props().activationEnabled !== false;
   const playSound = (sound: MiNotePackSound, isCurrent = () => true) => {
     void playMiNotePackSound(sound, () => soundEnabled() && props().interactionEnabled && isCurrent());
@@ -25,15 +27,16 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
 
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer = runtime.mount({ host }, handleContextLost);
   } catch (error) {
+    runtime.dispose();
     props().onError(error instanceof Error ? error : new Error('Unable to display the pack.'));
     return null;
   }
   const fail = (error: Error) => {
     if (!active()) return;
     failed = true;
-    loop?.stop();
+    loop.stop();
     props().onReadyChange(false);
     props().onCardsReadyChange(false);
     props().onError(error);
@@ -45,7 +48,6 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
   renderer.toneMappingExposure = 1.05;
   renderer.domElement.className = 'mi-note-pack__canvas';
   renderer.domElement.setAttribute('aria-hidden', 'true');
-  host.append(renderer.domElement);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
   scene.add(new THREE.HemisphereLight(0xffffff, 0xb1b9ac, 2.2));
@@ -67,24 +69,24 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
       effectSettings: props().effectSettings,
     });
   } catch (error) {
-    renderer.dispose();
-    renderer.forceContextLoss();
-    renderer.domElement.remove();
+    runtime.dispose();
     props().onError(error instanceof Error ? error : new Error('Unable to create the pack.'));
     return null;
   }
+  runtime.onDispose(() => model.dispose());
   scene.add(model.group);
   const sparkles = createMiNoteTapSparkles();
+  runtime.onDispose(() => sparkles.dispose());
   scene.add(sparkles.points);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const viewport = () => ({ width, height, pixelRatio });
-  const invalidate = () => loop?.invalidate();
   const assets = createMiNoteCardAssets({ model, scene, camera, renderer, props, active, invalidate,
     beforeClear: () => interaction.cancel(), afterClear: () => motion.clearSelection() });
+  runtime.onDispose(assets.dispose);
   const motion = createMiNotePackMotion({ host, model, assets, scene, camera, sparkles, props,
     reducedMotion: () => reducedMotion.matches, playSound, invalidate });
   const interaction = createMiNotePackInteraction({ host, model, assets, scene, camera, motion, sparkles, props, viewport,
-    reducedMotion: () => reducedMotion.matches, disposed: () => disposed, failed: () => failed, soundEnabled, playSound, invalidate });
+    reducedMotion: () => reducedMotion.matches, listen: runtime.listen, active, soundEnabled, playSound, invalidate });
   props().controlsRef.current = interaction.controls;
 
   function updateDrawingBuffer(nextWidth = width, nextHeight = height) {
@@ -103,7 +105,7 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
     return true;
   }
 
-  loop = createMiNoteFrameLoop(active, (now, deltaSeconds) => {
+  function renderFrame(now: number, deltaSeconds: number) {
     if (interaction.cancelDisabledInteraction()) return;
     updateDrawingBuffer();
     const moving = motion.step(now, deltaSeconds, viewport(), interaction.motionGesture());
@@ -123,32 +125,33 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
     assets.commitReady();
     props().onFrameRendered?.();
     return moving;
-  });
+  }
 
   const resize = () => {
     if (updateDrawingBuffer(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight))) invalidate();
   };
-  const handleContextLost = (event: Event) => {
-    event.preventDefault();
+  function handleContextLost() {
     interaction.cancel();
     fail(new Error('The pack display was interrupted. Please retry.'));
-  };
+  }
   const handleVisibility = () => {
     interaction.blur();
     if (document.hidden) {
       sparkles.clear();
-      loop!.stop();
+      loop.stop();
     } else if (soundEnabled()) {
       void preloadMiNotePackSounds();
     }
-    loop!.resetClock();
+    loop.resetClock();
     invalidate();
   };
-  const observer = new ResizeObserver(resize);
-  observer.observe(host);
-  document.addEventListener('visibilitychange', handleVisibility);
-  reducedMotion.addEventListener('change', invalidate);
-  renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+  runtime.observeSize(host, resize);
+  runtime.listen(document, 'visibilitychange', handleVisibility);
+  runtime.listen(reducedMotion, 'change', invalidate);
+  runtime.onDispose(() => {
+    interaction.cancel();
+    if (props().controlsRef.current === interaction.controls) props().controlsRef.current = null;
+  });
   props().onReadyChange(false);
   resize();
   assets.update(props().cards, props().cardEffect);
@@ -166,23 +169,7 @@ export function createMiNotePackViewerRuntime(host: HTMLElement, initial: MiNote
     invalidate,
     updateCards: assets.update,
     updateEffectSettings: model.setSealEffectSettings,
-    dispose() {
-      disposed = true;
-      interaction.cancel();
-      loop!.dispose();
-      if (props().controlsRef.current === interaction.controls) props().controlsRef.current = null;
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibility);
-      reducedMotion.removeEventListener('change', invalidate);
-      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      interaction.dispose();
-      assets.dispose();
-      sparkles.dispose();
-      model.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
-      renderer.domElement.remove();
-    },
+    dispose: runtime.dispose,
   };
 }
 

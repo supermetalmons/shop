@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { createWebGLRuntime } from '../lib/webglRuntime';
 import { createMiNotePackModel } from '../lib/miNotePackModel';
 import { MI_NOTE_PACK_STARS } from '../lib/miNotePackStars';
 import {
@@ -34,14 +35,13 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera();
     let renderer: THREE.WebGLRenderer | undefined;
-    let resizeObserver: ResizeObserver | undefined;
-    let intersectionObserver: IntersectionObserver | undefined;
-    let disposed = false;
+    const runtime = createWebGLRuntime();
+    const { signal, dispose } = runtime;
+    const frame = runtime.frame(render);
     let shaderFailed = false;
     let assetsReady = false;
     let intersecting = true;
     let pageActive = true;
-    let frameId = 0;
     let modelTask: ReturnType<typeof setTimeout> | undefined;
     let pendingStars = MI_NOTE_PACK_STARS.length;
     let lastTime: number | null = null;
@@ -56,41 +56,26 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
     const baseRotation = setup.model.rotationDegrees.map(THREE.MathUtils.degToRad);
 
     const pause = () => {
-      cancelAnimationFrame(frameId);
-      frameId = 0;
+      frame.cancel();
       lastTime = null;
     };
-    const canRender = () => !disposed && assetsReady && intersecting && pageActive && !document.hidden && width > 0 && height > 0;
+    const canRender = () => !signal.aborted && assetsReady && intersecting && pageActive && !document.hidden && width > 0 && height > 0;
     const schedule = () => {
-      if (canRender() && !frameId) frameId = requestAnimationFrame(render);
+      if (canRender()) frame.request();
     };
-    const dispose = () => {
-      if (disposed) return;
-      disposed = true;
-      pause();
+    runtime.onDispose(() => {
       clearTimeout(modelTask);
-      resizeObserver?.disconnect();
-      intersectionObserver?.disconnect();
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('pageshow', handlePageShow);
-      reducedMotion.removeEventListener('change', handleMotionPreference);
-      renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost);
       for (const model of models.values()) model.dispose();
       models.clear();
-      renderer?.dispose();
-      renderer?.forceContextLoss();
-      renderer?.domElement.remove();
-    };
+    });
     const fail = () => {
-      if (disposed) return;
+      if (signal.aborted) return;
       setVisible(false);
       mediaRef.current.onError();
       dispose();
     };
 
     function render(now: number) {
-      frameId = 0;
       if (!canRender() || !renderer) return;
       const dt = lastTime === null ? 0 : Math.min(Math.max(0, (now - lastTime) / 1000), 0.05);
       lastTime = now;
@@ -141,7 +126,7 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
     }
 
     function resize() {
-      if (disposed || !renderer) return;
+      if (signal.aborted || !renderer) return;
       width = host!.clientWidth;
       height = host!.clientHeight;
       if (!width || !height) {
@@ -183,13 +168,9 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
       pause();
       schedule();
     }
-    function handleContextLost(event: Event) {
-      event.preventDefault();
-      fail();
-    }
 
     function loadModel(index: number) {
-      if (disposed || !renderer) return;
+      if (signal.aborted || !renderer) return;
       const star = MI_NOTE_PACK_STARS[index];
       try {
         const starSetup = getMiNotePackRenderSetup('cobalt-blue', star.id)!;
@@ -204,7 +185,7 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
         });
         models.set(star.id, model);
         void model.ready.then(() => {
-          if (disposed || !renderer) return;
+          if (signal.aborted || !renderer) return;
           pendingStars -= 1;
           try {
             renderer.compile(model.group, camera, scene);
@@ -220,7 +201,7 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
             fail();
           }
         }, () => {
-          if (disposed) return;
+          if (signal.aborted) return;
           pendingStars -= 1;
           models.delete(star.id);
           model.dispose();
@@ -241,30 +222,29 @@ export default function MiNotePackShowcase({ media }: { media: PrimaryMediaContr
     setVisible(false);
     mediaRef.current.onLoading();
     try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer = runtime.mount({ host }, fail);
       renderer.debug.checkShaderErrors = true;
       renderer.debug.onShaderError = () => { shaderFailed = true; };
       renderer.domElement.setAttribute('aria-hidden', 'true');
       configureMiNotePackRenderer(renderer, shared);
       addMiNotePackRenderLights(scene, shared);
-      host.append(renderer.domElement);
-      renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
-      resizeObserver = new ResizeObserver(resize);
-      resizeObserver.observe(host);
+      runtime.observeSize(host, resize);
       if (typeof IntersectionObserver !== 'undefined') {
-        intersectionObserver = new IntersectionObserver(([entry]) => {
+        const intersectionObserver = new IntersectionObserver(([entry]) => {
+          if (signal.aborted) return;
           intersecting = entry.isIntersecting;
           pause();
           schedule();
         });
+        runtime.onDispose(() => intersectionObserver.disconnect());
         intersectionObserver.observe(host);
       }
-      document.addEventListener('visibilitychange', handleVisibility);
-      window.addEventListener('pagehide', handlePageHide);
-      window.addEventListener('pageshow', handlePageShow);
-      reducedMotion.addEventListener('change', handleMotionPreference);
+      runtime.listen(document, 'visibilitychange', handleVisibility);
+      runtime.listen(window, 'pagehide', handlePageHide);
+      runtime.listen(window, 'pageshow', handlePageShow);
+      runtime.listen(reducedMotion, 'change', handleMotionPreference);
       resize();
-      if (disposed) return dispose;
+      if (signal.aborted) return dispose;
       loadModel(0);
     } catch {
       fail();

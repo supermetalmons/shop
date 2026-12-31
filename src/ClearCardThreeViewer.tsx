@@ -36,7 +36,7 @@ const ClearCardThreeViewer = forwardRef<ClearCardThreeViewerHandle, ClearCardThr
       const canvas = canvasRef.current;
       if (!canvas) return;
       runtime.mount(canvas, { interactionFrameRateMode, onStatusChange, packModelUrl });
-      return runtime.dispose;
+      return () => runtime.dispose({ releaseCanvas: canvasRef.current !== canvas });
     }, [runtime, interactionFrameRateMode, onStatusChange, packModelUrl]);
 
     return (

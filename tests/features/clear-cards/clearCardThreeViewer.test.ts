@@ -16,6 +16,8 @@ let frameTime = 0;
 let failRenderer = false;
 let pointerCapture: number | null = null;
 const renderers: FakeRenderer[] = [];
+const lostCanvases = new WeakSet<HTMLCanvasElement>();
+const flippedCanvases = new WeakSet<HTMLCanvasElement>();
 const decoders: FakeDracoLoader[] = [];
 const loads: Array<{
   url: string;
@@ -55,11 +57,14 @@ class FakeRenderer {
   transmissionResolutionScale = 1;
   toneMappingExposure = 1;
   disposed = 0;
-  lost = 0;
+  resetBeforeDispose = false;
+  lossCount = 0;
   renderLists = { dispose() {} };
   renders: Array<{ rotation: THREE.Quaternion; target: THREE.WebGLRenderTarget | null }> = [];
-  constructor(readonly options: { canvas: HTMLCanvasElement }) {
-    if (failRenderer) throw new Error('WebGL unavailable');
+  get domElement() { return this.options.canvas; }
+  constructor(readonly options: THREE.WebGLRendererParameters & { canvas: HTMLCanvasElement }) {
+    if (failRenderer || lostCanvases.has(options.canvas)) throw new Error('WebGL unavailable');
+    if (flippedCanvases.has(options.canvas)) throw new Error('Unexpected UNPACK_FLIP_Y_WEBGL');
     renderers.push(this);
   }
   setClearColor() {}
@@ -76,14 +81,30 @@ class FakeRenderer {
   clear() {}
   render(scene: THREE.Scene) {
     assert.equal(this.disposed, 0);
+    if (scene.children.some(child => child instanceof THREE.Points && child.visible)) {
+      flippedCanvases.add(this.domElement);
+    }
     const pivot = scene.children.find(child => child instanceof THREE.Group)!;
     this.renders.push({ rotation: pivot.quaternion.clone(), target: this.target });
   }
   readRenderTargetPixels(_target: THREE.WebGLRenderTarget, _x: number, _y: number, _width: number, _height: number, pixels: Uint8Array) {
     for (let index = 3; index < pixels.length; index += 4) pixels[index] = 255;
   }
+  resetState() {
+    this.resetBeforeDispose = this.disposed === 0;
+    flippedCanvases.delete(this.domElement);
+  }
   dispose() { this.disposed++; }
-  forceContextLoss() { this.lost++; }
+  getContext() {
+    return {
+      isContextLost: () => lostCanvases.has(this.domElement),
+      getExtension: (name: string) => name === 'WEBGL_lose_context' ? { loseContext: () => this.forceContextLoss() } : null,
+    };
+  }
+  forceContextLoss() {
+    this.lossCount++;
+    lostCanvases.add(this.domElement);
+  }
 }
 class FakePMREMGenerator {
   fromScene() { return new THREE.WebGLRenderTarget(1, 1); }
@@ -109,7 +130,7 @@ const bridge = '__clearCardThreeViewerTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { FakeRenderer, FakePMREMGenerator, FakeDracoLoader, FakeLoader } });
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/ClearCardThreeViewer.tsx') || context.parentURL?.includes('/clear-card-viewer/')) {
+    if (context.parentURL?.endsWith('/lib/webglRuntime.ts') || context.parentURL?.includes('/clear-card-viewer/')) {
       if (specifier === 'three') return { url: 'test:clear-card-three', shortCircuit: true };
       if (specifier.endsWith('/DRACOLoader.js')) return { url: 'test:clear-card-draco', shortCircuit: true };
       if (specifier.endsWith('/GLTFLoader.js')) return { url: 'test:clear-card-loader', shortCircuit: true };
@@ -183,7 +204,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   assert.equal(frames.size, 0);
-  assert.ok(renderers.every(renderer => renderer.disposed === 1 && renderer.lost === 1));
+  for (const renderer of renderers) {
+    assert.equal(renderer.disposed, 1);
+    assert.equal(renderer.getContext().isContextLost(), true);
+  }
   assert.ok(decoders.every(decoder => decoder.disposed >= 1));
   assert.equal(pointerCapture, null);
 });
@@ -319,16 +343,70 @@ test('pack replacement and Strict Mode cancel scheduled work and dispose late lo
   assert.equal(frames.size, 1);
   flush();
   assert.equal(renderers.length, 1);
+  const canvas = view.container.querySelector('canvas');
+  assert.equal(renderers[0].domElement, canvas);
+  assert.equal(renderers[0].options.powerPreference, 'high-performance');
   view.rerender(createElement(StrictMode, {}, createElement(Viewer, { ...initial, packModelUrl: '/other-pack.glb' })));
   assert.equal(renderers[0].disposed, 1);
+  assert.equal(view.container.querySelector('canvas'), canvas);
   const stale = await resolveLoad(0);
   assert.deepEqual(stale.disposed(), [1, 1, 1, 1]);
   flush();
   assert.equal(renderers.length, 2);
+  assert.equal(renderers[1].domElement, canvas);
   assert.equal(loads.at(-1)?.url, '/other-pack.glb');
   view.unmount();
   const late = await resolveLoad(1);
   assert.deepEqual(late.disposed(), [1, 1, 1, 1]);
+});
+
+test('a new pack reuses a clean context after a hit and unmount releases it once', async () => {
+  const ref = createRef<ClearCardThreeViewerHandle>();
+  const statuses: string[] = [];
+  let displayed = 0;
+  const initial = props({
+    ref,
+    onStatusChange: status => statuses.push(status),
+    onFrameRendered: () => { displayed++; },
+  });
+  const view = render(createElement(Viewer, initial));
+  flush(); await resolveLoad(0); await resolveLoad(1); flush();
+  assert.equal(displayed, 1);
+  const canvas = renderers[0].domElement;
+  act(() => ref.current!.hit());
+  flush();
+  assert.equal(flippedCanvases.has(canvas), true);
+  const beforeReplacement = displayed;
+  view.rerender(createElement(Viewer, { ...initial, packModelUrl: '/replacement.glb' }));
+  assert.equal(renderers[0].resetBeforeDispose, true);
+  assert.equal(renderers[0].getContext().isContextLost(), false);
+  flush();
+  assert.equal(renderers[0].disposed, 1);
+  assert.equal(renderers.length, 2);
+  assert.equal(renderers[1].domElement, canvas);
+  await resolveLoad(2); await resolveLoad(3); flush();
+  assert.equal(statuses.at(-1), 'ready');
+  assert.ok(!statuses.includes('error'));
+  assert.equal(displayed, beforeReplacement + 1);
+  view.unmount();
+  assert.equal(renderers[0].lossCount, 0);
+  assert.equal(renderers[1].lossCount, 1);
+});
+
+test('unmount before the replacement frame releases the previous canvas context', async () => {
+  const initial = props();
+  const view = render(createElement(Viewer, initial));
+  flush();
+  const first = renderers[0];
+  view.rerender(createElement(Viewer, { ...initial, interactionFrameRateMode: 'adaptive' }));
+  assert.equal(first.disposed, 1);
+  assert.equal(first.getContext().isContextLost(), false);
+  view.unmount();
+  flush();
+  assert.equal(renderers.length, 1);
+  assert.equal(first.lossCount, 1);
+  const stale = await resolveLoad(0);
+  assert.deepEqual(stale.disposed(), [1, 1, 1, 1]);
 });
 
 test('context loss aborts loaders, stops rendering, and rejects snapshots', async () => {
@@ -338,6 +416,7 @@ test('context loss aborts loaders, stops rendering, and rejects snapshots', asyn
   flush();
   const canvas = view.container.querySelector('canvas')!;
   const loss = new window.Event('webglcontextlost', { cancelable: true });
+  lostCanvases.add(canvas);
   fireEvent(canvas, loss);
   assert.equal(loss.defaultPrevented, true);
   assert.equal(statuses.at(-1), 'error');
@@ -346,6 +425,9 @@ test('context loss aborts loaders, stops rendering, and rejects snapshots', asyn
   await assert.rejects(ref.current!.captureSnapshot(), /unavailable while the model is loading/);
   const stale = await resolveLoad(0);
   assert.deepEqual(stale.disposed(), [1, 1, 1, 1]);
+  view.unmount();
+  assert.equal(renderers[0].resetBeforeDispose, false);
+  assert.equal(renderers[0].lossCount, 0);
 });
 
 test('keyboard rotation and drag capture survive renderer replacement and release on blur', async () => {

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { createWebGLRuntime } from '../lib/webglRuntime';
 import type { OverlayRect } from '../shop/reveal/types';
 import type { CratePreviewAssets } from './crate/crateAssets';
 
@@ -46,15 +47,14 @@ function mountRevealScene<Props extends RevealSceneProps, Model extends RevealMo
   loadModel: (options: { signal: AbortSignal }) => Promise<Model>,
   createScene: (context: RevealSceneContext<Props, Model>) => RevealScene,
 ) {
-  const request = new AbortController();
-  const { signal } = request;
+  const runtime = createWebGLRuntime();
+  const { signal, dispose } = runtime;
+  const frame = runtime.frame(render);
   const scene = new THREE.Scene();
   let renderer: THREE.WebGLRenderer;
-  let model: Model | undefined;
   let animation: RevealScene | undefined;
   let shaderFailed = false;
   let ready = false;
-  let frame: number | null = null;
   let previousTime: number | null = null;
   let time = 0;
   let width = 0;
@@ -65,16 +65,14 @@ function mountRevealScene<Props extends RevealSceneProps, Model extends RevealMo
     return !signal.aborted && width > 0 && height > 0 && props().active && !props().suspended && !document.hidden;
   }
   function pause() {
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = null;
+    frame.cancel();
     previousTime = null;
   }
   function invalidate() {
     if (!canRender()) pause();
-    else if (animation && frame === null) frame = requestAnimationFrame(render);
+    else if (animation) frame.request();
   }
   function render(now: number) {
-    frame = null;
     if (!animation || !canRender()) return pause();
     const elapsed = previousTime === null ? 0 : Math.max(0, now - previousTime);
     previousTime = now;
@@ -125,42 +123,29 @@ function mountRevealScene<Props extends RevealSceneProps, Model extends RevealMo
     }
     if (!signal.aborted) props().onFrame();
   }
-  function dispose() {
-    if (signal.aborted) return;
-    request.abort();
-    pause();
-    document.removeEventListener('visibilitychange', invalidate);
-    renderer?.domElement.removeEventListener('webglcontextlost', contextLost);
-    animation?.dispose();
-    model?.dispose();
-    renderer?.dispose();
-    if (renderer && !renderer.getContext().isContextLost()) renderer.forceContextLoss();
-    renderer?.domElement.remove();
-  }
   function fail(error: unknown) {
     if (signal.aborted) return;
     dispose();
     props().onError(error instanceof Error ? error : new Error('The 3D display was interrupted.'));
   }
-  function contextLost(event: Event) {
-    event.preventDefault();
+  function contextLost() {
     fail(new Error('The 3D display was interrupted.'));
   }
 
   try {
-    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
+    renderer = runtime.mount({ host, powerPreference: 'low-power' }, contextLost);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.debug.onShaderError = () => { shaderFailed = true; };
     renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
     renderer.domElement.setAttribute('aria-hidden', 'true');
-    renderer.domElement.addEventListener('webglcontextlost', contextLost);
-    host.append(renderer.domElement);
-    document.addEventListener('visibilitychange', invalidate);
-    void loadModel({ signal }).then(value => {
-      if (signal.aborted) { value.dispose(); return; }
-      model = value;
+    runtime.listen(document, 'visibilitychange', invalidate);
+    void loadModel({ signal }).then(model => {
+      runtime.onDispose(() => model.dispose());
+      if (signal.aborted) return;
       animation = createScene({ host, props, scene, renderer, model, signal, checkRenderer, present });
+      runtime.onDispose(() => animation?.dispose());
+      if (signal.aborted) return;
       scene.add(model.root);
       sync();
     }).catch(fail);

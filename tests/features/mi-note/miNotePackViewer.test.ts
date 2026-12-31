@@ -48,7 +48,8 @@ class FakeWebGLRenderer {
   domElement = document.createElement('canvas');
   scene: THREE.Scene | null = null;
   camera: THREE.PerspectiveCamera | null = null;
-  disposed = false;
+  disposeCount = 0;
+  get disposed() { return this.disposeCount > 0; }
   pixelRatio = 1;
   initializedTextures: THREE.Texture[] = [];
   debug: { onShaderError?: () => void } = {};
@@ -70,9 +71,10 @@ class FakeWebGLRenderer {
     this.camera = camera;
     if (this.shaderFailure === 'render') this.debug.onShaderError?.();
   }
-  dispose() { this.disposed = true; }
+  dispose() { this.disposeCount++; }
+  getContext() { return { isContextLost: () => false }; }
   forceContextLoss() {}
-  constructor() { renderers.push(this); }
+  constructor(readonly options: THREE.WebGLRendererParameters) { renderers.push(this); }
 }
 const renderers: FakeWebGLRenderer[] = [];
 
@@ -91,7 +93,8 @@ type TestModel = {
   sealEffectSettings: MiNoteStickerEffectSettings[];
   sealVerticalPosition: number;
   sealSizeScale: number;
-  disposed: boolean;
+  disposeCount: number;
+  readonly disposed: boolean;
   setFolderPhase: (phase: number) => void;
   setSealFoldPosition: () => void;
   setSealRotationOffsetDegrees: () => void;
@@ -124,7 +127,8 @@ function createTestModel({ star, verticalPosition = MI_NOTE_STAR_VERTICAL_DEFAUL
     sealEffectSettings: [] as MiNoteStickerEffectSettings[],
     sealVerticalPosition: verticalPosition,
     sealSizeScale: sizeScale,
-    disposed: false,
+    disposeCount: 0,
+    get disposed() { return this.disposeCount > 0; },
     setFolderPhase(phase: number) {
       const pose = sampleMiNoteFolderPose(phase);
       model.phase = pose.phase;
@@ -145,7 +149,7 @@ function createTestModel({ star, verticalPosition = MI_NOTE_STAR_VERTICAL_DEFAUL
       model.sealUpdates.push({ elapsed, reduced, motion });
       return reduced || elapsed >= model.sealDuration;
     },
-    dispose() { model.disposed = true; group.removeFromParent(); },
+    dispose() { model.disposeCount++; group.removeFromParent(); },
   };
   model.setFolderPhase(0);
   models.push(model);
@@ -207,7 +211,7 @@ Object.defineProperty(globalThis, bridgeKey, { configurable: true, value: {
 } });
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.includes('/mi-note-pack-viewer/')) {
+    if (context.parentURL?.endsWith('/lib/webglRuntime.ts') || context.parentURL?.includes('/mi-note-pack-viewer/')) {
       if (specifier === 'three') return { url: 'test:mi-note-viewer-three', shortCircuit: true };
       if (specifier.endsWith('/miNoteCardMaterial')) return { url: 'test:mi-note-card-material', shortCircuit: true };
       if (specifier.endsWith('/miNotePackModel')) return { url: 'test:mi-note-viewer-model', shortCircuit: true };
@@ -257,9 +261,9 @@ afterEach(() => {
   cleanup();
   assert.equal(frames.size, 0);
   assert.equal(observers.size, 0);
-  assert.ok(models.every(model => model.disposed));
-  assert.ok(surfaces.every(surface => surface.disposed));
-  assert.ok(renderers.every(renderer => renderer.disposed));
+  for (const model of models) assert.equal(model.disposeCount, 1);
+  for (const surface of surfaces) assert.equal(surface.disposeCalls, 1);
+  for (const renderer of renderers) assert.equal(renderer.disposeCount, 1);
 });
 after(() => { Reflect.deleteProperty(globalThis, bridgeKey); dom.window.close(); });
 
@@ -547,6 +551,9 @@ function assertCardAlignment(card: ReturnType<typeof cardLayout>, _camera: THREE
 }
 
 function assertRendererViewport(run: ReturnType<typeof harness>, renderer: FakeWebGLRenderer) {
+  assert.equal(renderer.options.alpha, true);
+  assert.equal(renderer.options.antialias, true);
+  assert.equal(renderer.options.powerPreference, undefined);
   assert.deepEqual(renderer.sizeChanges.at(-1), {
     width: viewportWidth,
     height: viewportHeight,
@@ -1057,6 +1064,28 @@ for (const reducedMotion of [false, true]) {
     });
   }
 }
+
+test('without ResizeObserver rotating the pack updates the viewport and preserves its state', async t => {
+  const observer = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')!;
+  t.after(() => { Object.defineProperty(globalThis, 'ResizeObserver', observer); });
+  Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  const run = harness();
+  await makeReady();
+  const state = run.state;
+  const renderer = renderers[0];
+  const rotate = () => {
+    [viewportWidth, viewportHeight] = [viewportHeight, viewportWidth];
+    act(() => { window.dispatchEvent(new window.Event('resize')); });
+  };
+  rotate();
+  settle();
+  assertRendererViewport(run, renderer);
+  assert.equal(run.state, state);
+  const sizes = renderer.sizeChanges.length;
+  run.view.unmount();
+  rotate();
+  assert.equal(renderer.sizeChanges.length, sizes);
+});
 
 test('unchanged resize notifications preserve an idle viewer without redundant renderer updates', async () => {
   const run = harness();

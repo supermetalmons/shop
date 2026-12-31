@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { disposeObject3D } from './resources';
+import { createWebGLRuntime } from '../lib/webglRuntime';
+import { disposeObject3D } from '../lib/disposeObject3D';
 import { createClearCardModelLoads } from './modelLoads';
 import { createClearCardFrameLoop } from './frameLoop';
 import { createClearCardInteraction } from './interaction';
@@ -534,13 +535,15 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     previousOptions = options;
   };
 
+  let canvasContext: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   const mountRenderer = (
     canvas: HTMLCanvasElement,
     viewport: HTMLElement,
     { packModelUrl, interactionFrameRateMode = 'unrestricted', onStatusChange }: RendererOptions,
   ) => {
     const cardOnly = !packModelUrl;
-    let disposed = false;
+    const runtime = createWebGLRuntime();
+    const { signal } = runtime;
     let contextLost = false;
     let packLoadFailed = false;
     let packReady = false;
@@ -560,13 +563,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     let lastToneMapping: THREE.ToneMapping | null = null;
     let rectAreaLightReady = false;
     let rectAreaLightLoadPending = false;
-    let resizeObserver: ResizeObserver | null = null;
-    let motionQuery: MediaQueryList | null = null;
-    let handleMotionPreference: (() => void) | null = null;
-    let handleVisibilityChange: (() => void) | null = null;
-    let handleContextLost: ((event: Event) => void) | null = null;
     let syncRendererSize: (() => void) | null = null;
-    let resize: (() => void) | null = null;
     const rendererLogicalSize = new THREE.Vector2();
 
     const packMeshes: THREE.Mesh[] = [];
@@ -748,7 +745,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
         void loadRectAreaLightSupport()
           .then(() => {
             rectAreaLightLoadPending = false;
-            if (disposed) return;
+            if (signal.aborted) return;
             rectAreaLightReady = true;
             markSceneMaterialsForUpdate();
             syncLightVisibility(currentStage, currentLightingConfig);
@@ -756,7 +753,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
           })
           .catch((error) => {
             rectAreaLightLoadPending = false;
-            if (!disposed) {
+            if (!signal.aborted) {
               console.error(
                 '[mons] failed to initialize rectangular area lighting',
                 error,
@@ -822,7 +819,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       cardOnly || currentHitProgressionMode === 'fixed';
 
     const updateViewerStatus = () => {
-      if (disposed) return;
+      if (signal.aborted) return;
       const failed = packLoadFailed || (cardRequiredForViewerStatus() && cardLoadFailed);
       const statusReady = displayModelReady() && (!cardRequiredForViewerStatus() || cardReady);
       currentViewerReady = !contextLost && !failed && statusReady;
@@ -1359,7 +1356,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     };
 
     const registerHit = (clientX: number, clientY: number) => {
-      if (disposed || !currentViewerReady || contextLost || !currentInteractionEnabled) return;
+      if (signal.aborted || !currentViewerReady || contextLost || !currentInteractionEnabled) return;
       if (currentStage !== 'pack' || !packReady) return;
       const hit = computeHitPoint(clientX, clientY);
       if (currentHitProgressionMode === 'reveal-gated') {
@@ -1392,7 +1389,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     };
 
     const performReset = () => {
-      if (disposed || !displayModelReady()) return;
+      if (signal.aborted || !displayModelReady()) return;
       if (cardOnly) {
         finishBreakInstant();
         requestRender();
@@ -1439,7 +1436,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       }
       const snapshotModelReady =
         displayModelReady() && (currentStage === 'pack' || cardReady);
-      if (disposed || contextLost || !snapshotModelReady || !renderer || !currentViewerReady) {
+      if (signal.aborted || contextLost || !snapshotModelReady || !renderer || !currentViewerReady) {
         throw new Error('Snapshot rendering is unavailable while the model is loading.');
       }
       const snapshotStage = currentStage;
@@ -1745,7 +1742,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       return interaction.isUnsettled(rotationInteractionActive) || effectsActive;
     };
 
-    const frameLoop = createClearCardFrameLoop({
+    const frameLoop = createClearCardFrameLoop(runtime, {
       interactionFrameRateMode,
       canRequestRender: () => !contextLost,
       canRender: () => renderer !== null && !contextLost && document.visibilityState === 'visible',
@@ -1809,7 +1806,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
         environmentUpdateTimer = null;
         const nextConfig = pendingEnvironmentConfig;
         pendingEnvironmentConfig = null;
-        if (!nextConfig || disposed || contextLost) return;
+        if (!nextConfig || signal.aborted || contextLost) return;
         try {
           rebuildEnvironment(nextConfig);
           requestRender();
@@ -1970,7 +1967,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     };
 
     const loadCardModel = (modelUrl: string | undefined, force = false) => {
-      if (disposed || !renderer || contextLost) return;
+      if (signal.aborted || !renderer || contextLost) return;
       if (!force && modelUrl && loadedCardModelUrl === modelUrl && cardReady) return;
       if (cardOnly) previewFrameKey = null;
       const loadDecision = clearCardModelLoadDecision({
@@ -2044,7 +2041,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
     };
 
     const initializeViewer = () => {
-      if (disposed) return;
+      if (signal.aborted) return;
       currentRequestRender = requestRender;
       currentBeginInteractionThrottle = beginInteractionThrottle;
       currentReleaseInteractionThrottle = releaseInteractionThrottle;
@@ -2066,7 +2063,7 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       };
 
       syncRendererSize = () => {
-        if (disposed || !renderer || contextLost) return;
+        if (signal.aborted || !renderer || contextLost) return;
         const canvasWidth = Math.max(1, canvas.clientWidth);
         const canvasHeight = Math.max(1, canvas.clientHeight);
         const renderSize = resolveClearCardRenderSize(
@@ -2088,18 +2085,28 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
         cameraAspect = canvasWidth / canvasHeight;
         fitCamera();
       };
-      resize = () => {
+      const resize = () => {
         syncRendererSize?.();
         requestRender();
       };
 
+      const handleContextLost = () => {
+        interaction.cancelDrag();
+        contextLost = true;
+        modelLoads.dispose();
+        frameLoop.stop();
+        if (environmentUpdateTimer !== null) {
+          window.clearTimeout(environmentUpdateTimer);
+          environmentUpdateTimer = null;
+        }
+        pendingEnvironmentConfig = null;
+        currentViewerReady = false;
+        onStatusChange('error');
+      };
+
       try {
-        renderer = new THREE.WebGLRenderer({
-          canvas,
-          alpha: true,
-          antialias: true,
-          powerPreference: 'high-performance',
-        });
+        renderer = runtime.mount({ canvas, powerPreference: 'high-performance' }, handleContextLost);
+        canvasContext = renderer.getContext();
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.transmissionResolutionScale = currentTransmissionResolutionScale;
@@ -2113,26 +2120,8 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
         return;
       }
 
-      handleContextLost = (event) => {
-        event.preventDefault();
-        if (disposed) return;
-        interaction.cancelDrag();
-        contextLost = true;
-        modelLoads.dispose();
-        frameLoop.stop();
-        if (environmentUpdateTimer !== null) {
-          window.clearTimeout(environmentUpdateTimer);
-          environmentUpdateTimer = null;
-        }
-        pendingEnvironmentConfig = null;
-        currentViewerReady = false;
-        onStatusChange('error');
-      };
-      canvas.addEventListener('webglcontextlost', handleContextLost);
-
-      motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-      handleMotionPreference = () => {
-        if (!motionQuery) return;
+      const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const handleMotionPreference = () => {
         currentReducedMotion = motionQuery.matches;
         if (motionQuery.matches) {
           interaction.cancelDrag();
@@ -2141,17 +2130,11 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
         requestRender();
       };
       handleMotionPreference();
-      motionQuery.addEventListener('change', handleMotionPreference);
-
-      handleVisibilityChange = () => {
+      runtime.listen(motionQuery, 'change', handleMotionPreference);
+      runtime.listen(document, 'visibilitychange', () => {
         if (document.visibilityState === 'visible') requestRender();
-      };
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-      window.addEventListener('resize', resize);
-      if (typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(resize);
-        resizeObserver.observe(viewport);
-      }
+      });
+      runtime.observeSize(viewport, resize, { includeWindow: true });
       resize();
       frameLoop.startCalibration();
 
@@ -2209,9 +2192,8 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
 
     frameLoop.scheduleInitialization(initializeViewer);
 
-    return () => {
+    runtime.onDispose(() => {
       interaction.cancelDrag();
-      disposed = true;
       currentViewerReady = false;
       currentRequestRender = null;
       currentApplyRenderQualityForStage = null;
@@ -2227,18 +2209,6 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       currentRetryCardModel = null;
       currentCaptureSnapshot = null;
       modelLoads.dispose();
-      frameLoop.dispose();
-      if (motionQuery && handleMotionPreference) {
-        motionQuery.removeEventListener('change', handleMotionPreference);
-      }
-      if (handleVisibilityChange) {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-      if (handleContextLost) {
-        canvas.removeEventListener('webglcontextlost', handleContextLost);
-      }
-      if (resize) window.removeEventListener('resize', resize);
-      resizeObserver?.disconnect();
       syncRendererSize = null;
       if (environmentUpdateTimer !== null) {
         window.clearTimeout(environmentUpdateTimer);
@@ -2249,17 +2219,21 @@ export function createClearCardViewerRuntime(initialOptions: ClearCardThreeViewe
       environmentRenderTarget = null;
       disposeObject3D(scene);
       renderer?.renderLists.dispose();
-      renderer?.dispose();
-      renderer?.forceContextLoss();
-    };
+    });
+    return runtime.dispose;
   };
 
   let disposeRenderer: (() => void) | null = null;
-  const dispose = () => {
+  const dispose = ({ releaseCanvas }: { releaseCanvas: boolean }) => {
     window.removeEventListener('blur', interaction.handleWindowBlur);
     disposeRenderer?.();
     disposeRenderer = null;
     interaction.setCanvas(null);
+    if (releaseCanvas && canvasContext) {
+      const context = canvasContext;
+      canvasContext = null;
+      if (!context.isContextLost()) context.getExtension('WEBGL_lose_context')?.loseContext();
+    }
   };
   return {
     update,

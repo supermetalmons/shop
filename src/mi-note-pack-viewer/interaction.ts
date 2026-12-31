@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WebGLRuntime } from '../lib/webglRuntime';
 import { MI_NOTE_CARD_HEIGHT, MI_NOTE_CARD_WIDTH, type createMiNotePackModel } from '../lib/miNotePackModel';
 import { createMiNoteCardInput, type PackPointerEvent } from '../lib/miNoteCardInput';
 import { isMiNoteFolderInteractive, type MiNoteFolderPose, type MiNoteRevealEvent } from '../lib/miNoteCardReveal';
@@ -37,7 +38,7 @@ const PACK_HOVER_PITCH = THREE.MathUtils.degToRad(12);
 const PACK_HOVER_YAW = THREE.MathUtils.degToRad(8);
 
 export function createMiNotePackInteraction({ host, model, assets, scene, camera, motion, sparkles: tapSparkles,
-  props, viewport, reducedMotion, disposed, failed, soundEnabled, playSound, invalidate }: {
+  props, viewport, reducedMotion, listen, active, soundEnabled, playSound, invalidate }: {
   host: HTMLElement;
   model: ReturnType<typeof createMiNotePackModel>;
   assets: MiNoteCardAssets;
@@ -48,8 +49,8 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
   props: () => MiNotePackViewerProps;
   viewport: () => { width: number; height: number };
   reducedMotion: () => boolean;
-  disposed: () => boolean;
-  failed: () => boolean;
+  listen: WebGLRuntime['listen'];
+  active: () => boolean;
   soundEnabled: () => boolean;
   playSound: (sound: MiNotePackSound, isCurrent?: () => boolean) => void;
   invalidate: () => void;
@@ -135,7 +136,7 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
       else setPose(pose as MiNoteFolderPose);
     },
     escape() {
-      if (failed() || !props().interactionEnabled) return false;
+      if (!active() || !props().interactionEnabled) return false;
       const state = props().state;
       if (state.selectedCard !== null || cardDrag?.active) {
         returnCard();
@@ -241,7 +242,7 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
     },
     onMove(event, movement) {
       const state = props().state;
-      if (!props().interactionEnabled || failed()
+      if (!props().interactionEnabled || !active()
         || (state.selectedCard === null && state.stage !== 'sealed' && !isMiNoteFolderInteractive(state)
           && (movement.moved || !motion.isUnsealTapWindow()))
         || ((cardDrag?.active || inspectingPointer !== null) && props().activationEnabled === false)) {
@@ -344,7 +345,7 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
       if (gesture?.active) {
         const flick = Math.abs(gesture.flickEndY - gesture.flickStartY) >= 40 && Math.abs(gesture.velocity) > 2;
         const finish = !movement.cancelled && (flick ? gesture.velocity > 0 : gesture.targetProgress >= 0.35);
-        if (!finish && !disposed() && !failed()) dispatch({ type: 'return-card' });
+        if (!finish && active()) dispatch({ type: 'return-card' });
         tapHit = null;
         tapCard = null;
         motion.clearCardTilt();
@@ -376,7 +377,7 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
       if (drag && drag.mode !== 'pending') host.style.cursor = 'pointer';
       drag = null;
       if (host.hasPointerCapture(event.pointerId)) host.releasePointerCapture(event.pointerId);
-      if (swipe && !movement.cancelled && !disposed() && !failed()) {
+      if (swipe && !movement.cancelled && active()) {
         const state = props().state;
         const elapsed = event.timeStamp - swipe.startTime;
         const deltaY = event.clientY - swipe.startY;
@@ -439,14 +440,14 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
   };
   const handlePointerLeave = () => { if (inspectingPointer === null) resetTilt(true); };
   const handleBlur = () => { input.cancel(); resetTilt(); };
-  host.addEventListener('pointerdown', handlePointerDown);
-  host.addEventListener('pointerenter', updatePackHover);
-  host.addEventListener('pointermove', handlePointerMove);
-  host.addEventListener('pointerleave', handlePointerLeave);
-  host.addEventListener('pointerup', handlePointerUp);
-  host.addEventListener('pointercancel', input.onPointerCancel);
-  host.addEventListener('lostpointercapture', input.onLostPointerCapture);
-  window.addEventListener('blur', handleBlur);
+  listen(host, 'pointerdown', handlePointerDown);
+  listen(host, 'pointerenter', updatePackHover);
+  listen(host, 'pointermove', handlePointerMove);
+  listen(host, 'pointerleave', handlePointerLeave);
+  listen(host, 'pointerup', handlePointerUp);
+  listen(host, 'pointercancel', input.onPointerCancel);
+  listen(host, 'lostpointercapture', input.onLostPointerCapture);
+  listen(window, 'blur', handleBlur);
 
   return {
     controls,
@@ -463,17 +464,6 @@ export function createMiNotePackInteraction({ host, model, assets, scene, camera
     motionGesture(): MiNoteMotionGesture {
       return { folderDragging: drag !== null, cardDragging: Boolean(cardDrag?.active),
         cardTargetProgress: cardDrag?.targetProgress ?? 0, hoverEnabled: canHoverPack() };
-    },
-    dispose() {
-      input.cancel();
-      host.removeEventListener('pointerdown', handlePointerDown);
-      host.removeEventListener('pointerenter', updatePackHover);
-      host.removeEventListener('pointermove', handlePointerMove);
-      host.removeEventListener('pointerleave', handlePointerLeave);
-      host.removeEventListener('pointerup', handlePointerUp);
-      host.removeEventListener('pointercancel', input.onPointerCancel);
-      host.removeEventListener('lostpointercapture', input.onLostPointerCapture);
-      window.removeEventListener('blur', handleBlur);
     },
   };
 }

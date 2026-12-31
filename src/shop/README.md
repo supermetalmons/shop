@@ -135,6 +135,10 @@ Inventory source state precedes reveal; inventory presentation consumes reveal's
 
 Dismissing a pack releases the preview controls while the opening remains locked until settlement. An admin viewing a different inventory receives the original wallet’s updates and warnings on return. Changing the connected wallet discards its pending work.
 
+Each WebGL viewer uses a [runtime](../lib/webglRuntime.ts) per mount. Pass a host for a new canvas or a canvas owned by React for Clear Cards. The runtime disposes every renderer and releases the contexts of canvases it creates. For Clear Cards, it resets WebGL state before returning the canvas to React. The viewer keeps the context through renderer replacements and releases it when React detaches the canvas, even if the next renderer has yet to initialize.
+
+The runtime cancels pending frames, removes listeners and releases scene resources in reverse registration order. Register loaded models with `onDispose` before checking `signal.aborted` so a late model is released immediately. Each scene controls its camera, lighting, pixel density, clock and pause behavior.
+
 [Solana transaction stages](../lib/solanaTransaction.ts) apply to mints, pack openings, claims, deliveries, receipt transfers and admin redemptions. Wallet and RPC adapters interpret failures at the call that failed. Retry and display code consume the resulting outcome.
 
 Leaving a product or changing wallets cancels mint preparation and retries. Dismissing an inventory selection cancels only its Open or Send action. When the wallet signs separately, the shop checks cancellation again before broadcasting.

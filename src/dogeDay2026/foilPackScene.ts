@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createWebGLRuntime } from '../lib/webglRuntime';
 import type { DrifCardConfig } from '../drifCards';
 import { createMiNoteCardGeometry } from '../lib/miNoteCardGeometry';
 import { createMiNoteCardMaterial } from '../lib/miNoteCardMaterial';
@@ -89,9 +90,10 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     throw new Error('A pack must contain 1, 2 or 3 cards.');
   }
   const cardCount = options.cards.length;
-  let disposed = false;
+  const runtime = createWebGLRuntime();
+  const { signal } = runtime;
+  const frame = runtime.frame(render);
   let failed = false;
-  let frame = 0;
   let lastFrameTime = 0;
   let time = 0;
   let cardTime = 0;
@@ -117,14 +119,13 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   let flow = createDogeFoilFlow({ reducedMotion: reducedMotion.matches });
   let cardFlow = createDogeCardStackFlow({ count: cardCount, reducedMotion: reducedMotion.matches });
   const abort = new AbortController();
-  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
+  const renderer = runtime.mount({ host, powerPreference: 'low-power' }, contextLost);
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.className = 'doge-day-2026-foil-canvas';
   renderer.domElement.setAttribute('aria-hidden', 'true');
   renderer.domElement.style.position = 'absolute';
   renderer.domElement.style.top = '0';
-  host.append(renderer.domElement);
   const scene = new THREE.Scene();
   const stage = new THREE.Group();
   scene.add(stage);
@@ -136,11 +137,10 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   try {
     pack = createDogeFoilPackModel(cardCount);
   } catch (error) {
-    renderer.dispose();
-    renderer.forceContextLoss();
-    renderer.domElement.remove();
+    runtime.dispose();
     throw error;
   }
+  runtime.onDispose(() => pack.dispose());
   packRoot.add(pack.group);
   stage.add(packRoot);
 
@@ -150,9 +150,12 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   const cardWidth = bounds.max.x - bounds.min.x;
   cardGeometry.scale(2 / cardWidth, 2 / cardWidth, 1);
   const cardBackMaterial = new THREE.MeshBasicMaterial({ color: 0x28272c, side: THREE.BackSide });
+  runtime.onDispose(() => cardBackMaterial.dispose());
+  runtime.onDispose(() => cardGeometry.dispose());
   const textureLoader = (source: string) => loadCardTexture(source, abort.signal, renderer.capabilities.maxTextureSize);
   const cards = options.cards.map((config, index) => {
     const surface = createMiNoteCardMaterial(config, { loadTexture: textureLoader });
+    runtime.onDispose(() => surface.dispose());
     const group = new THREE.Group();
     const tilt = new THREE.Group();
     const front = new THREE.Mesh(cardGeometry, surface.material);
@@ -177,17 +180,16 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   const raycaster = new THREE.Raycaster();
   const hits: THREE.Intersection[] = [];
 
-  const fail = (error: unknown) => {
-    if (disposed || failed) return;
+  function fail(error: unknown) {
+    if (signal.aborted || failed) return;
     failed = true;
     abort.abort();
-    cancelAnimationFrame(frame);
-    frame = 0;
+    frame.cancel();
     options.onError(error instanceof Error ? error : new Error('Unable to render this pack. Please retry.'));
-  };
+  }
   renderer.debug.onShaderError = () => fail(new Error('Unable to render this pack on this device.'));
   const invalidate = () => {
-    if (!disposed && !failed && !frame && !document.hidden) frame = requestAnimationFrame(render);
+    if (!failed && !document.hidden) frame.request();
   };
   function commit(next: typeof flow) {
     const changed = next.stage !== flow.stage || next.hitCount !== flow.hitCount;
@@ -239,7 +241,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     invalidate();
   }
   function activate() {
-    if (disposed || failed || firstFrame || inspectionTime !== null) return;
+    if (signal.aborted || failed || firstFrame || inspectionTime !== null) return;
     if (flow.stage === 'revealed') {
       if (cardTransitioning() || !flow.ready) return;
       if (cardCount > 1 && cardFlow.stage !== 'row') {
@@ -271,7 +273,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     return hits[0];
   }
   function updateCursor(event?: PackPointerEvent) {
-    if (disposed || failed) return;
+    if (signal.aborted || failed) return;
     if (event) {
       if (!event.isPrimary || event.pointerType !== 'mouse') return;
       mousePosition = { clientX: event.clientX, clientY: event.clientY };
@@ -279,7 +281,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     host.style.cursor = mousePosition && intersect(mousePosition, true) ? 'pointer' : '';
   }
   const input = createMiNoteCardInput(() => {
-    if (disposed || failed || inspectionTime !== null) return;
+    if (signal.aborted || failed || inspectionTime !== null) return;
     if (pointerTarget === 'background') options.onBackgroundTap();
     else if (flow.stage !== 'revealed') activate();
     else if (pointerCardIndex === cardFlow.activeIndex) advanceCards();
@@ -287,7 +289,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     maxTapDurationMs: 600,
     maxTapMovementPx: 8,
     onStart(event) {
-      if (disposed || failed || inspectionTime !== null) return false;
+      if (signal.aborted || failed || inspectionTime !== null) return false;
       updateCursor(event);
       const hit = intersect(event);
       pointerTarget = hit ? (flow.stage === 'revealed' ? 'card' : 'pack') : 'background';
@@ -326,7 +328,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     },
   });
   function aimCard(event: PackPointerEvent, index: number) {
-    if (disposed || failed || !canInspect(index) || reducedMotion.matches) return;
+    if (signal.aborted || failed || !canInspect(index) || reducedMotion.matches) return;
     const card = cards[index];
     const rect = host.getBoundingClientRect();
     card.group.updateWorldMatrix(true, false);
@@ -361,8 +363,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     invalidate();
   }
   function render(stamp: number) {
-    frame = 0;
-    if (disposed || failed || document.hidden) return;
+    if (signal.aborted || failed || document.hidden) return;
     updateDrawingBuffer();
     const elapsed = lastFrameTime ? stamp - lastFrameTime : 16.67;
     const dt = Math.min(elapsed, 50) / 1000;
@@ -373,7 +374,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       if (flow.stage === 'revealed' && flow.ready) cardTime += dt * 1000;
       commitCardFlow(advanceDogeCardStackFlow(cardFlow, cardTime));
     }
-    if (disposed || failed) return;
+    if (signal.aborted || failed) return;
     const pose = inspectionTime === null ? sampleDogeFoilFlow(flow, time) : {
       hit: 0, hitX: 0, hitY: 0, variant: 0, ...sampleDogeFoilOpening(inspectionTime),
     };
@@ -445,13 +446,10 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   function visibilityChange() {
     resetPointer();
     lastFrameTime = 0;
-    if (document.hidden) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    } else invalidate();
+    if (document.hidden) frame.cancel();
+    else invalidate();
   }
-  function contextLost(event: Event) {
-    event.preventDefault();
+  function contextLost() {
     fail(new Error('The 3D display was interrupted. Please retry.'));
   }
   function motionChange() {
@@ -460,25 +458,27 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     commitCardFlow(advanceDogeCardStackFlow({ ...cardFlow, reducedMotion: reducedMotion.matches }, cardTime));
     invalidate();
   }
-  host.addEventListener('pointerdown', input.onPointerDown);
-  host.addEventListener('pointermove', pointerMove);
-  host.addEventListener('pointerup', input.onPointerUp);
-  host.addEventListener('pointercancel', input.onPointerCancel);
-  host.addEventListener('lostpointercapture', input.onLostPointerCapture);
-  host.addEventListener('pointerleave', pointerLeave);
-  window.addEventListener('blur', resetPointer);
-  window.addEventListener('resize', resize);
-  document.addEventListener('visibilitychange', visibilityChange);
-  reducedMotion.addEventListener('change', motionChange);
-  renderer.domElement.addEventListener('webglcontextlost', contextLost);
-  const observer = new ResizeObserver(resize);
-  observer.observe(host);
+  runtime.onDispose(() => {
+    input.cancel();
+    abort.abort();
+    host.style.cursor = '';
+  });
+  runtime.listen(host, 'pointerdown', input.onPointerDown);
+  runtime.listen(host, 'pointermove', pointerMove);
+  runtime.listen(host, 'pointerup', input.onPointerUp);
+  runtime.listen(host, 'pointercancel', input.onPointerCancel);
+  runtime.listen(host, 'lostpointercapture', input.onLostPointerCapture);
+  runtime.listen(host, 'pointerleave', pointerLeave);
+  runtime.listen(window, 'blur', resetPointer);
+  runtime.listen(document, 'visibilitychange', visibilityChange);
+  runtime.listen(reducedMotion, 'change', motionChange);
+  runtime.observeSize(host, resize, { includeWindow: true });
   resize();
   options.onStageChange(inspectionTime === null ? flow.stage : inspectionTime >= 1300 ? 'revealed' : 'opening', flow.hitCount);
   reportCardState();
 
   void Promise.all(cards.map((card, index) => card.surface.setEffect(options.cards[index].effect))).then(() => {
-    if (disposed || failed) return;
+    if (signal.aborted || failed) return;
     const textures = new Set<THREE.Texture>();
     cards.forEach(({ surface, group }) => {
       Object.values(surface.material.uniforms).forEach(({ value }) => {
@@ -488,7 +488,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
     });
     textures.forEach(texture => renderer.initTexture(texture));
     renderer.compile(scene, camera);
-    if (disposed || failed) return;
+    if (signal.aborted || failed) return;
     if (renderer.getContext().isContextLost()) {
       fail(new Error('The 3D display was interrupted. Please retry.'));
       return;
@@ -499,7 +499,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       renderer.setRenderTarget(warmTarget);
       cards.forEach(card => { card.group.visible = false; });
       for (const card of cards) {
-        if (disposed || failed) return;
+        if (signal.aborted || failed) return;
         card.group.visible = true;
         card.surface.update(card.front, camera);
         renderer.render(scene, camera);
@@ -515,7 +515,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       packRoot.visible = true;
       cards.forEach(card => { card.group.visible = false; });
     }
-    if (disposed || failed) return;
+    if (signal.aborted || failed) return;
     if (renderer.getContext().isContextLost()) {
       fail(new Error('The 3D display was interrupted. Please retry.'));
       return;
@@ -529,7 +529,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
   return {
     activate,
     setInspectionTime(value: number | null) {
-      if (disposed || failed) return;
+      if (signal.aborted || failed) return;
       inspectionTime = value === null ? null : Number.isFinite(value) ? Math.max(0, Math.min(1300, value)) : 0;
       resetTilt(true);
       lastFrameTime = 0;
@@ -537,12 +537,12 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       invalidate();
     },
     setInspectionDensity(value: number | null) {
-      if (disposed || failed) return;
+      if (signal.aborted || failed) return;
       inspectionDensity = value === null || !Number.isFinite(value) ? null : Math.max(1, Math.min(3, value));
       invalidate();
     },
     captureOpeningFrames() {
-      if (disposed || failed || !gpuReady || inspectionTime === null || document.hidden) return [];
+      if (signal.aborted || failed || !gpuReady || inspectionTime === null || document.hidden) return [];
       const previousTime = inspectionTime;
       const cropWidth = Math.min(width, cardWidthPx * 2.7);
       const cropLeft = (width - cropWidth) / 2;
@@ -550,8 +550,7 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       const tileHeight = Math.round(tileWidth * height / cropWidth);
       const labelHeight = 24;
       const sheets: string[] = [];
-      cancelAnimationFrame(frame);
-      frame = 0;
+      frame.cancel();
       try {
         for (let first = 0; first < 79; first += 20) {
           const canvas = document.createElement('canvas');
@@ -586,37 +585,11 @@ export function createDogeFoilScene(host: HTMLDivElement, options: SceneOptions)
       return sheets;
     },
     setCardReady(value: boolean) {
-      if (disposed || failed) return;
+      if (signal.aborted || failed) return;
       ready = value;
       commit(readyDogeFoilFlow(flow, ready && gpuReady, time));
       invalidate();
     },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      input.cancel();
-      abort.abort();
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      host.removeEventListener('pointerdown', input.onPointerDown);
-      host.removeEventListener('pointermove', pointerMove);
-      host.removeEventListener('pointerup', input.onPointerUp);
-      host.removeEventListener('pointercancel', input.onPointerCancel);
-      host.removeEventListener('lostpointercapture', input.onLostPointerCapture);
-      host.removeEventListener('pointerleave', pointerLeave);
-      window.removeEventListener('blur', resetPointer);
-      window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', visibilityChange);
-      reducedMotion.removeEventListener('change', motionChange);
-      renderer.domElement.removeEventListener('webglcontextlost', contextLost);
-      renderer.domElement.remove();
-      host.style.cursor = '';
-      cards.forEach(card => card.surface.dispose());
-      cardGeometry.dispose();
-      cardBackMaterial.dispose();
-      pack.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
-    },
+    dispose: runtime.dispose,
   };
 }

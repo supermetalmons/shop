@@ -2,7 +2,7 @@ import { LoadingManager, type Object3D } from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { releaseClearCardModelLoadResources, type ClearCardModelLoadResources } from '../lib/clearCardModelLoadResources';
-import { disposeObject3D } from './resources';
+import { disposeObject3D } from '../lib/disposeObject3D';
 
 const DRACO_DECODER_PATH = '/draco/0.185.1/';
 type ModelKind = 'pack' | 'card';
