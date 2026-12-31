@@ -85,6 +85,27 @@ test('inventory and confirmations match each token to its onchain kind and displ
   }
 });
 
+test('supplemental inventory accepts only a subset of the requested IDs and cannot advance pagination', async t => {
+  const expectedTokenIds = ['0x1', '2'];
+  const request = { ...testCollection, owner, cursor: null, expectedTokenIds, expectedOnly: true };
+  const item = { ...testCollection, owner, tokenId: '1', kind: 'artwork' as const, displayId: 1,
+    id: ethereumAssetId(config.chainId, testCollection.contractAddress, '1'), name: 'Artwork', image: 'https://example.org/a.png' };
+  const other = { ...item, tokenId: '3', displayId: 3, id: ethereumAssetId(config.chainId, testCollection.contractAddress, '3') };
+  const page = { items: [item], observedBlock: 1, nextCursor: null };
+  let response: unknown;
+  mockMethod(t, globalThis, 'fetch', async () => Response.json(response));
+  const read = () => ethereumApi.inventory(config, owner, null, undefined, expectedTokenIds, { expectedOnly: true });
+  for (const items of [[], [item]]) {
+    response = validatedResult(routes.inventory, request, { ...page, items });
+    assert.deepEqual((await read()).items, items);
+  }
+  for (const bad of [{ ...page, nextCursor: 'more' }, { ...page, items: [other] }, { ...page, items: [item, item] }]) {
+    response = bad;
+    assert.throws(() => validatedResult(routes.inventory, request, bad), ApiResponseError);
+    await assert.rejects(read(), /invalid response/);
+  }
+});
+
 test('mixed-case collection selectors match the returned scope, inventory items and logs', () => {
   const contractAddress = '0x' + 'ab'.repeat(20);
   const scope = { chainId: config.chainId, contractAddress, deploymentId: 'test-sepolia', dropId: config.dropId, catalogRevision: 1 };

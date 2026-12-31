@@ -11,7 +11,7 @@ import {
   type EthereumItemKind,
 } from '../ethereum/protocol.ts';
 import { ethereumAmount, ethereumCount, matchesEthereumAddress, validEthereumNetwork } from '../ethereum/validation.ts';
-import { isEthereumMetadata, parseEthereumConfig, parseEthereumInventoryItem, validEthereumCatalogScope } from './ethereumItems.ts';
+import { assertEthereumCatalog, isEthereumMetadata, parseEthereumConfig, parseEthereumInventoryItem, validEthereumCatalogScope } from './ethereumItems.ts';
 import { ethereumRoute } from './ethereumRoute.ts';
 import { isRecord } from './validation.ts';
 
@@ -19,7 +19,12 @@ type Collection = Pick<Ethereum111kConfig, 'chainId' | 'contractAddress' | 'depl
   dropId?: string; scoped?: boolean;
 };
 type OwnerRequest = Collection & { owner: string | null };
-type InventoryRequest = Collection & { owner: string; cursor: string | null };
+type InventoryRequest = Collection & {
+  owner: string;
+  cursor: string | null;
+  expectedOnly?: boolean;
+  expectedTokenIds?: readonly string[];
+};
 type MetadataRequest = { kind: EthereumItemKind; displayId: number } & Partial<Collection>;
 type ConfirmationRequest = Collection & { transactionHash: string };
 type ConfirmationResult = EthereumTransactionConfirmResponse & { logs?: EthereumLog[] };
@@ -112,7 +117,13 @@ function inventory(value: unknown, request: InventoryRequest): EthereumInventory
     ...(value.deploymentId !== undefined && { deploymentId: value.deploymentId }),
   };
   if (!scope) return null;
+  assertEthereumCatalog(request, scope);
   const items = value.items.map(item => parseEthereumInventoryItem(item, request, request.owner));
+  if (request.expectedOnly) {
+    if (request.cursor !== null || value.nextCursor !== null || !request.expectedTokenIds?.length) return null;
+    const expected = new Set(request.expectedTokenIds.map(normalizeEthereumTokenId));
+    if (expected.has(null) || items.some(item => !expected.delete(item.tokenId))) return null;
+  }
   return { ...scope, items, nextCursor: value.nextCursor, observedBlock: value.observedBlock };
 }
 

@@ -26,7 +26,7 @@ const confirmationSchema = z.object({
 const readParameters: Readonly<Record<string, readonly string[]>> = {
   [routes.config.path]: [],
   [routes.stats.path]: ['owner'],
-  [routes.inventory.path]: ['owner', 'cursor', 'expectedTokenIds'],
+  [routes.inventory.path]: ['owner', 'cursor', 'expectedTokenIds', 'expectedOnly'],
   [routes.metadata.path]: ['kind', 'displayId'],
 };
 

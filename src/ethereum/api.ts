@@ -1,14 +1,11 @@
 import { ethereumPublicRoutes as routes } from '../../shared/api/ethereumPublic';
-import type {
-  Ethereum111kConfig, EthereumInventoryItem, EthereumInventoryResponse, EthereumTransactionConfirmResponse,
-} from '../../shared/ethereum/api';
+import type { Ethereum111kConfig, EthereumTransactionConfirmResponse } from '../../shared/ethereum/api';
 import { fixedEthereumMetadata } from '../../shared/ethereum/fixedMetadata';
 import {
-  ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, ETHEREUM_MAX_INVENTORY_EXPECTED_IDS, ETHEREUM_MAX_RELICS,
+  ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, ETHEREUM_MAX_RELICS,
   normalizeEthereumAddress, type EthereumMetadata,
 } from '../../shared/ethereum/protocol';
 import { abortScope } from '../lib/abortScope';
-import { assertEthereumCatalog, assertSameEthereumCatalog, retainEthereumMetadata } from './catalogRevision';
 import { ethereumProfileApi } from './profileApi';
 import { matchesEthereumOperationEvent } from './recovery';
 import { decodeEthereumResponse, EthereumApiError, requestEthereumRoute } from './request';
@@ -69,41 +66,18 @@ export const ethereumApi = {
     const query = address ? new URLSearchParams({ owner: address }) : undefined;
     return requestEthereumRoute(routes.stats, { ...collection(config), owner: address }, { query, signal });
   },
-  async inventory(config: Ethereum111kConfig, owner: string, cursor: string | null, signal?: AbortSignal, expectedTokenIds: string[] = []): Promise<EthereumInventoryResponse> {
-    const expected = cursor ? [] : [...new Set(expectedTokenIds)];
-    if (expected.length > ETHEREUM_MAX_INVENTORY_EXPECTED_IDS) throw new Error('Too many expected Ethereum token IDs.');
-    const batches: string[][] = [];
-    for (let offset = 0; offset < expected.length; offset += ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE) {
-      batches.push(expected.slice(offset, offset + ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE));
+  async inventory(config: Ethereum111kConfig, owner: string, cursor: string | null, signal?: AbortSignal,
+    expectedTokenIds: string[] = [], { expectedOnly = false } = {}) {
+    const query = new URLSearchParams({ owner });
+    if (cursor) query.set('cursor', cursor);
+    else if (expectedTokenIds.length) {
+      if (expectedTokenIds.length > ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE) throw new Error('Too many expected Ethereum token IDs.');
+      query.set('expectedTokenIds', expectedTokenIds.join(','));
     }
-    if (!batches.length) batches.push([]);
-    for (let attempt = 0; ; attempt++) {
-      const pages: EthereumInventoryResponse[] = [];
-      for (let offset = 0; offset < batches.length; offset += 2) {
-        signal?.throwIfAborted();
-        pages.push(...await Promise.all(batches.slice(offset, offset + 2).map(async ids => {
-          const params = new URLSearchParams({ owner });
-          if (cursor) params.set('cursor', cursor);
-          else if (ids.length) params.set('expectedTokenIds', ids.join(','));
-          const page = await requestEthereumRoute(routes.inventory, {
-            ...collection(config), owner, cursor,
-          }, { query: params, signal, preserveTraitNumbers: true });
-          assertEthereumCatalog(config, page);
-          return page;
-        })));
-      }
-      for (const page of pages) assertSameEthereumCatalog(pages[0], page);
-      const catalogRevision = Math.max(...pages.map(page => page.catalogRevision ?? 0));
-      if (attempt === 0 && pages.some(page => (page.catalogRevision ?? 0) !== catalogRevision)) continue;
-      const items = new Map<string, EthereumInventoryItem>();
-      for (const item of pages.flatMap(page => page.items)) items.set(item.id, retainEthereumMetadata(items.get(item.id), item));
-      return {
-        ...pages[0],
-        ...(pages.some(page => page.catalogRevision !== undefined) && { catalogRevision }),
-        items: [...items.values()],
-        observedBlock: Math.min(...pages.map(page => page.observedBlock)),
-      };
-    }
+    if (expectedOnly) query.set('expectedOnly', 'true');
+    return requestEthereumRoute(routes.inventory, {
+      ...collection(config), owner, cursor, expectedOnly, expectedTokenIds,
+    }, { query, signal, preserveTraitNumbers: true });
   },
   async confirm(transactionHash: string, config: Ethereum111kConfig, owner: string, signal?: AbortSignal, operation?: EthereumSubmission): Promise<EthereumTransactionConfirmResponse> {
     const { logs, ...value } = await requestEthereumRoute(routes.transactionsConfirm, {

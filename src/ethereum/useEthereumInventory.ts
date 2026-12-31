@@ -23,7 +23,7 @@ export function useEthereumInventory(config: Ethereum111kConfig, owner: string |
     queryFn: context => runEthereumRead(context, async signal => {
       const confirmed = readEthereumConfirmedInventory(scope!);
       const burned = new Set(confirmed.burnedTokenIds);
-      const expected = [...new Set([...readEthereumInventoryExpected(scope!), ...confirmed.tokenIds])].filter(id => !burned.has(id));
+      const expected = [...readEthereumInventoryExpected(scope!), ...confirmed.tokenIds].filter(id => !burned.has(id));
       try {
         const result = await fetchEthereumInventory(config, owner!, signal, expected,
           client.getQueryData(queryKey) ? undefined : items => {

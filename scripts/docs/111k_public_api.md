@@ -48,7 +48,7 @@ Every example below uses this query prefix:
 | --- | --- | --- |
 | `/ethereum/111k/config` | None | Public readiness, sale state, network information, prices, and transaction limits. |
 | `/ethereum/111k/stats` | Optional `owner=<wallet>` | Supply, live prices, discount root, and wallet discount usage. |
-| `/ethereum/111k/inventory` | Required `owner=<wallet>`; optional `cursor`, `expectedTokenIds` | Owned items, pagination cursor, and observed block. |
+| `/ethereum/111k/inventory` | Required `owner=<wallet>` and optional `cursor`, `expectedTokenIds`, `expectedOnly` | Owned items, pagination cursor, and observed block. |
 | `/ethereum/111k/metadata` | Required `kind`, `displayId` | Metadata for one item plus collection identity. |
 | `/ethereum/111k/relics` | Optional `owner=<wallet>` | Relic supply, selected-ID availability, wallet allowance, and public relic sale state. |
 
@@ -88,7 +88,9 @@ Inventory returns `items`, `nextCursor`, and `observedBlock`, with collection id
 
 The first response checks up to 30 indexed items plus any recent IDs. Subsequent responses can include up to 90 indexed items. Large metadata, slow reads or limited provider capacity can shorten a page. Continue until `nextCursor` is `null`, even if a page is short or empty.
 
-Pass the returned opaque `nextCursor` unchanged to fetch another page, retaining the same owner and collection. On the first page, `expectedTokenIds` may contain up to 100 comma-separated onchain token IDs from a recent transaction. These IDs are checked against current onchain ownership to bridge indexer lag; they do not bypass ownership checks and are not used on subsequent cursor pages.
+Pass the returned opaque `nextCursor` unchanged to fetch another page, retaining the same owner and collection. On the first page, `expectedTokenIds` may contain up to 100 comma-separated onchain token IDs from a recent transaction. The API checks current onchain ownership to bridge indexer lag. Cursor pages ignore these IDs.
+
+To check additional IDs without repeating the first indexed page, send `expectedOnly=true` with the same owner and collection, 1–100 `expectedTokenIds` and no `cursor`. Each supplemental response contains only requested tokens owned at its observed block and always returns `nextCursor: null`. Continue the indexed scan using its own cursor. Merge results by token ID and retain the newest metadata for each token.
 
 Metadata uses an item kind and its **display ID**:
 

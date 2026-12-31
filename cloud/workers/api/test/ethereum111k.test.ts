@@ -5069,6 +5069,21 @@ test('bundled transactions confirm more than 150 minted items with complete meta
   } finally { f.close(); }
 });
 
+test('supplemental local inventory checks only the supplied IDs at the captured block without scanning transfer logs', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.state.tokens.set('8', { kind: 1, displayId: 8, owner: OTHER_WALLET });
+  const result = await f.request<EthereumInventoryResponse>(`${paths.inventory}?owner=${WALLET}&expectedOnly=true&expectedTokenIds=7,8,9`);
+  assert.equal(result.response.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.items.map(item => item.tokenId), ['7']);
+  assert.equal(result.body.nextCursor, null);
+  assert.equal(result.body.observedBlock, 102);
+  assert.equal(f.state.calls.some(call => call.method === 'eth_getLogs'), false);
+  assert.deepEqual(f.state.calls.filter(call => call.method === 'eth_call').map(call => call.params), [
+    [{ to: CONTRACT, data: encodeCall('getTokenInfos(uint256[])', ['uint256[]'], [[7, 8, 9]]) }, { blockHash: blockHash(102), requireCanonical: true }],
+  ]);
+});
+
 test('local inventory recovers expected IDs at its captured hash when log discovery briefly sees another fork', async () => {
   const f = fixture();
   try {

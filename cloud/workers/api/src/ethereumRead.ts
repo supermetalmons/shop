@@ -358,6 +358,10 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   const cursor = url.searchParams.get('cursor');
   if (cursor && cursor.length > 4096) throw new EthereumApiError('invalid-argument', 'Invalid inventory cursor.');
   const expected = url.searchParams.get('expectedTokenIds');
+  const expectedOnly = url.searchParams.has('expectedOnly');
+  if (expectedOnly && (url.searchParams.get('expectedOnly') !== 'true' || !expected || cursor !== null)) {
+    throw new EthereumApiError('invalid-argument', 'Use expectedOnly=true with expectedTokenIds and no cursor.');
+  }
   const extraIds = expected && !cursor ? expected.split(',').map(normalizeEthereumTokenId) : [];
   if (extraIds.length > ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE || extraIds.some((id) => !id)) throw new EthereumApiError('invalid-argument', 'Invalid recent token IDs.');
   const recentIds = [...new Set(extraIds.filter((id): id is string => id !== null))];
@@ -367,7 +371,7 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   }
   const mergeUntil = performance.now() + INVENTORY_MERGE_WINDOW_MS;
   const snapshot = await ethereumBlockSnapshot(context);
-  const holdings = local ? await localOwnerInfos(context, wallet, snapshot.blockNumber, snapshot.blockHash) : null;
+  const holdings = local && !expectedOnly ? await localOwnerInfos(context, wallet, snapshot.blockNumber, snapshot.blockHash) : null;
   const seen = new Set<string>();
   const cursors = new Set<string>();
   const readOwners = async (key: string | null, source = context) => {
@@ -385,7 +389,8 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
         infos.push(...holdings.filter(info => recent.has(info.tokenId)), ...recovered);
       }
     } else {
-      const page = await (cachedAlchemyOwnerIds(source, wallet, key) ?? readAlchemyOwnerIds(source, wallet, key));
+      const page = expectedOnly ? { ids: [], nextCursor: null }
+        : await (cachedAlchemyOwnerIds(source, wallet, key) ?? readAlchemyOwnerIds(source, wallet, key));
       nextCursor = page.nextCursor;
       if (nextCursor !== null && (!nextCursor || cursors.has(nextCursor))) throw new EthereumApiError('unavailable', 'Invalid inventory pagination.');
       const ids = [...new Set([...page.ids, ...recentIds])].filter(id => !seen.has(id));
@@ -430,7 +435,7 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   }
   await verifyEthereumBlockSnapshot(context, snapshot);
   if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, page.catalog);
-  return validatedResult(routes.inventory, { ...context.config, owner: wallet, cursor },
+  return validatedResult(routes.inventory, { ...context.config, owner: wallet, cursor, expectedOnly, expectedTokenIds: recentIds },
     { items, catalogRevision, deploymentId, nextCursor: page.nextCursor, observedBlock: snapshot.blockNumber });
 }
 

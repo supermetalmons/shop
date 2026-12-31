@@ -5,10 +5,11 @@ import { createElement, type PropsWithChildren } from 'react';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { resolveEthereum111kConfig } from '../../../shared/ethereum/config.ts';
 import type { EthereumInventoryItem, EthereumInventoryResponse } from '../../../shared/ethereum/api.ts';
-import { ethereumAssetId, ETHEREUM_MAX_INVENTORY_EXPECTED_IDS } from '../../../shared/ethereum/protocol.ts';
+import { ethereumAssetId } from '../../../shared/ethereum/protocol.ts';
 import type { InventoryItem } from '../../../src/types.ts';
 import { buildEthereumInventoryItems } from '../../../src/ethereum/inventory.ts';
 import { EthereumCatalogChangedError } from '../../../src/ethereum/catalogRevision.ts';
+import { ethereumReadRetry, runEthereumRead } from '../../../src/ethereum/readRetry.ts';
 
 let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
@@ -130,23 +131,118 @@ test('concurrent expected-ID inventory requests cannot merge different catalog i
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [], nextCursor: null, observedBlock: 1,
     deploymentId: ++calls === 1 ? 'first' : 'second', catalogRevision: 0 }));
-  await assert.rejects(ethereumApi.inventory(config, owner, null, undefined,
+  await assert.rejects(fetchEthereumInventory(config, owner, new AbortController().signal,
     Array.from({ length: 101 }, (_, index) => String(index + 1))), EthereumCatalogChangedError);
   assert.equal(calls, 2);
 });
 
-for (const stage of ['cursor', 'expected'] as const) test(`catalog changes during ${stage} inventory aggregation retry internally`, async t => {
+for (const first of ['owner', 'supplemental']) test(`a replacement ${first} page cancels its sibling and refreshes the config`, async t => {
+  const client = new QueryClient();
+  clients.push(client);
+  const current = { ...config, deploymentId: 'original' };
+  const configKey = ['ethereum111k', 'config'];
+  client.setQueryData(configKey, current);
+  const scope = ethereumInventoryScope(current, owner)!;
+  writeEthereumExpected(scope, Array.from({ length: 101 }, (_, i) => String(i + 1)));
+  const contractAddress = `0x${'44'.repeat(20)}`;
+  const replacement = { ...token('1'), contractAddress, id: ethereumAssetId(config.chainId, contractAddress, '1') };
+  let sibling!: AbortSignal;
+  mockMethod(t, globalThis, 'fetch', async (input, init) => {
+    const kind = new URL(String(input)).searchParams.has('expectedOnly') ? 'supplemental' : 'owner';
+    if (kind !== first) {
+      sibling = init!.signal!;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    return Response.json({ items: kind === 'owner' ? [replacement] : [], nextCursor: null, observedBlock: 1,
+      deploymentId: 'replacement', catalogRevision: 0 });
+  });
+  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+  const view = renderHook(() => useEthereumInventory(current, owner, scope), { wrapper });
+  await waitFor(() => assert.ok(view.result.current.query.failureReason));
+  const error = view.result.current.query.failureReason;
+  assert.ok(error instanceof EthereumCatalogChangedError);
+  assert.equal(sibling.reason, error);
+  assert.equal(client.getQueryState(configKey)?.isInvalidated, true);
+  assert.equal(view.result.current.previewItems, undefined);
+});
+
+test('a deployment change after the first inventory page cancels a pending cursor without a configured deployment', async t => {
+  let sibling!: AbortSignal;
+  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor, signal, expected) => {
+    if (cursor) {
+      sibling = signal!;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      throw new Error('Late cursor failure');
+    }
+    return { items: [], observedBlock: 1, nextCursor: expected?.[0] === '1' ? 'next' : null,
+      deploymentId: expected?.[0] === '201' ? 'replacement' : 'original' };
+  });
+  const ids = Array.from({ length: 201 }, (_, i) => String(i + 1));
+  await assert.rejects(fetchEthereumInventory(config, owner, new AbortController().signal, ids), EthereumCatalogChangedError);
+  assert.ok(sibling.reason instanceof EthereumCatalogChangedError);
+});
+
+test('a cursor checks the deployment learned from the first page before decoding replacement items', async t => {
+  const contractAddress = `0x${'44'.repeat(20)}`;
+  const replacement = { ...token('1'), contractAddress, id: ethereumAssetId(config.chainId, contractAddress, '1') };
+  mockMethod(t, globalThis, 'fetch', async input => {
+    const cursor = new URL(String(input)).searchParams.get('cursor');
+    return Response.json(cursor
+      ? { items: [replacement], nextCursor: null, observedBlock: 2, deploymentId: 'replacement' }
+      : { items: [], nextCursor: 'more', observedBlock: 1, deploymentId: 'original' });
+  });
+  await assert.rejects(fetchEthereumInventory(config, owner, new AbortController().signal), EthereumCatalogChangedError);
+});
+
+test('an inventory revision retry cannot copy metadata across deployments', async t => {
   let calls = 0;
-  t.mock.method(ethereumApi, 'inventory', async () => ({ items: [token(String(++calls))], observedBlock: calls,
-    nextCursor: stage === 'cursor' && calls === 1 ? 'more' : null, deploymentId: 'v17', catalogRevision: calls - 1 }));
-  const expected = stage === 'expected' ? Array.from({ length: ETHEREUM_MAX_INVENTORY_EXPECTED_IDS + 1 }, (_, index) => String(index + 1)) : [];
+  t.mock.method(ethereumApi, 'inventory', async () => ({
+    items: [token('1')], observedBlock: ++calls, nextCursor: calls === 1 ? 'more' : null,
+    deploymentId: calls <= 2 ? 'first' : 'second', catalogRevision: calls - 1,
+  }));
+  await assert.rejects(fetchEthereumInventory(config, owner, new AbortController().signal), EthereumCatalogChangedError);
+  assert.equal(calls, 3);
+});
+
+test('catalog changes clear the preview and restart before fetching more stale cursor pages', async t => {
+  const cursors: (string | null)[] = [];
+  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+    const call = cursors.push(cursor);
+    return { items: [token(String(call))], observedBlock: call, nextCursor: call < 3 ? String(call) : null,
+      deploymentId: 'v17', catalogRevision: call - 1 };
+  });
   const previews: string[][] = [];
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, [],
+    items => previews.push(items.map(item => item.tokenId)));
+  assert.deepEqual(previews, [['1'], []]);
+  assert.deepEqual(cursors, [null, '1', null]);
+  assert.equal(result.catalogRevision, 2);
+  assert.equal(result.items[0].tokenId, '3');
+});
+
+test('supplemental revision changes restart the full scan once and preserve only still-owned metadata', async t => {
+  const expected = Array.from({ length: 201 }, (_, index) => String(index + 1));
+  const requests: string[][] = [];
+  const previews: string[][] = [];
+  const newer = { ...token('101'), name: 'Newer artwork', metadataRevision: 2 };
+  mockMethod(t, globalThis, 'fetch', async input => {
+    const params = new URL(String(input)).searchParams;
+    const ids = params.get('expectedTokenIds')!.split(',');
+    const retry = requests.length >= 3;
+    requests.push(ids);
+    assert.equal(params.has('expectedOnly'), ids[0] !== '1');
+    const items = ids[0] === '101' && !retry ? [newer] : ids[0] === '1' && retry ? [] : [token(ids[0])];
+    return Response.json({ items, nextCursor: null, observedBlock: requests.length,
+      deploymentId: 'v17', catalogRevision: Number(retry) + Number(ids[0] === '201') });
+  });
   const result = await fetchEthereumInventory(config, owner, new AbortController().signal, expected,
     items => previews.push(items.map(item => item.tokenId)));
-  assert.deepEqual(previews, stage === 'cursor' ? [['1'], []] : [['1'], [], ['3'], []]);
-  assert.equal(calls, stage === 'cursor' ? 3 : 4);
-  assert.equal(result.catalogRevision, calls - 1);
-  assert.equal(result.items[0].tokenId, '3');
+  assert.deepEqual(requests.flat(), [...expected, ...expected]);
+  assert.deepEqual(previews, [['1', '101'], [], ['101'], []]);
+  assert.equal(result.observedBlock, 4);
+  assert.equal(result.catalogRevision, 2);
+  assert.deepEqual(result.items.map(item => item.tokenId), ['101', '201']);
+  assert.equal(result.items[0].name, newer.name);
 });
 
 test('refreshing an unchanged inventory does not rerender the grid after a preview', async t => {
@@ -210,6 +306,43 @@ test('a catalog revision refresh keeps visible inventory and lets an in-flight r
   await act(async () => { await pending; });
   await waitFor(() => assert.deepEqual(view.result.current.data?.items, [{ ...token('2'), metadataRevision: 2 }]), { timeout: 3_000 });
   assert.equal(view.result.current.data?.catalogRevision, 1);
+});
+
+for (const failed of ['cursor', 'supplemental']) test(`a failed ${failed} read cancels its sibling before inventory retries`, async t => {
+  const client = new QueryClient();
+  clients.push(client);
+  const ids = Array.from({ length: 201 }, (_, index) => String(index + 1));
+  let attempts = 0;
+  let active = 0;
+  let peak = 0;
+  let pending!: AbortSignal;
+  mockMethod(t, globalThis, 'fetch', async (input, init) => {
+    const params = new URL(String(input)).searchParams;
+    const first = !params.has('cursor') && !params.has('expectedOnly');
+    if (first) attempts++;
+    peak = Math.max(peak, ++active);
+    try {
+      await Promise.resolve();
+      if (attempts === 1 && (params.has('cursor') || params.get('expectedTokenIds') === '201')) {
+        const kind = params.has('cursor') ? 'cursor' : 'supplemental';
+        if (kind === failed) return Response.json({ error: { code: 'unavailable' } }, { status: 503 });
+        pending = init!.signal!;
+        return await new Promise<Response>((_, reject) => {
+          pending.addEventListener('abort', () => reject(pending.reason), { once: true });
+        });
+      }
+      return Response.json({ items: [], nextCursor: first ? 'more' : null, observedBlock: attempts });
+    } finally { active--; }
+  });
+  const result = await client.fetchQuery({
+    queryKey: ['inventory', owner], retry: ethereumReadRetry, retryDelay: 0,
+    queryFn: context => runEthereumRead(context, signal => fetchEthereumInventory(config, owner, signal, ids)),
+  });
+  assert.equal(attempts, 2);
+  assert.equal(result.observedBlock, 2);
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  assert.equal(pending.reason.status, 503);
 });
 
 test('an aborted inventory read stops before requesting another cursor', async t => {
@@ -352,22 +485,32 @@ for (const count of [600, 611]) test(`${count} confirmed unpack outputs survive 
   assert.equal(readEthereumExpected(scope).length, 500);
 });
 
-test('confirmed hints over the API limit use capped batches without repeating hints on cursor pages', async t => {
+test('confirmed hints over 1,000 use just one indexed scan and never repeat hints on cursor pages', async t => {
   const ids = Array.from({ length: 1505 }, (_, index) => String(index + 1));
-  const requests: Array<{ cursor: string | null; expected: string[] }> = [];
-  let active = 0;
-  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor, _signal, expected = []) => {
-    assert.equal(active++, 0);
-    requests.push({ cursor, expected });
-    assert.ok(expected.length <= 1000);
-    await Promise.resolve();
-    active--;
-    return { items: expected.map(id => token(id)), nextCursor: cursor === null ? 'last-page' : null, observedBlock: 42 };
+  const indexed: Array<string | null> = [];
+  const requested: string[] = [];
+  mockMethod(t, globalThis, 'fetch', async input => {
+    const params = new URL(String(input)).searchParams;
+    const expected = params.get('expectedTokenIds')?.split(',') ?? [];
+    assert.ok(expected.length <= 100);
+    requested.push(...expected);
+    const items = expected.map(id => token(id));
+    if (params.has('expectedOnly')) {
+      assert.equal(params.has('cursor'), false);
+      assert.ok(expected.length);
+    } else {
+      const cursor = params.get('cursor');
+      indexed.push(cursor);
+      if (cursor) assert.deepEqual(expected, []);
+      items.push(token(cursor ? '1505' : '1504'));
+    }
+    return Response.json({ items, nextCursor: !params.has('expectedOnly') && !params.has('cursor') ? 'last-page' : null,
+      observedBlock: 42 });
   });
   const result = await fetchEthereumInventory(config, owner, new AbortController().signal, [...ids, '1']);
   assert.equal(result.items.length, 1505);
-  assert.deepEqual(requests.map(request => [request.cursor, request.expected.length]), [[null, 1000], ['last-page', 0], [null, 505]]);
-  assert.deepEqual(requests.flatMap(request => request.expected), ids);
+  assert.deepEqual(indexed, [null, 'last-page']);
+  assert.deepEqual(requested, ids.slice(0, -2));
 });
 
 test('confirmed source burns prune old hints while authoritative ownership can restore a source after reorg', async t => {

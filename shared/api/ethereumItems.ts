@@ -10,12 +10,22 @@ import { isRecord } from './validation.ts';
 
 function invalid(): never { throw new Error('The Ethereum service returned an invalid response.'); }
 
+export class EthereumCatalogChangedError extends Error {
+  constructor() { super('The artwork catalog changed. Refreshing your collection.'); }
+}
+
+type CatalogScope = Pick<Ethereum111kConfig, 'catalogRevision' | 'deploymentId'>;
+
+export function assertEthereumCatalog(expected: CatalogScope, actual: CatalogScope): void {
+  if (expected.deploymentId != null && expected.deploymentId !== actual.deploymentId) throw new EthereumCatalogChangedError();
+}
+
 function validEthereumMetadataRevision(value: unknown): value is number | undefined {
   return value === undefined || ethereumCount(value);
 }
 
 export function validEthereumCatalogScope<T extends object>(value: T & { catalogRevision?: unknown; deploymentId?: unknown }):
-  value is T & Pick<Ethereum111kConfig, 'catalogRevision' | 'deploymentId'> {
+  value is T & CatalogScope {
   return validEthereumMetadataRevision(value.catalogRevision) &&
     (value.deploymentId === undefined || value.deploymentId === null || typeof value.deploymentId === 'string' &&
       /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.deploymentId));

@@ -9,6 +9,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../../../shared/ethereum/crypto.ts';
 import { ethereumApi, EthereumApiError } from '../../../src/ethereum/api.ts';
+import { fetchEthereumInventory } from '../../../src/ethereum/inventoryQuery.ts';
 import { ethereumInventoryQueryKey, ethereumInventoryScope, ethereumInventoryView, toggleEthereumSelection } from '../../../src/ethereum/state.ts';
 import { ethereumChainId, ethereumOperation, ethereumWalletError } from '../../../src/ethereum/wallet.ts';
 import { resolveAppRoute } from '../../../src/routes.ts';
@@ -420,9 +421,10 @@ test('Ethereum inventory reads all live and rollback IDs in two parallel bounded
   mockMethod(t, globalThis, 'fetch', (input, init) => new Promise<Response>(resolve => {
     requests.push({ url: new URL(String(input)), signal: init!.signal!, resolve });
   }));
-  const response = ethereumApi.inventory(config, owner, null, controller.signal,
+  const response = fetchEthereumInventory(config, owner, controller.signal,
     [...liveIds, ...rollbackIds, liveIds[0], rollbackIds[0]]);
   assert.equal(requests.length, 2);
+  assert.deepEqual(requests.map(entry => entry.url.searchParams.get('expectedOnly')), [null, 'true']);
   assert.deepEqual(requests.map(entry => entry.url.searchParams.get('expectedTokenIds')?.split(',')), [liveIds, rollbackIds]);
   for (const entry of requests) {
     assert.equal(entry.url.pathname, '/ethereum/111k/inventory');
@@ -430,12 +432,12 @@ test('Ethereum inventory reads all live and rollback IDs in two parallel bounded
     assert.equal(entry.url.searchParams.has('cursor'), false);
   }
   const indexed = item('9999');
-  requests[1].resolve(Response.json({ items: [indexed, ...rollbackIds.map(id => item(id))], nextCursor: 'second-cursor', observedBlock: 21 }));
-  requests[0].resolve(Response.json({ items: [indexed, ...liveIds.map(id => item(id))], nextCursor: 'first-cursor', observedBlock: 20 }));
+  requests[1].resolve(Response.json({ items: rollbackIds.map(id => item(id)), nextCursor: null, observedBlock: 20 }));
+  requests[0].resolve(Response.json({ items: [indexed, ...liveIds.map(id => item(id))], nextCursor: null, observedBlock: 21 }));
   const result = await response;
   assert.equal(result.items.length, 201);
   assert.deepEqual(new Set(result.items.map(entry => entry.tokenId)), new Set(['9999', ...liveIds, ...rollbackIds]));
-  assert.equal(result.nextCursor, 'first-cursor');
+  assert.equal(result.nextCursor, null);
   assert.equal(result.observedBlock, 20);
   controller.abort();
   assert.ok(requests.every(entry => entry.signal.aborted));
@@ -452,7 +454,7 @@ test('a relic opening recovers all 111 crates across the inventory request bound
     requested.push(ids);
     return Response.json({ items: crates.filter(crate => ids.includes(crate.tokenId)), nextCursor: null, observedBlock: 42 });
   });
-  const result = await ethereumApi.inventory(config, owner, null, undefined, crates.map(crate => crate.tokenId));
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, crates.map(crate => crate.tokenId));
   assert.deepEqual(requested.map(ids => ids.length), [100, 11]);
   assert.deepEqual(requested.flat(), crates.map(crate => crate.tokenId));
   assert.deepEqual(result.items, crates);
@@ -474,26 +476,31 @@ test('Ethereum inventory cursor pages use one request without repeating expected
   assert.equal(result.nextCursor, null);
 });
 
-test('Ethereum inventory reads one thousand expected IDs with at most two requests running', async t => {
+test('one thousand expected IDs use one owner page and nine supplemental requests with at most two running', async t => {
   const ids = Array.from({ length: 1000 }, (_, index) => String(index + 1));
   const chunks: string[][] = [];
   let active = 0;
   let maximum = 0;
   mockMethod(t, globalThis, 'fetch', async input => {
-    const chunk = new URL(String(input)).searchParams.get('expectedTokenIds')!.split(',');
+    const params = new URL(String(input)).searchParams;
+    const chunk = params.get('expectedTokenIds')!.split(',');
+    assert.equal(params.get('expectedOnly'), chunks.length ? 'true' : null);
+    assert.equal(params.has('cursor'), false);
     chunks.push(chunk);
     maximum = Math.max(maximum, ++active);
     await new Promise(resolve => setTimeout(resolve, 0));
     active--;
-    return Response.json({ items: [item('9999'), ...chunk.map(id => item(id))], nextCursor: 'next', observedBlock: 20 });
+    const items = chunk.map(id => item(id));
+    if (!params.has('expectedOnly')) items.unshift(item('9999'));
+    return Response.json({ items, nextCursor: null, observedBlock: 20 });
   });
-  const result = await ethereumApi.inventory(config, owner, null, undefined, [...ids, ids[0]]);
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, [...ids, ids[0]]);
   assert.equal(maximum, 2);
   assert.equal(chunks.length, 10);
   assert.ok(chunks.every(chunk => chunk.length === 100));
   assert.deepEqual(chunks.flat(), ids);
   assert.equal(result.items.length, 1001);
-  assert.equal(result.nextCursor, 'next');
+  assert.equal(result.nextCursor, null);
 });
 
 test('aborting expected-ID inventory stops before another chunk starts', async t => {
@@ -503,7 +510,7 @@ test('aborting expected-ID inventory stops before another chunk starts', async t
     requests++;
     return new Promise<Response>((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true }));
   });
-  const inventory = ethereumApi.inventory(config, owner, null, controller.signal,
+  const inventory = fetchEthereumInventory(config, owner, controller.signal,
     Array.from({ length: 311 }, (_, index) => String(index + 1)));
   assert.equal(requests, 2);
   controller.abort();
@@ -512,15 +519,15 @@ test('aborting expected-ID inventory stops before another chunk starts', async t
 });
 
 test('Ethereum inventory validates supplemental ownership and rejects excess IDs without truncation', async t => {
-  const ids = Array.from({ length: 1001 }, (_, index) => String(index + 1));
+  const ids = Array.from({ length: 200 }, (_, index) => String(index + 1));
   const fetch = mockMethod(t, globalThis, 'fetch', async input => {
     const expected = new URL(String(input)).searchParams.get('expectedTokenIds')!.split(',');
     return Response.json({ items: [{ ...item(expected[0]), owner: expected[0] === '101' ? other : owner }],
       nextCursor: null, observedBlock: 20 });
   });
-  await assert.rejects(ethereumApi.inventory(config, owner, null, undefined, ids), /Too many expected/);
+  await assert.rejects(ethereumApi.inventory(config, owner, null, undefined, ids.slice(0, 101)), /Too many expected/);
   assert.equal(fetch.mock.callCount(), 0);
-  await assert.rejects(ethereumApi.inventory(config, owner, null, undefined, ids.slice(0, 200)), /invalid response/);
+  await assert.rejects(fetchEthereumInventory(config, owner, new AbortController().signal, ids), /invalid response/);
   assert.equal(fetch.mock.callCount(), 2);
 });
 

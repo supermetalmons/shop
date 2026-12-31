@@ -1,19 +1,14 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { assertEthereumCatalog, EthereumCatalogChangedError } from '../../shared/api/ethereumItems';
 import type { Ethereum111kConfig } from '../../shared/ethereum/config';
 import type { EthereumMetadata } from '../../shared/ethereum/protocol';
 
 type CatalogScope = { catalogRevision?: number; deploymentId?: string | null };
 
-export class EthereumCatalogChangedError extends Error {
-  constructor() { super('The artwork catalog changed. Refreshing your collection.'); }
-}
+export { assertEthereumCatalog, EthereumCatalogChangedError };
 
 export function ethereumCatalogKey(scope: CatalogScope): readonly (string | number | null)[] {
   return scope.deploymentId ? [scope.deploymentId] : [];
-}
-
-export function assertEthereumCatalog(expected: CatalogScope, actual: CatalogScope): void {
-  if (expected.deploymentId != null && expected.deploymentId !== actual.deploymentId) throw new EthereumCatalogChangedError();
 }
 
 export function retainEthereumMetadata<T extends EthereumMetadata>(current: T | undefined, next: T): T {

@@ -712,6 +712,7 @@ function cachedInventoryFixture(chainId = 1) {
   const f = fixture(chainId);
   const cursors: Array<string | null> = [];
   const pages = new Map([
+    [null, { ids: ['10'], nextCursor: 'a' }],
     ['a', { ids: ['1', '2'], nextCursor: 'b' }],
     ['b', { ids: [], nextCursor: 'c' }],
     ['c', { ids: ['1', '3'], nextCursor: null }],
@@ -721,7 +722,7 @@ function cachedInventoryFixture(chainId = 1) {
     stats: async () => assert.fail('Unexpected stats request'),
     ownerIds: async (_scope, _wallet, cursor) => {
       cursors.push(cursor);
-      return { ok: true, value: pages.get(cursor!)! };
+      return { ok: true, value: pages.get(cursor)! };
     },
   }) };
   const originalFetch = f.context.fetch;
@@ -787,7 +788,7 @@ function storefrontInventoryFixture() {
   const originalFetch = f.context.fetch;
   f.context.fetch = async (input, init) => {
     if (!String(input).includes('/getNFTsForOwner')) return originalFetch(input, init);
-    const cursor = new URL(String(input)).searchParams.get('pageKey')!;
+    const cursor = new URL(String(input)).searchParams.get('pageKey');
     f.cursors.push(cursor);
     const page = f.pages.get(cursor)!;
     return Response.json({ ownedNfts: page.ids.map(tokenId => ({ tokenId, contractAddress: CONTRACT })), pageKey: page.nextCursor });
@@ -797,6 +798,46 @@ function storefrontInventoryFixture() {
     { headers: { Origin: 'https://mons.shop' } }), f.context, paths.inventory) as Promise<EthereumInventoryResponse>;
   return { ...f, read };
 }
+
+for (const scope of ['public', 'storefront']) test(`${scope} inventory reads the owner page once across supplemental batches`, async t => {
+  const f = scope === 'public' ? cachedInventoryFixture() : storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const pages: string[][] = [];
+  f.snapshot(ids => {
+    pages.push(ids);
+    return canonicalSnapshot(f.deploymentId, ids);
+  });
+  const read = (query: string) => (scope === 'public' ? f.request(paths.inventory, `&owner=${CONTRACT}&${query}`)
+    : ethereumPublicRequest(new Request(`https://api.mons.shop${paths.inventory}?owner=${CONTRACT}&${query}`,
+      { headers: { Origin: 'https://mons.shop' } }), f.context, paths.inventory)) as Promise<EthereumInventoryResponse>;
+  const first = await read('expectedTokenIds=7');
+  assert.deepEqual(first.items.map(item => item.tokenId), ['10', '7']);
+  assert.equal(first.nextCursor, 'a');
+  for (const id of ['8', '9']) {
+    const result = await read(`expectedOnly=true&expectedTokenIds=${id},2,${id}`);
+    assert.deepEqual(result.items.map(item => item.tokenId), [id]);
+    assert.equal(result.nextCursor, null);
+    assert.equal(result.observedBlock, 100);
+    assert.equal(result.deploymentId, f.deploymentId);
+    assert.equal(result.catalogRevision, 0);
+  }
+  assert.deepEqual(f.cursors, [null]);
+  assert.deepEqual(pages, [['10', '7'], ['8'], ['9']]);
+});
+
+test('supplemental inventory requires a bounded nonempty ID list and no cursor', async t => {
+  const f = cachedInventoryFixture();
+  t.after(() => f.database.close());
+  for (const query of [
+    'expectedOnly=true', 'expectedOnly=true&expectedTokenIds=', 'expectedOnly=true&expectedTokenIds=7,0',
+    'expectedOnly=false&expectedTokenIds=7', 'expectedOnly=true&expectedTokenIds=7&cursor=a',
+    'expectedOnly=true&expectedTokenIds=7&cursor=', `expectedOnly=true&expectedTokenIds=${Array(101).fill('7').join(',')}`,
+  ]) {
+    await assert.rejects(f.request(paths.inventory, `&owner=${CONTRACT}&${query}`), { code: 'invalid-argument' }, query);
+  }
+  assert.deepEqual(f.cursors, []);
+  assert.equal(f.counts.snapshots, 0);
+});
 
 function fullArtworkPages(pages: ReturnType<typeof cachedInventoryFixture>['pages']) {
   const ids = Array.from({ length: 90 }, (_, i) => String(i + 101));
