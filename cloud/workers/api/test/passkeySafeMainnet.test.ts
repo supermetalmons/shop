@@ -119,7 +119,6 @@ async function fixture({loseResponse = false, refuseBeforeSigning = false} = {})
   const env = {ETHEREUM_MAINNET_PASSKEYS_ENABLED:'true',ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS:collection,
     PASSKEY_SAFE_SPONSOR:{idFromName:(name:string)=>name},
     TAROT_CLAIM_RELAYER:{getByName:(name:string)=>{assert.equal(name,'tarot-claims:1');return coordinator;}},
-    OPS_DB:{prepare:()=>({bind:(network:string)=>{assert.equal(network,'eip155:1');return {all:async()=>({results:[]})};}})},
   } as unknown as Env;
   const ctx = {id:{equals:(name:unknown)=>name==='mainnet'},storage:{sql:storage,getAlarm:async()=>alarm,setAlarm:async(at:number)=>{alarm=at;}},
     blockConcurrencyWhile:(work:()=>Promise<void>)=>work()} as unknown as DurableObjectState;
@@ -582,14 +581,20 @@ for (const field of ['gas','maxFeePerGas','maxPriorityFeePerGas'] as const) {
   });
 }
 
+function addOutstandingApproval(journal:PasskeySafeJournal) {
+  const {transfer}=passkeySafeTransfer(plan.address,collection,7,recipient,'0',crypto.randomUUID(),1);
+  const attempt = journal.add({op:transferOp(plan.address,transfer.hash),wallet:plan.address,signer,key,
+    intent:{kind:'transfer',transfer},sender:recipient,nonce:0,fee:1n,raw:'0x01',hash:padHex('0x45'),now:Date.now()});
+  journal.setState(attempt.id,'failed');
+  return transfer;
+}
+
 test('unsigned mainnet recovery requires review of approvals discovered after the outbox was saved', async () => {
   const f=await fixture({refuseBeforeSigning:true});
   try {
     await assert.rejects(f.create().submitSequencedTransfer(f.input),/before signing/);
     const frozen=f.journal.pendingSubmissions()[0].input_json;
-    const {transfer}=passkeySafeTransfer(plan.address,collection,7,recipient,'0',crypto.randomUUID(),1);
-    f.journal.recordHistorical(key,transfer);
-    f.journal.checkedApproval(f.journal.historical(key,transfer.hash)!,Date.now());
+    addOutstandingApproval(f.journal);
     f.setCoordinatorAvailable();
     const [recovery]=await Promise.allSettled([f.create().alarm()]);
     if (recovery.status==='rejected') assert.ok(recovery.reason instanceof EthereumApiError);
@@ -629,9 +634,7 @@ test('direct submission retries respect the frozen mainnet outbox gas and fee qu
 test('unsigned mainnet recovery retains the holder review for already known approvals', async () => {
   const f=await fixture({refuseBeforeSigning:true});
   try {
-    const {transfer}=passkeySafeTransfer(plan.address,collection,7,recipient,'0',crypto.randomUUID(),1);
-    f.journal.recordHistorical(key,transfer);
-    f.journal.checkedApproval(f.journal.historical(key,transfer.hash)!,Date.now());
+    const transfer=addOutstandingApproval(f.journal);
     const input={...f.input,sequenceReviewDigest:passkeySequenceReviewDigest(plan.address,'0',[transfer],1)!};
     await assert.rejects(f.create().submitSequencedTransfer(input),/before signing/);
     f.setCoordinatorAvailable();

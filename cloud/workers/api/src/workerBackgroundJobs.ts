@@ -4,7 +4,7 @@ import { apiQueues } from '../queues.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 import { createTimedAbortScope } from './boundedRequest.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
-import { processNotificationQueueMessage } from './notificationEnqueue.js';
+import { processNotificationEmailMessage } from './notificationEmailConsumer.js';
 import { processRevealBackgroundJobMessage } from './revealDudesBackground.js';
 import { processStripeCheckoutFulfillmentJob } from './stripeCheckoutFulfillment.js';
 import { StripeCheckoutFulfillmentPendingError } from './stripeCheckout/errors.js';
@@ -15,7 +15,7 @@ const STRIPE_FULFILLMENT_TERMINAL_ATTEMPT = apiQueues.stripeFulfillment.maxRetri
 const STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS = apiQueues.stripeFulfillment.retryDelay;
 
 export type BackgroundJobProcessors = {
-  notification: typeof processNotificationQueueMessage;
+  notification: typeof processNotificationEmailMessage;
   reveal: typeof processRevealBackgroundJobMessage;
   fulfillment: typeof processStripeFulfillmentMessage;
   log: (entry: Record<string, unknown>) => void;
@@ -99,7 +99,7 @@ export async function processStripeFulfillmentMessage(
 }
 
 const defaultBackgroundJobProcessors: BackgroundJobProcessors = {
-  notification: processNotificationQueueMessage,
+  notification: processNotificationEmailMessage,
   reveal: processRevealBackgroundJobMessage,
   fulfillment: processStripeFulfillmentMessage,
   log: (entry) => console.log(entry),

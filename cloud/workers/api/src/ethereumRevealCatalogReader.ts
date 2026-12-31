@@ -78,10 +78,6 @@ export class EthereumRevealCatalogReader {
     this.mappingOriginsAvailable = true;
   }
 
-  invalidateAllocationCounts(): void {
-    this.originCounts = undefined;
-  }
-
   freshEggBounds(): { lastIssued: number; maximum: number } {
     const saved = this.settings();
     if (!saved) return { lastIssued: 0, maximum: 0 };
@@ -362,51 +358,6 @@ export class EthereumRevealCatalogReader {
     const active = this.settings()?.active_catalog_generation;
     return (active ? this.sql.exec('SELECT 1 FROM reveal_catalog_free WHERE generation=? AND origin_category=? AND origin_asset_id=?', active, unit.category, unit.assetId)
       : this.sql.exec('SELECT 1 FROM free_slots WHERE category=? AND asset_id=?', unit.category, unit.assetId)).toArray().length === 1;
-  }
-
-  assertEmptyRebuildInventory(): void {
-    const saved = this.settings();
-    if (!saved || (JSON.parse(saved.deployment_json) as EthereumRevealDeployment).chainId !== 1) {
-      throw new Error('Empty pool rebuild requires a mainnet deployment.');
-    }
-    if (this.sql.exec('SELECT 1 FROM assignments LIMIT 1').toArray().length ||
-      this.sql.exec('SELECT 1 FROM publication LIMIT 1').toArray().length) {
-      throw new Error('Empty pool rebuild requires zero assignments, reservations, and publications.');
-    }
-  }
-
-  emptyRebuildOperation(operationId: string): Operation {
-    const operation = this.operation(operationId);
-    if (operation.mode !== 'empty-rebuild') throw new Error('Catalog operation is not an empty pool rebuild.');
-    return operation;
-  }
-
-  verifyEmptyRebuild(operationId: string): RevealCatalogUpdateStatus {
-    const operation = this.emptyRebuildOperation(operationId);
-    this.assertEmptyRebuildInventory();
-    const saved = this.settings()!;
-    if (operation.seeded !== TOTAL || operation.phase === 'cancelled' ||
-      (operation.activated_at_ms === null
-        ? saved.candidate_catalog_generation !== operationId || saved.catalog_revision !== operation.source_revision
-        : saved.active_catalog_generation !== operationId || saved.allocation_base_generation !== operationId ||
-          saved.catalog_revision !== operation.target_revision)) throw new Error('Empty pool rebuild generation is incomplete or stale.');
-    this.verifyGeneration(operationId);
-    if (operation.mapping_count !== 0 || operation.mapping_sha256 !== hash('[]') || operation.frozen_count !== 0 ||
-      this.sql.exec('SELECT 1 FROM reveal_catalog_mappings WHERE batch_id=? LIMIT 1', operationId).toArray().length ||
-      this.sql.exec('SELECT 1 FROM reveal_catalog_publications WHERE batch_id=? LIMIT 1', operationId).toArray().length) {
-      throw new Error('Empty pool rebuild cannot contain mappings or publications.');
-    }
-    const catalog: RevealAssetCatalog = JSON.parse(operation.target_manifest_json);
-    for (const category of revealCatalogCategories(catalog)) {
-      const family = catalog.categories[REVEAL_ASSET_FAMILIES[category]]!;
-      const expectedId = family.assetIds ? "json_extract(?,'$['||f.slot||']')" : 'f.slot+1';
-      if (this.sql.exec(`SELECT 1 FROM reveal_catalog_free f WHERE generation=? AND category=? AND
-        (origin_category!=category OR origin_asset_id!=asset_id OR slot<0 OR slot>=? OR asset_id IS NOT (${expectedId})) LIMIT 1`,
-        operationId, category, family.count, ...(family.assetIds ? [JSON.stringify(family.assetIds)] : [])).toArray().length) {
-        throw new Error('Empty pool rebuild asset identities are inconsistent.');
-      }
-    }
-    return this.status(operationId)!;
   }
 
   verifyCutoffClaims(batchId: string): void {

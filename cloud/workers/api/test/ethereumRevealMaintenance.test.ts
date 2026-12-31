@@ -69,7 +69,7 @@ test('private reveal maintenance accepts only explicit identities and revisions'
   await assert.rejects(f.maintenance.artistMetadata({ ...request, action: 'start' }), /artist maintenance scope/);
   assert.deepEqual(Object.getOwnPropertyNames(EthereumRevealMaintenance.prototype).sort(),
     ['artistMetadata', 'backfillAttributes', 'cancelRetirement', 'catalogUpdate', 'constructor', 'duplicateCorrection', 'inspectReplacement',
-      'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'purgeRetired', 'rebuildEmptyPool',
+      'inspectRetired', 'mixedAllocation', 'mixedReleasePredecessor', 'ownerHatching', 'purgeRetired',
       'retireForReplacement', 'stageMixedRelease', 'twinMetadata']);
   for (const value of [null, {}, { ...request, expectedRevision: 0 }, { ...request, expectedRevision: '4' },
     { ...request, deploymentId: '../old' }, { ...request, contractAddress: currentContract }]) {

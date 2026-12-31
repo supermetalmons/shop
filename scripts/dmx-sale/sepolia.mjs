@@ -18,11 +18,10 @@ assert.equal(release.chainId, sepolia.id);
 assert.equal(release.chainId, DMX_CLAIM_FENCE.chainId);
 assert.equal(collection, DMX_CLAIM_FENCE.collection);
 
-export const collectionAbi = parseAbi([
+const collectionAbi = parseAbi([
   'function owner() view returns (address)', 'function pendingOwner() view returns (address)',
   'function quoteSigner() view returns (address)', 'function mintingPaused() view returns (bool)',
   'function redemptionsPaused() view returns (bool)', 'function issued(uint256) view returns (bool)',
-  'function transferOwnership(address)',
 ]);
 
 export function provider() {
@@ -40,14 +39,6 @@ export async function confirmedBlock(client) {
 
 export async function sameBlock(client, block) {
   assert.equal((await client.getBlock({blockNumber: block.number})).hash, block.hash, 'Chain reorganized; retry');
-}
-
-export async function checkDrainAnchor(client, drain, confirmedHeight) {
-  assert.ok(Number.isSafeInteger(drain.state.block) && drain.state.block >= 0 && /^0x[0-9a-f]{64}$/i.test(drain.state.blockHash),
-    'Invalid frozen credential drain block');
-  assert.ok(confirmedHeight >= drain.state.block, 'The frozen credential drain has lost confirmations; retry');
-  const canonical = await client.getBlock({blockNumber: BigInt(drain.state.block)});
-  assert.equal(canonical.hash, drain.state.blockHash, 'Credential drain block was reorganized; reconcile the frozen inventory before deployment');
 }
 
 export async function chainState(client, selected, block) {

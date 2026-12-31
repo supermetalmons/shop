@@ -58,14 +58,11 @@ physical-card links are reactivated for those IDs. No replacement credentials ar
 created or exposed online. See the [replacement runbook](../dmx-sale/REPLACEMENT.md)
 for the resumable payment, allocation, and claim verification flow.
 
-A new mainnet sale controller starts closed with `PRICE() == 0`. Its owner sets
-the ETH price per card, in wei, with `setPrice(unitPriceWei)` before opening
-the sale. The same call can change the price while the sale is open.
-`PriceUpdated(previousPrice, newPrice)` records each change. A purchase
-requires the exact current price times the quantity; a transaction carrying
-an old total reverts. A failed transaction that is mined can still cost gas.
-The closed Sepolia V1 controller retains its fixed price of 0.001 ETH. V2 preserves
-that price at replacement and supports the same explicit price-update controls.
+Mainnet uses the [V3 pricing workflow](../dmx-sale/V3.md#edit-discounts) for
+the public ETH price and discount tiers. Each native purchase must pay the
+applicable unit price times the quantity. Discounted purchases also require
+the current pricing revision. A stale payment can revert and still cost gas.
+Sepolia V2 inherited the original 0.001 ETH price and supports `setPrice`.
 
 | Token kind | IDs | Issuance |
 | --- | --- | --- |
@@ -621,58 +618,19 @@ authorized live acceptance, and the holder recovery policy remain launch gates.
 The wallet still has one passkey owner; this change adds no recovery owner or
 owner-rotation flow.
 
-#### Upgrade from untagged passkey transfers
+#### Passkey transfer and mint recovery
 
-Run the normal API release before publishing the new wallet UI. OPS migration
-0027 checks for unexpired v1 preparations and approvals and installs the v1
-write fences in the same transaction. If there is an active five-minute window,
-the migration stops and the old Worker stays in service. Leave it available for
-holders to finish or resume their approved transfers at `/wallet`, then retry
-the release during a quiet interval. If traffic is continuous, withhold new
-`/api/passkeys/transfer/prepare` requests during the drain while keeping the
-submit and status endpoints available. A previous Worker can submit an outstanding
-approval through the holder's existing authenticated session. The operator has
-no separate submission path under that version. An approval that expires
-before sponsor admission needs fresh holder confirmation after the cutover.
-
-This check also runs when 0026 was applied in an earlier attempt. After 0027,
-old clients must refresh to prepare a transfer. The sponsor keeps observing
-already-admitted transactions through finality. Keep its v2-capable observer
-running if rolling the UI back while tagged transactions are outstanding.
-
-Migration 0030 marks retained older submissions whose approval may have reached
-an RPC before sponsor admission. The upgraded sponsor records those transfer
-hashes and watches the finalized Safe nonce, even when there is no sponsor
-transaction hash. An ordinary unsigned draft can expire normally. Previously
-pruned records cannot be reconstructed from this migration.
-
-Migration 0031 also finds earlier refusals based on a changed Safe nonce. A
-latest-block nonce can change during a reorganization. These approvals stay
-under observation until the finalized chain proves their outcome. During a
-Worker upgrade, the wallet keeps tracking an ambiguous refusal from an older
-sponsor. Migration 0032 preserves a retained authorization if an older Worker
-tries to discard it on that refusal. Migration 0033 also preserves an unexpired
-authorization during a pending or recovery update until the sponsor reports a
-durable transaction hash for the same transfer. A privately checked, unsubmitted
-transfer can close immediately.
+OPS migration 0027 fences untagged transfer approvals. Migrations 0030–0033
+preserve records from the private preflight rollout. Keep these migrations in
+place. The wallet reads completed transfer results from OPS. The sponsor
+observes signed attempts and outstanding approvals through finality on each
+network, including while new transfers are disabled.
 
 Migration 0034 marks earlier unfinalized Sepolia mint records for observation.
 Migration 0035 also picks up records written by older Workers during rollout.
 The scheduler checks them in bounded batches. If the first lookup finds no
 relayer record, it checks again after the ten-minute mint authorization window.
 Holders can read progress while the relayer verifies whether the original mint executed.
-
-Revisit the legacy transfer paths after the new API serves all traffic and its
-rollback window closes. Check the OPS migration ledger, then verify that the
-following count and the sponsor’s unresolved legacy approval count are both zero
-before removing the observers. Keep applied migration files in place.
-
-```sql
-SELECT count(*) AS unresolved_legacy_transfers
-FROM passkey_transfer_intents
-WHERE terminal_result IS NULL AND (approval_tracking IN (1, 3)
-  OR (digest_version = 1 AND (authorization IS NOT NULL OR reconcile_at_ms IS NOT NULL)));
-```
 
 #### Recover a delayed Safe sponsor transaction
 

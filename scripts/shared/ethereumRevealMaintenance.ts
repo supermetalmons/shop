@@ -4,7 +4,6 @@ import type { DuplicateCorrectionRequest, DuplicateCorrectionResult } from '../.
 import { duplicateCorrectionLedgerSummary } from './duplicateCorrectionLedgerSummary.ts';
 import { fileURLToPath } from 'node:url';
 import type { GetPlatformProxyOptions } from 'wrangler';
-import type { EthereumRevealEmptyPoolRequest, EthereumRevealEmptyPoolResult } from '../../shared/ethereum/revealMaintenance.ts';
 import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../shared/ethereum/ownerHatchingMaintenance.ts';
 import type { MixedReleasePredecessor, StageMixedReleaseRequest, StageMixedReleaseReceipt, MixedAllocationMaintenanceRequest, MixedAllocationMaintenanceResult } from '../../shared/ethereum/mixedAllocationMaintenance.ts';
 import type { EthereumRevealAttributeBackfillPage, EthereumRevealAttributeBackfillRequest, EthereumRevealInspection, EthereumRevealMaintenanceRequest, EthereumRevealPurgeResult,
@@ -19,7 +18,6 @@ export type EthereumRevealMaintenanceTransport = {
   stageMixedRelease?(request: StageMixedReleaseRequest): Promise<StageMixedReleaseReceipt>;
   mixedAllocation?(request: MixedAllocationMaintenanceRequest): Promise<MixedAllocationMaintenanceResult>;
   ownerHatching?(request: OwnerHatchingMaintenanceRequest): Promise<OwnerHatchingMaintenanceResult>;
-  rebuildEmptyPool?(request: EthereumRevealEmptyPoolRequest): Promise<EthereumRevealEmptyPoolResult>;
   catalogUpdate?(request: EthereumRevealCatalogUpdateRequest): Promise<EthereumRevealCatalogUpdateResult>;
   backfillAttributes?(request: EthereumRevealAttributeBackfillRequest): Promise<EthereumRevealAttributeBackfillPage>;
   purgeRetired(request: EthereumRevealMaintenanceRequest): Promise<EthereumRevealPurgeResult>;
@@ -130,13 +128,6 @@ export async function withEthereumRevealMaintenance<T>(run: (transport: Ethereum
         hatched: result.hatched, retrying: result.retrying, conflicts: result.conflicts, retryAfterMs: result.retryAfterMs,
         pendingEnrichment: result.pendingEnrichment, failedEnrichment: result.failedEnrichment,
         verificationCursor: redactOwnerHatchingCursor(result.verificationCursor), observationUntilMs: result.observationUntilMs, complete: result.complete };
-    }, async rebuildEmptyPool(request) {
-      const result = await call(() => proxy.env.REVEAL_MAINTENANCE.rebuildEmptyPool!(request));
-      return { deploymentId: result.deploymentId, operationId: result.operationId, phase: result.phase,
-        complete: result.complete, catalogRevision: result.catalogRevision, seeded: result.seeded, total: result.total,
-        fenceActive: result.fenceActive, retryAfterMs: result.retryAfterMs,
-        ...(result.observationUntilMs !== undefined ? { observationUntilMs: result.observationUntilMs } : {}),
-        ...(result.emptyCounts ? { emptyCounts: { ...result.emptyCounts } } : {}) };
     }, async catalogUpdate(request) {
       const result = await call(() => proxy.env.REVEAL_MAINTENANCE.catalogUpdate!(request));
       return { deploymentId: result.deploymentId, batchId: result.batchId, phase: result.phase, complete: result.complete,

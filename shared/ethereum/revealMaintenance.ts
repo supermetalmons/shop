@@ -1,28 +1,5 @@
 import { ethereumItemDisplayIdMaximum } from './protocol.ts';
-import type { RevealCatalogUpdateBatch } from './revealCatalogUpdate.ts';
 import type { EthereumArtworkCategory } from './reveal.ts';
-
-export type EmptyPoolBatch = RevealCatalogUpdateBatch | { batchId: string; batchSha256: string; version: 'mixed' };
-
-export type EthereumRevealEmptyPoolRequest = EthereumRevealMaintenanceRequest & {
-  operationId: string;
-  action: 'inspect' | 'begin' | 'advance' | 'verify' | 'cancel';
-  batch?: EmptyPoolBatch;
-};
-
-export type EthereumRevealEmptyPoolResult = {
-  deploymentId: string;
-  operationId: string;
-  phase: 'unstarted' | 'fencing' | 'staging' | 'activating' | 'observing' | 'complete' | 'cancelled';
-  complete: boolean;
-  catalogRevision: number;
-  seeded: number;
-  total: number;
-  fenceActive: boolean;
-  retryAfterMs: number;
-  observationUntilMs?: number;
-  emptyCounts?: Record<string, number>;
-};
 
 export type EthereumRevealCatalogUpdateRequest = EthereumRevealMaintenanceRequest & {
   batchId: string;

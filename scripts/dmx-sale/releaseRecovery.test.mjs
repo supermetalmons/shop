@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { keccak256, toHex, zeroAddress } from 'viem';
+import { keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { perTxCap, totalCap } from './deployment.mjs';
-import { canonicalAttempt, checkCanonicalProof, inspectAttempts, journaledSteps, replacementFees, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
+import { canonicalAttempt, inspectAttempts, replacementFees, waitForWinner } from './releaseRecovery.mjs';
 
 const wallet = privateKeyToAccount('0x' + 'ab'.repeat(32));
 const address = wallet.address.toLowerCase();
@@ -22,103 +22,6 @@ async function signedAttempt(price, transactionNonce = nonce) {
 const original = await signedAttempt(1_001n);
 const replacement = await signedAttempt(1_102n);
 const attempts = [original, replacement];
-
-const signedNames = ['deploy', 'nominate', 'accept', 'open'];
-const proofPlan = {nonce: 0, admin: address, address: '0x' + 'bc'.repeat(20), count: 499};
-
-function openingProof(attempt, height) {
-  const gasUsed = 23_000;
-  return {
-    hash: attempt.hash, nonce: attempt.step.nonce, gasUsed, feeWei: (BigInt(gasUsed) * BigInt(attempt.step.gasPrice)).toString(),
-    block: height, blockHash: hashAt(BigInt(height)), remaining: proofPlan.count, open: true, runtimeHash: hashAt(12n),
-    owner: proofPlan.address, pendingOwner: zeroAddress,
-  };
-}
-
-function proofJournal(proofs, name = 'open') {
-  const base = name + '-verified';
-  const records = new Map(proofs.map((proof, index) => [index ? base + '-' + index : base, proof]));
-  return {has: key => records.has(key), record: key => records.get(key)};
-}
-
-test('a signed step interrupted before its first proof has no verified history', () => {
-  assert.equal(validateProofHistory('open', proofJournal([]), [original], proofPlan, signedNames), undefined);
-});
-
-test('reorg history may retain orphaned winners and a reincluded original, but every proof needs its signed attempt', () => {
-  const proofs = [openingProof(original, 102), openingProof(replacement, 100), openingProof(original, 101)];
-  const journal = proofJournal(proofs);
-  assert.deepEqual(validateProofHistory('open', journal, attempts, proofPlan, signedNames), proofs[2]);
-  assert.throws(() => validateProofHistory('open', journal, [original], proofPlan, signedNames));
-});
-
-test('an earlier step may record the end-of-block state of a later step after a reorg', () => {
-  const proof = {...openingProof(original, 100), remaining: proofPlan.count - 2};
-  const plan = {...proofPlan, nonce: original.step.nonce};
-  assert.deepEqual(validateProofHistory('deploy', proofJournal([proof], 'deploy'), [original], plan, signedNames), proof);
-});
-
-test('a deployment proof can show another phase only if the corresponding step was signed', () => {
-  const plan = {...proofPlan, nonce};
-  const opening = openingProof(original, 100);
-  const closed = {...opening, open: false};
-  const phases = [
-    {...closed, owner: plan.admin},
-    {...closed, owner: plan.admin, pendingOwner: plan.address},
-    closed,
-    opening,
-  ];
-  for (const [index, proof] of phases.entries()) {
-    const journal = proofJournal([proof], 'deploy');
-    const throughPhase = signedNames.slice(0, index + 1);
-    assert.deepEqual(validateProofHistory('deploy', journal, [original], plan, throughPhase), proof);
-    if (index > 0) assert.throws(() => validateProofHistory('deploy', journal, [original], plan, throughPhase.slice(0, -1)));
-  }
-});
-
-test('a returning inclusion can repeat its original proof but cannot contradict it after an intervening reorg', () => {
-  const first = openingProof(original, 100);
-  const alternative = openingProof(replacement, 101);
-  const returned = {...first};
-  assert.deepEqual(validateProofHistory('open', proofJournal([first, alternative, returned]), attempts, proofPlan, signedNames), returned);
-  const changed = {...returned, remaining: returned.remaining - 1};
-  assert.throws(() => validateProofHistory('open', proofJournal([first, alternative, changed]), attempts, proofPlan, signedNames));
-});
-
-test('a canonical proof must agree with every saved record of its inclusion, including a nonlatest one', () => {
-  const first = openingProof(original, 100);
-  const alternative = openingProof(replacement, 101);
-  const journal = proofJournal([first, alternative]);
-  const changed = {...first, remaining: first.remaining - 1};
-  assert.doesNotThrow(() => checkCanonicalProof('open', journal, {...first}));
-  assert.throws(() => checkCanonicalProof('open', journal, changed));
-  assert.doesNotThrow(() => checkCanonicalProof('open', journal, {...changed, blockHash: hashAt(900n)}));
-  assert.throws(() => checkCanonicalProof('open', proofJournal([changed, alternative, first]), first));
-});
-
-test('a proof naming another release step’s signed hash cannot validate this step', async () => {
-  const otherStep = await signedAttempt(1_001n, nonce - 1);
-  const misplaced = {...openingProof(original, 100), hash: otherStep.hash};
-  const records = new Map([['open-verified', misplaced], ['accept-signed', otherStep]]);
-  const journal = {has: key => records.has(key), record: key => records.get(key)};
-  assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan, signedNames));
-});
-
-test('invalid proof nonce, gas use, paid fee, block hash or remaining supply is rejected even in an older revision', () => {
-  const first = openingProof(original, 100);
-  const latest = openingProof(replacement, 101);
-  const tooMuchGas = Number(original.step.gasLimit) + 1;
-  for (const change of [
-    {nonce: nonce + 1},
-    {gasUsed: tooMuchGas, feeWei: (BigInt(tooMuchGas) * BigInt(original.step.gasPrice)).toString()},
-    {feeWei: (BigInt(first.feeWei) + 1n).toString()},
-    {blockHash: '0x1234'},
-    {remaining: proofPlan.count + 1},
-  ]) {
-    const journal = proofJournal([{...first, ...change}, latest]);
-    assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan, signedNames), JSON.stringify(change));
-  }
-});
 
 function fixture(afterSleep = () => {}) {
   const state = {head: blockNumber, latestNonce: nonce, pendingNonce: nonce, visible: new Set(), receipts: new Map(), mined: new Map(),
@@ -338,62 +241,4 @@ test('replacement fees round the minimum increase upward, reserve only the winni
   assert.doesNotThrow(() => replacementFees(step, 1_102n, totalCap - cost));
   assert.throws(() => replacementFees(step, 1_102n, totalCap - cost + 1n));
   assert.throws(() => replacementFees(step, perTxCap / BigInt(step.gasLimit) + 1n, 0n));
-});
-
-
-test('release journals require a contiguous sequence of steps, signed alternatives and verified revisions', () => {
-  const complete = ['deploy-signed', 'deploy-verified', 'nominate-signed', 'nominate-verified',
-    'accept-signed', 'accept-verified', 'open-signed', 'open-verified'].map(name => name + '.json');
-  assert.deepEqual(journaledSteps([]), []);
-  assert.deepEqual(journaledSteps(complete.slice(0, 3)), ['deploy', 'nominate']);
-  assert.deepEqual(journaledSteps([...complete, 'deploy-signed-1.json', 'deploy-signed-2.json', 'open-verified-1.json']),
-    ['deploy', 'nominate', 'accept', 'open']);
-  for (const files of [
-    complete.filter(name => !name.startsWith('nominate-')),
-    complete.filter(name => name !== 'accept-verified.json'),
-    complete.filter(name => name !== 'open-signed.json'),
-    ['deploy-signed.json', 'nominate-signed.json'],
-    ['deploy-signed-1.json'],
-    ['deploy-signed.json', 'deploy-verified-2.json'],
-    [...complete, 'open-signed-2.json'],
-    [...complete, 'open-verified-3.json'],
-  ]) assert.throws(() => journaledSteps(files), /Missing|no signed attempt/);
-});
-
-test('read-only proofs use one confirmed anchor and reject mixed forks or lost confirmations', async () => {
-  const old = hashAt(99n);
-  const anchorHash = hashAt(100n);
-  const newHash = hashAt(200n);
-  let head;
-  let canonical;
-  const client = {
-    getChainId: async () => 11155111,
-    getBlockNumber: async () => head,
-    getBlock: async ({blockNumber: number}) => ({number, hash: canonical.get(number)}),
-  };
-  const run = async (change = () => {}) => {
-    head = 103n;
-    canonical = new Map([[99n, old], [100n, anchorHash]]);
-    const readProof = async (name, anchor) => {
-      assert.deepEqual(anchor, {number: 100n, hash: anchorHash});
-      if (name === 'deploy') return {block: 99, blockHash: old};
-      return {block: 100, blockHash: anchorHash};
-    };
-    return verifyReleaseSnapshot(client, ['deploy', 'nominate'], readProof, async (last, anchor) => {
-      assert.equal(last, 'nominate');
-      assert.equal(anchor.number, 100n);
-      change();
-      return {open: false};
-    });
-  };
-  assert.deepEqual((await run()).transactions, {deploy: {block: 99, blockHash: old}, nominate: {block: 100, blockHash: anchorHash}});
-  await assert.rejects(run(() => canonical.set(99n, newHash)), /reorganized/);
-  await assert.rejects(run(() => canonical.set(100n, newHash)), /reorganized/);
-  await assert.rejects(run(() => { head = 102n; }), /lost its required confirmations/);
-
-  const f = fixture();
-  f.include(replacement);
-  assert.equal(await canonicalAttempt(f.client, attempts, blockNumber - 1n), null);
-  assert.equal((await canonicalAttempt(f.client, attempts, blockNumber)).attempt.hash, replacement.hash);
-  assert.deepEqual(f.state.broadcasts, []);
 });

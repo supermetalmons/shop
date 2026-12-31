@@ -225,12 +225,8 @@ redesign and repeat the rehearsal before pausing V2.
 | D · Prepare V3 | After authorization, deploy V3 closed and verify source, bytecode, administrator, predecessor and collection. Publish the compatible API and frontend with V2 active. Stage proofs against V3's address, set allocator and approved terms, prepare its storefront entry and confirm fee budgets. |
 | E · Switch | Follow the gates below with one resumable operation journal. Keep V2 and V3 purchase admission mutually exclusive. |
 
-Adapt the [replacement rehearsal](./REPLACEMENT.md) and
-[mainnet release tooling](./MAINNET.md). Add V3-aware versions of controller
-build, source verification, pricing, storefront, allocator funding estimates,
-redemption checks and release verification. Keep historical V2 scripts and
-evidence reproducible. Current closed-sale checks assume all 499 are untouched
-and the existing price operation targets a specific previous update.
+The V2 launch is complete. Preserve its [evidence and historical
+verification](./MAINNET.md#historical-verification).
 For V3, use the imported count and initialization block for inventory
 comparisons. At deployment V3 has zero stock. Use the actual deployment
 block for historical log searches. Expose holder services independently
@@ -273,7 +269,7 @@ assuming any database rewrite is needed.
    the payment drain, free set, owners, signer, renderer, allocator, flags,
    receipt custody and proceeds. Simulate and finalize the one-time import.
    Confirm equality of both inventory digests and counts. Do not move
-   V2 receipts or funds. Retain its administrator and historical release tools.
+   V2 receipts or funds. Retain its administrator and historical verification records.
 5. **Transfer ownership directly.** V2 nominates V3 via
    `transferCollectionOwnership(V3)`. Verify the pending owner. V3 calls
    `acceptCollectionOwnership()`. Require finalized V3 ownership, no pending

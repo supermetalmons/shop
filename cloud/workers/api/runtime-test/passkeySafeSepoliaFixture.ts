@@ -172,7 +172,7 @@ try {
   const staleId = crypto.randomUUID();
   const staleTransfer = await actor.prepareSequencedTransfer({wallet:key,tokenId:1_000_005,recipient,collection:nft,intentId:staleId});
   const stale = {...approved,intentId:staleId,tokenId:1_000_005,assertion:assertionFor(staleTransfer.hash)};
-  await assert.rejects(actor.submitTransfer({...approved,intentId:crypto.randomUUID()}),/Invalid passkey approval/);
+  await assert.rejects(actor.submitSequencedTransfer({...approved,intentId:crypto.randomUUID()}),/Invalid passkey approval/);
   ops.prepare(`INSERT INTO passkey_transfer_intents(intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms,digest_version)
     VALUES (?,'holder','eip155:11155111',?,6,?,'0',?,?,?,2)`).run(intentId,nft.toLowerCase(),recipient.toLowerCase(),transfer.hash,approved.deadlineMs,approved.deadlineMs);
   let clockOffset = 0;
@@ -189,7 +189,6 @@ try {
       assert.equal(ops.prepare('SELECT authorization FROM passkey_transfer_intents WHERE intent_id=?').get(intentId)?.authorization,null);
       return armed;
     },
-    submitTransfer:(input:Parameters<typeof actor.submitTransfer>[0]) => actor.submitTransfer(input),
     submitSequencedTransfer:(input:Parameters<typeof actor.submitSequencedTransfer>[0]) => actor.submitSequencedTransfer(input),
   })});
   const beforeTransfer = await host.rpc<string>('evm_snapshot');
@@ -215,7 +214,7 @@ try {
   const recorded = db.prepare("SELECT tx_hash FROM safe_attempts WHERE op LIKE 'transfer:%'").get();
   assert.ok(recorded?.tx_hash,'Alarm alone must admit and submit the approved transfer');
   assert.equal(ops.prepare('SELECT authorization FROM passkey_transfer_intents WHERE intent_id=?').get(intentId)?.authorization,null);
-  const [first,retry] = await Promise.all([actor.submitTransfer(approved),actor.submitTransfer(approved)]);
+  const [first,retry] = await Promise.all([actor.submitSequencedTransfer(approved),actor.submitSequencedTransfer(approved)]);
   assert.equal(first.transactionHash,retry.transactionHash);
   assert.equal(first.transactionHash,recorded.tx_hash);
   assert.ok(first.transactionHash);
@@ -223,7 +222,7 @@ try {
   assert.equal(receipt.status,'success');
   await actor.alarm();
   assert.equal((await actor.transferStatus({wallet:key,hash:transfer.hash}))?.status,'pending');
-  const refused = await actor.submitTransfer(stale);
+  const refused = await actor.submitSequencedTransfer(stale);
   assert.equal(refused.status,'failed');
   assert.equal(refused.transactionHash,null);
   assert.match(refused.error ?? '', /Approve the transfer again/);
@@ -231,7 +230,7 @@ try {
   assert.equal(await host.rpc('evm_revert', [beforeTransfer]),true);
   assert.equal(await ownerOf(6n),plan.address);
   actor = new PasskeySafeSponsorObject(ctx,env);
-  assert.deepEqual(await actor.submitTransfer(stale),refused);
+  assert.deepEqual(await actor.submitSequencedTransfer(stale),refused);
   assert.deepEqual(await actor.transferStatus({wallet:key,hash:staleTransfer.hash}),refused);
   await actor.alarm();
   const recovered = await local.waitForTransactionReceipt({hash:first.transactionHash, pollingInterval:50, timeout:10_000});
@@ -247,7 +246,7 @@ try {
   assert.equal(await chain.approvalNonceAt(plan.address,recovered.blockNumber),1n);
   assert.deepEqual(await chain.approvalExecution(transfer,recovered.blockNumber),{hash:first.transactionHash,blockHash:recovered.blockHash});
   const toContract = await actor.prepareSequencedTransfer({wallet:key, tokenId:1_000_005, recipient:renderer, collection:nft, intentId:crypto.randomUUID()});
-  const denied = await actor.submitTransfer({wallet:key, tokenId:toContract.tokenId, recipient:renderer, collection:nft, intentId:toContract.intentId,
+  const denied = await actor.submitSequencedTransfer({wallet:key, tokenId:toContract.tokenId, recipient:renderer, collection:nft, intentId:toContract.intentId,
     nonce:toContract.nonce, assertion:assertionFor(toContract.hash), deadlineMs:Date.now()+300_000});
   assert.equal(denied.status,'failed');
   assert.equal(denied.transactionHash,null);

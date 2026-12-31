@@ -5,15 +5,14 @@ import {existsSync, fstatSync, lstatSync, mkdirSync, readFileSync, readSync, rea
 import {homedir} from 'node:os';
 import {dirname, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {keccak256, parseAbi} from 'viem';
+import {keccak256} from 'viem';
 import {privateKeyToAddress} from 'viem/accounts';
 import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {encryptAllocatorKey, decryptAllocatorKey, provisionAllocatorSecret, withPasswordDescriptor, verifyAllocatorWithCast} from './allocator.mjs';
-import {replacementJournal} from './replacement.mjs';
 import {signMainnetAdmin} from './signing.mjs';
-import {admin, collection, quoteSigner, loadMainnetEnvironment, mainnetDirectory, mainnetProvider, root, safeMainnetFailure} from './mainnet-state.mjs';
+import {admin, collection, quoteSigner, loadMainnetEnvironment, root, safeMainnetFailure} from './mainnet-state.mjs';
 import {checkMainnetOffer, mainnetFeeQuote, mainnetTransactionFees, readAttempts, runMainnetTransaction,
   verifyMainnetAttempt} from './mainnet-transactions.mjs';
 
@@ -94,103 +93,68 @@ export async function provisionMainnetAllocator(profile, start, unlock = withPas
   return unlock(fd => provisionAllocatorSecret(profile, fd, start, secretName));
 }
 
-export async function assertMainnetFundingWindow(client) {
-  if (!existsSync(resolve(mainnetDirectory, 'source.json'))) return;
-  const source = readPrivateJson(resolve(mainnetDirectory, 'source.json'));
-  assert.ok(existsSync(resolve(mainnetDirectory, 'closed-complete.json')), 'Finish the frozen mainnet release before allocator funding');
-  const complete = readPrivateJson(resolve(mainnetDirectory, 'closed-complete.json'));
-  assert.equal(source.chainId, 1); assert.equal(source.admin, admin);
-  assert.equal(complete.chainId, 1); assert.equal(complete.controller, source.address);
-  assert.equal(complete.allFinalized, true); assert.equal(complete.saleOpen, false);
-  const open = await client.readContract({address: source.address, abi: parseAbi(['function saleOpen() view returns(bool)']), functionName: 'saleOpen'});
-  assert.equal(open, false, 'This funding operation requires the completed, closed mainnet controller');
-  assert.ok(await client.getTransactionCount({address: admin}) >= source.startNonce + 4, 'The frozen deployment nonces are still in use');
-}
-
-export async function fundMainnetAllocator({client, journal, profile, targetBalanceWei, fixedValueWei, maximumFeeWei, maximumTransferWei,
+export async function fundMainnetAllocator({client, journal, profile, fixedValueWei, maximumFeeWei,
   directory = mainnetAllocatorDirectory, sign = signMainnetAdmin, fundingAdmin = admin,
-  deploymentReady = () => assertMainnetFundingWindow(client), transactionRunner = runMainnetTransaction}) {
+  deploymentReady, transactionRunner = runMainnetTransaction}) {
   assert.equal(await client.getChainId(), 1);
+  assert.match(fixedValueWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit refill amount');
+  assert.match(maximumFeeWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit funding fee ceiling');
   if (!journal.has('funding')) {
     await deploymentReady();
-    assert.ok(!(targetBalanceWei && fixedValueWei), 'Choose a target balance or a fixed refill amount');
-    assert.match(fixedValueWei ?? targetBalanceWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit allocator funding amount');
-    assert.match(maximumFeeWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit funding fee ceiling');
     const block = await client.getBlock({blockTag: 'finalized'});
-    const [balance, latest, code, nonces] = await Promise.all([
-      client.getBalance({address: profile.address, blockNumber: block.number}), client.getBalance({address: profile.address}),
+    const [balance, code, nonces] = await Promise.all([
+      client.getBalance({address: profile.address, blockNumber: block.number}),
       client.getCode({address: profile.address}),
       Promise.all(['latest', 'pending'].map(blockTag => client.getTransactionCount({address: fundingAdmin, blockTag}))),
     ]);
     assert.ok(!code || code === '0x', 'The mainnet allocator must be an externally owned account');
-    if (!fixedValueWei) assert.equal(balance, latest, 'Wait for allocator balance finality before funding');
     assert.deepEqual(nonces, [nonces[0], nonces[0]], 'Resolve pending administrator transactions first');
-    if (!fixedValueWei && balance >= BigInt(targetBalanceWei)) {
-      journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address, targetBalanceWei,
-        alreadyFunded: true, block: Number(block.number), blockHash: block.hash});
-    } else {
-      const value = fixedValueWei ? BigInt(fixedValueWei) : BigInt(targetBalanceWei) - balance;
-      if (maximumTransferWei !== undefined) assert.ok(value <= BigInt(maximumTransferWei), 'Funding value exceeds the approved transfer');
-      const estimate = await client.estimateGas({account: fundingAdmin, to: profile.address, value});
-      const quote = await mainnetFeeQuote(client);
-      const fees = mainnetTransactionFees(estimate, quote, maximumFeeWei);
-      const step = {...fees, nonce: nonces[0], to: profile.address, value: value.toString(), dataHash: keccak256('0x')};
-      journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address,
-        ...(fixedValueWei ? {fixedValueWei} : {targetBalanceWei}),
-        baselineBalanceWei: balance.toString(), maximumFeeWei, quote, step, block: Number(block.number), blockHash: block.hash});
-    }
+    const value = BigInt(fixedValueWei);
+    const estimate = await client.estimateGas({account: fundingAdmin, to: profile.address, value});
+    const quote = await mainnetFeeQuote(client);
+    const fees = mainnetTransactionFees(estimate, quote, maximumFeeWei);
+    const step = {...fees, nonce: nonces[0], to: profile.address, value: fixedValueWei, dataHash: keccak256('0x')};
+    journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address, fixedValueWei,
+      baselineBalanceWei: balance.toString(), maximumFeeWei, quote, step, block: Number(block.number), blockHash: block.hash});
   }
   const plan = journal.record('funding');
   assert.equal(plan.version, 1); assert.equal(plan.chainId, 1); assert.equal(plan.admin, fundingAdmin);
   assert.equal(plan.recipient, profile.address);
   assert.equal(plan.fixedValueWei, fixedValueWei);
-  if (targetBalanceWei) assert.equal(plan.targetBalanceWei, targetBalanceWei);
-  if (maximumFeeWei && !plan.alreadyFunded) assert.equal(plan.maximumFeeWei, maximumFeeWei);
+  assert.equal(plan.maximumFeeWei, maximumFeeWei);
   assert.equal((await client.getBlock({blockNumber: BigInt(plan.block)})).hash, plan.blockHash);
-  if (plan.alreadyFunded) {
-    const finalized = await client.getBlock({blockTag: 'finalized'});
-    assert.ok(await client.getBalance({address: profile.address, blockNumber: finalized.number}) >= BigInt(plan.targetBalanceWei));
-    return {address: profile.address, funded: true, alreadyFunded: true, targetBalanceWei: plan.targetBalanceWei};
-  }
   assert.equal(plan.step.to, profile.address);
-  if (maximumTransferWei !== undefined) assert.ok(BigInt(plan.step.value) <= BigInt(maximumTransferWei), 'Funding value exceeds the approved transfer');
   assert.equal(plan.step.dataHash, keccak256('0x'));
-  if (fixedValueWei) assert.equal(plan.step.value, fixedValueWei);
-  else assert.equal(BigInt(plan.step.value) + BigInt(plan.baselineBalanceWei), BigInt(plan.targetBalanceWei));
+  assert.equal(plan.step.value, fixedValueWei);
   const check = async () => {
     await deploymentReady();
     const code = await client.getCode({address: profile.address});
     assert.ok(!code || code === '0x');
-    if (!fixedValueWei) assert.equal(await client.getBalance({address: profile.address}), BigInt(plan.baselineBalanceWei), 'Allocator balance changed before funding');
     return checkMainnetOffer(client, fundingAdmin, plan.step, '0x');
   };
   await transactionRunner({client, journal, name: 'funding', admin: fundingAdmin, step: plan.step, data: '0x',
     maximumFeeWei: plan.maximumFeeWei, sign: (step, data) => sign(step, data, {directory, admin: fundingAdmin}),
     beforeSign: check, beforeBroadcast: check});
   const proof = await verifyMainnetAttempt(client, readAttempts('funding', journal), true);
-  const amount = fixedValueWei ? {fixedValueWei} : {targetBalanceWei: plan.targetBalanceWei};
   if (!proof) return {address: profile.address, funded: false, pendingFinality: true,
-    transactionHash: readAttempts('funding', journal).at(-1).hash, ...amount};
-  if (!fixedValueWei) assert.ok(await client.getBalance({address: profile.address, blockNumber: BigInt(proof.block)}) >= BigInt(plan.targetBalanceWei));
-  if (!journal.has('funding-complete')) journal.save('funding-complete', {...proof, ...amount});
-  return {address: profile.address, funded: true, ...amount, ...proof};
+    transactionHash: readAttempts('funding', journal).at(-1).hash, fixedValueWei};
+  if (!journal.has('funding-complete')) journal.save('funding-complete', {...proof, fixedValueWei});
+  return {address: profile.address, funded: true, fixedValueWei, ...proof};
 }
 
 if (import.meta.main) {
   try {
-    const {values, positionals} = parseArgs({allowPositionals: true, options: {
-      'target-balance-wei': {type: 'string'}, 'maximum-fee-wei': {type: 'string'},
-    }});
+    const {positionals} = parseArgs({allowPositionals: true});
+    assert.ok(positionals.length === 1 && ['init', 'address', 'provision'].includes(positionals[0]),
+      'Expected init, address or provision. Use dmx-sale:mainnet-public for refills.');
     privateDirectory(mainnetAllocatorDirectory, root);
     const command = positionals[0];
     const result = await withMetadataLock(resolve(mainnetAllocatorDirectory, '.allocator.lock'), async () => {
       if (command === 'init') return initializeMainnetAllocator();
       const profile = readMainnetAllocatorProfile();
       if (command === 'address') return {address: profile.address};
-      if (command === 'provision') {loadMainnetEnvironment(); return provisionMainnetAllocator(profile);}
-      assert.equal(command, 'fund', 'Expected init, address, provision, or fund');
-      return fundMainnetAllocator({client: mainnetProvider(), journal: replacementJournal(mainnetAllocatorDirectory), profile,
-        targetBalanceWei: values['target-balance-wei'], maximumFeeWei: values['maximum-fee-wei']});
+      loadMainnetEnvironment();
+      return provisionMainnetAllocator(profile);
     });
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {console.error(safeMainnetFailure(error)); process.exitCode = error?.exitCode ?? 1;}

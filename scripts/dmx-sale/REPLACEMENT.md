@@ -77,7 +77,7 @@ Build and test from the repository root:
 ```sh
 (cd onchain/ethereum && forge build --offline src/DMXSaleControllerV2.sol)
 (cd onchain/ethereum && forge test --offline --match-contract 'DMXSaleController(V2)?Test')
-node --test scripts/dmx-sale/replacement.test.mjs scripts/dmx-sale/release.test.mjs scripts/dmx-sale/releaseRecovery.test.mjs
+node --test scripts/dmx-sale/replacement.test.mjs scripts/dmx-sale/deployment.test.mjs scripts/dmx-sale/releaseRecovery.test.mjs
 node scripts/dmx-sale/replacement.mjs prepare --allocator <funded-public-address>
 ```
 
@@ -86,8 +86,8 @@ through the live Sepolia sale configuration, verifies the pinned predecessor
 runtime and collection, freezes the compiled V2 artifact, public allocator,
 administrator nonce, current ETH price, and collection controls. It stores the
 operation under `.operations/dmx-sale-sepolia-v2/` with private permissions.
-Resume that directory after interruption. Never rerun the V1 release against its
-old frozen inventory to perform this replacement.
+Resume that directory after interruption. Keep the V1 journal for its
+original credential baseline.
 
 The six administrator transactions are `close`, `deploy`, `nominate`, `accept`,
 `allocator`, and `open`. They use consecutive nonces frozen by `prepare`. Do not
@@ -99,11 +99,10 @@ simulated and checked against the current network quote before signing.
 Sepolia's [Glamsterdam gas accounting](https://eips.ethereum.org/EIPS/eip-8037)
 meters state creation separately. The 16,777,216 execution-gas limit is not the
 total transaction-gas limit. V2 deployment uses a bounded 32,000,000 total-gas
-ceiling; other release steps and V1 tooling retain their previous limits. The
+ceiling. Other release steps retain their previous limits. The
 0.005 ETH per-transaction and 0.01 ETH combined ceilings are unchanged. The
 allocator separately caps each transaction at 8,000,000 total gas and 0.005 ETH.
-The local Osaka fork verifies behavior, not current Sepolia gas pricing. Every
-live step must still pass the live node's estimate and exact-payload simulation.
+Each live step must pass the node's estimate and exact-payload simulation.
 
 ## Close, freeze, and replace
 

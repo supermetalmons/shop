@@ -64,7 +64,7 @@ function fixture() {
   };
   const options = {client, journal, profile: {address: recipient}, fundingAdmin: admin,
     deploymentReady: () => assert.ok(state.deploymentReady, 'The frozen deployment is incomplete'),
-    targetBalanceWei: target, maximumFeeWei: feeCap,
+    fixedValueWei: target, maximumFeeWei: feeCap,
     sign: async (step, data, options) => {
       state.signed++;
       assert.equal(options.admin, admin);
@@ -110,40 +110,18 @@ test('mainnet funding freezes one exact transfer and resumes through finality wi
   assert.equal(f.journal.has('funding-complete'), true);
 });
 
-test('a finalized prefunded mainnet allocator requires no signing or transaction runner', async () => {
+test('the original V2 target-balance transfer can still be reconciled from its recorded proof', async () => {
   const f = fixture();
-  f.state.baseline = BigInt(target);
-  const result = await fundMainnetAllocator(f.options);
-  assert.equal(result.funded, true);
-  assert.equal(result.alreadyFunded, true);
-  assert.deepEqual(await fundMainnetAllocator(f.options), result);
-  assert.deepEqual([f.state.signed, f.state.broadcasts, f.state.runnerCalls], [0, 0, 0]);
-});
-
-test('a later approved quote reconciles previous funding and transfers only a new deficit with a separate journal', async () => {
-  const first = fixture();
+  await fundMainnetAllocator(f.options);
+  const recorded = f.journal.records.get('funding');
+  delete recorded.fixedValueWei;
+  recorded.targetBalanceWei = target;
   const approval = {admin, allocator: recipient, allocation: {targetWei: target, deficitWei: target},
     adminFeeCeilings: {fundAllocator: feeCap}};
-  await fundMainnetAllocator({...first.options, maximumTransferWei: target});
-  assert.equal(await reconcilePriorFunding(first.client, first.journal, approval, 'fund-allocator'), false);
-  first.state.finalized = 101n;
-  assert.equal(await reconcilePriorFunding(first.client, first.journal, approval, 'fund-allocator'), true);
-  assert.equal(first.journal.has('funding-complete'), true);
-  const topUp = fixture();
-  topUp.state.baseline = BigInt(target);
-  topUp.state.latestNonce = topUp.state.pendingNonce = first.state.attempt.step.nonce + 1;
-  const current = {...topUp.options, targetBalanceWei: String(BigInt(target) + 50n), maximumTransferWei: '50'};
-  await assert.rejects(fundMainnetAllocator({...current, maximumTransferWei: '49'}), /approved transfer/);
-  await fundMainnetAllocator(current);
-  topUp.state.finalized = 101n;
-  assert.equal((await fundMainnetAllocator(current)).funded, true);
-  assert.equal(topUp.journal.record('funding').step.value, '50');
-  assert.equal(topUp.state.signed, 1);
-  const refresh = fixture();
-  refresh.state.baseline = BigInt(current.targetBalanceWei);
-  assert.equal((await fundMainnetAllocator({...refresh.options, targetBalanceWei: current.targetBalanceWei,
-    maximumTransferWei: '0'})).alreadyFunded, true);
-  assert.equal(refresh.state.signed, 0);
+  assert.equal(await reconcilePriorFunding(f.client, f.journal, approval, 'fund-allocator'), false);
+  f.state.finalized = 101n;
+  assert.equal(await reconcilePriorFunding(f.client, f.journal, approval, 'fund-allocator'), true);
+  assert.equal(f.journal.record('funding-complete').targetBalanceWei, target);
 });
 
 test('live fixed-principal refills preserve the exact transfer while the gas payer spends, and resume its finalized proof', async () => {
@@ -152,7 +130,7 @@ test('live fixed-principal refills preserve the exact transfer while the gas pay
   const original = f.client.getBalance;
   f.client.getBalance = async input => input.address === admin ? original(input)
     : input.blockNumber === undefined ? 7n : f.state.mined ? 8n : 25n;
-  const options = {...f.options, targetBalanceWei: undefined, fixedValueWei: '50', maximumTransferWei: '50'};
+  const options = {...f.options, fixedValueWei: '50'};
   const pending = await fundMainnetAllocator(options);
   assert.equal(pending.fixedValueWei, '50'); assert.equal(pending.funded, false);
   assert.equal(f.journal.record('funding-signed').step.value, '50');
@@ -170,7 +148,7 @@ test('live fixed-principal refills preserve the exact transfer while the gas pay
 test('mainnet funding rejects wrong chain, pending administrator activity and excessive fees before signing', async () => {
   for (const configure of [f => {f.state.chainId = 11155111;}, f => {f.state.pendingNonce = 21;},
     f => {f.state.code = '0x6000';}, f => {f.options.maximumFeeWei = '1';},
-    f => {f.options.targetBalanceWei = '0';}]) {
+    f => {f.options.fixedValueWei = '0';}]) {
     const f = fixture(); configure(f);
     await assert.rejects(fundMainnetAllocator(f.options));
     assert.deepEqual([f.state.signed, f.state.broadcasts], [0, 0]);
@@ -194,7 +172,7 @@ test('an incomplete frozen deployment blocks initial and resumed unsigned fundin
   assert.deepEqual([resumed.state.signed, resumed.state.broadcasts], [0, 0]);
 });
 
-test('a completed closed deployment permits deferred funding at its current administrator nonce', async () => {
+test('a refill uses the current administrator nonce', async () => {
   const f = fixture();
   f.state.latestNonce = 72;
   f.state.pendingNonce = 72;
@@ -222,10 +200,10 @@ test('a release freeze after signing blocks broadcast and later resumes the same
   assert.deepEqual([f.state.signed, f.state.broadcasts], [1, 1]);
 });
 
-test('mainnet funding resumes only the original recipient, amount, target and fee ceiling', async () => {
+test('mainnet funding resumes only the original recipient, amount and fee ceiling', async () => {
   const f = fixture();
   await fundMainnetAllocator(f.options);
-  for (const changes of [{profile: {address: admin}}, {targetBalanceWei: '2000000000000000'}, {maximumFeeWei: '999'}]) {
+  for (const changes of [{profile: {address: admin}}, {fixedValueWei: '2000000000000000'}, {maximumFeeWei: '999'}]) {
     await assert.rejects(fundMainnetAllocator({...f.options, ...changes}));
   }
   f.journal.records.get('funding').step.value = '1';

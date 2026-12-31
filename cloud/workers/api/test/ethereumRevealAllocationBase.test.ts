@@ -6,6 +6,7 @@ import { computeRevealCatalogDescriptor, type RevealAssetCatalog } from '../../.
 import { revealCatalogAdditions, revealCatalogUpdateHash, type RevealCatalogUpdateBatch, type RevealCatalogUpdateBody } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { HistoricalRevealStore as EthereumRevealStore } from './historicalCatalogFixture.ts';
+import { seedHistoricalAllocationBase } from './historicalAllocationBase.ts';
 import { historicalCatalogDatabase } from './historicalCatalogDatabase.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import { revealCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
@@ -22,10 +23,10 @@ test.afterEach(() => { Object.assign(installedCollectionBlocks, structuredClone(
 
 const predecessor = getRevealCatalog('111k-v8')!;
 const target = getRevealCatalog('111k-v9')!;
-const operationId = 'empty-mainnet-test-v9';
+const operationId = 'local-base';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
-function makeBatch(before = predecessor, after = target) {
+function makeBatch(before: RevealAssetCatalog, after: RevealAssetCatalog) {
   registerRevealCollectionBlocksFixture(after, 'future');
   const body: RevealCatalogUpdateBody = { version: 1, nonce: '00000000-0000-4000-8000-000000000009',
     predecessor: { manifest: before, descriptor: computeRevealCatalogDescriptor(before) },
@@ -34,22 +35,37 @@ function makeBatch(before = predecessor, after = target) {
   const batchSha256 = revealCatalogUpdateHash(body);
   return { ...body, batchId: `catalog-${batchSha256.slice(0, 32)}`, batchSha256 };
 }
-const batch = makeBatch();
 
-function fixture(t: TestContext, chainId = 1, catalog = predecessor) {
+function fixture(t: TestContext, catalog = predecessor) {
   const templateJson = JSON.stringify({ name: '{{tokenId}}', image: 'https://cdn.lil.org/nft/111k/placeholder.png', attributes: [] });
-  const deployment: EthereumRevealDeployment = { deploymentId: 'mainnet-empty-test', dropId: '111k', chainId,
+  const deployment: EthereumRevealDeployment = { deploymentId: 'mainnet-base-test', dropId: '111k', chainId: 1,
     contractAddress: `0x${'ab'.repeat(20)}`, metadataBaseUri: 'https://cdn.mons.shop/111k/', deploymentBlock: 100,
     catalogVersion: catalog.catalogVersion, templateJson, templateSha256: digest(templateJson), state: 'active', revision: 3,
     createdAtMs: 1, updatedAtMs: 3, provisionedAtMs: 2, activatedAtMs: 3, lastError: null };
   return historicalCatalogDatabase(t, deployment);
 }
 
-function stage(store: EthereumRevealStore) {
-  store.catalogUpdate.beginEmptyRebuild({ operationId, batch, now: 1000 });
-  while (store.catalogUpdate.reader.status(operationId)!.generationSeeded < 111111) store.catalogUpdate.stageEmptyRebuild(operationId);
-  store.catalogUpdate.sealEmptyRebuild(operationId);
+function seedBase(f: ReturnType<typeof fixture>, sourceRevision = 0) {
+  seedHistoricalAllocationBase(f.sql, computeRevealCatalogDescriptor(predecessor), computeRevealCatalogDescriptor(target), sourceRevision);
+  while (f.store.catalogUpdate.prune(operationId).remaining) {}
 }
+
+test('schema initialization retires released writer triggers once and preserves fence evidence', t => {
+  const { database, open, observe } = fixture(t);
+  database.exec(`CREATE TABLE reveal_empty_pool_fences(released_at_ms INTEGER, bypass INTEGER);
+    INSERT INTO reveal_empty_pool_fences VALUES(NULL,0);
+    CREATE TRIGGER reveal_empty_fence_settings_update BEFORE UPDATE ON settings
+      WHEN EXISTS(SELECT 1 FROM reveal_empty_pool_fences WHERE released_at_ms IS NULL AND bypass=0)
+      BEGIN SELECT RAISE(ABORT,'fenced'); END;`);
+  assert.throws(open, /active reveal writer fence/);
+  assert.throws(() => database.exec('UPDATE settings SET ready=1'), /fenced/);
+  database.exec('UPDATE reveal_empty_pool_fences SET released_at_ms=1');
+  open();
+  assert.equal(database.prepare("SELECT 1 FROM sqlite_schema WHERE name='reveal_empty_fence_settings_update'").get(), undefined);
+  assert.equal(database.prepare('SELECT released_at_ms FROM reveal_empty_pool_fences').get()!.released_at_ms, 1);
+  assert.ok(database.prepare("SELECT 1 FROM sqlite_schema WHERE name='reveal_catalog_mode_immutable'").get());
+  assert.ok(!observe(open).queries.some(({ query }) => /FROM reveal_empty_pool_fences|DROP TRIGGER "reveal_empty_fence_/i.test(query)));
+});
 
 function sparseBatch(before: RevealAssetCatalog, after: RevealAssetCatalog): RevealCatalogUpdateBatch {
   const body: RevealCatalogUpdateBody = { ...makeBatch(before, after), version: 2, eggCutoff: 0,
@@ -80,9 +96,9 @@ function stageOnline(store: EthereumRevealStore, update: RevealCatalogUpdateBatc
   updates.seal(update.batchId);
 }
 
-test('empty rebuild replaces an activated sparse allocation base and preserves later online mapping verification', { timeout: 90_000 }, t => {
+test('a historical allocation base supersedes sparse mappings and preserves later online mapping verification', { timeout: 90_000 }, t => {
   const origin = getRevealCatalog('111k-v7')!;
-  const f = fixture(t, 1, origin);
+  const f = fixture(t, origin);
   const sparse = sparseBatch(origin, predecessor);
   assert.equal(sparse.mappings.length, 5201);
   assert.deepEqual(sparse.mappings[0], { eggId: 1, category: 'painting', assetId: 47129 });
@@ -91,33 +107,9 @@ test('empty rebuild replaces an activated sparse allocation base and preserves l
   f.store.catalogUpdate.activate(sparse.batchId, 600);
   f.store.catalogUpdate.finalize(sparse.batchId);
   assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM assignments').get()!.n, 0);
-  const priorInventory = () => ({
-    settings: f.database.prepare(`SELECT deployment_json,active_catalog_generation,allocation_base_generation,
-      effective_catalog_version,effective_catalog_sha256,catalog_revision FROM settings`).get(),
-    pools: f.database.prepare('SELECT * FROM reveal_catalog_pools WHERE generation=? ORDER BY category').all(sparse.batchId),
-    free: digest(JSON.stringify(f.database.prepare('SELECT * FROM reveal_catalog_free WHERE generation=? ORDER BY category,slot').all(sparse.batchId))),
-  });
-  const before = priorInventory();
-  f.store.catalogUpdate.beginEmptyRebuild({ operationId, batch, now: 1000 });
-  while (f.store.catalogUpdate.reader.status(operationId)!.generationSeeded < 111111) f.store.catalogUpdate.stageEmptyRebuild(operationId);
-  assert.equal(f.store.catalogUpdate.reader.verifyEmptyRebuild(operationId).targetRevision, 2);
-  f.database.prepare("UPDATE reveal_catalog_free SET origin_asset_id=111112,asset_id=111112 WHERE generation=? AND category='painting' AND slot=0").run(operationId);
-  assert.throws(() => f.store.catalogUpdate.sealEmptyRebuild(operationId), /asset identities/);
-  assert.deepEqual(priorInventory(), before);
-  assert.equal(f.store.catalogUpdate.reader.status(operationId)!.phase, 'staging');
-  f.database.prepare("UPDATE reveal_catalog_free SET origin_asset_id=1,asset_id=1 WHERE generation=? AND category='painting' AND slot=0").run(operationId);
-  f.store.catalogUpdate.sealEmptyRebuild(operationId);
-  f.fail('UPDATE settings SET active_catalog_generation');
-  assert.throws(() => f.store.catalogUpdate.activateEmptyRebuild(operationId, 2000), /injected failure/);
-  f.fail();
-  assert.deepEqual(priorInventory(), before);
-  assert.equal(f.store.catalogUpdate.reader.status(operationId)!.phase, 'ready');
-  assert.equal(f.store.catalogUpdate.reader.status(operationId)!.activatedAtMs, null);
+  seedBase(f, 1);
   const reopened = f.open();
-  reopened.catalogUpdate.activateEmptyRebuild(operationId, 2000);
-  assert.equal(reopened.catalogUpdate.reader.verifyEmptyRebuild(operationId).targetRevision, 2);
-  reopened.catalogUpdate.finalize(operationId);
-  while (reopened.catalogUpdate.pruneEmptyRebuild(operationId).remaining) {}
+  assert.equal(reopened.catalogUpdate.reader.status(operationId)!.targetRevision, 2);
   assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_mappings WHERE batch_id=?').get(sparse.batchId)!.n, 5201);
   assert.deepEqual(reopened.catalogUpdate.reader.resolveUnit({ category: 'egg', assetId: 1 }), { category: 'egg', assetId: 1, assignmentRevision: 2 });
   assert.equal(f.database.prepare("SELECT COUNT(*) AS n FROM reveal_catalog_free WHERE generation=? AND category='painting' AND asset_id BETWEEN 47129 AND 52329").get(operationId)!.n, 5201);
@@ -144,83 +136,10 @@ test('empty rebuild replaces an activated sparse allocation base and preserves l
   assert.equal(reopened.catalogUpdate.reader.pools().reduce((sum, pool) => sum + pool.available, 0), 111091);
 });
 
-test('empty rebuild resumes bounded atomic seeding and retains immutable origin and cancelled evidence', t => {
+test('artwork metadata from a historical base survives a later online release', { timeout: 60_000 }, t => {
   const f = fixture(t);
-  const origin = f.database.prepare('SELECT deployment_json FROM settings').get()!.deployment_json;
-  f.store.catalogUpdate.begin(batch, 500);
-  f.store.catalogUpdate.stageMappings(batch.batchId, batch.mappings.slice(0, 256));
-  f.store.catalogUpdate.cancel(batch.batchId);
-  const started = f.store.catalogUpdate.beginEmptyRebuild({ operationId, batch, now: 1000 });
-  assert.equal(started.mode, 'empty-rebuild');
-  assert.equal(started.total, 0);
-  assert.equal(started.batchSha256, batch.batchSha256);
-  assert.deepEqual(started.categoryCounts, { egg: 38652, painting: 68980, video: 58, '3d': 3000, animated: 421 });
-  f.fail('UPDATE reveal_catalog_pools SET seeded=seeded+?');
-  assert.throws(() => f.store.catalogUpdate.stageEmptyRebuild(operationId), /injected failure/);
-  f.fail();
-  assert.equal(f.store.catalogUpdate.reader.status(operationId)!.generationSeeded, 0);
-  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_free WHERE generation=?').get(operationId)!.n, 0);
-  assert.equal(f.store.catalogUpdate.stageEmptyRebuild(operationId).generationSeeded, 4096);
-  const reopened = f.open();
-  assert.equal(reopened.catalogUpdate.beginEmptyRebuild({ operationId, batch }).generationSeeded, 4096);
-  stage(reopened);
-  assert.throws(() => reopened.catalogUpdate.activate(operationId), /empty pool rebuild activation/);
-  const active = reopened.catalogUpdate.activateEmptyRebuild(operationId, 2000);
-  assert.equal(active.targetRevision, 1);
-  assert.equal(active.frozen, 0);
-  assert.equal(active.metadataStaged, 0);
-  assert.equal(reopened.catalogUpdate.reader.verifyEmptyRebuild(operationId).generationSeeded, 111111);
-  assert.equal(f.database.prepare('SELECT deployment_json FROM settings').get()!.deployment_json, origin);
-  assert.equal(f.database.prepare('SELECT allocation_base_generation FROM settings').get()!.allocation_base_generation, operationId);
-  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_mappings WHERE batch_id=?').get(operationId)!.n, 0);
-  reopened.catalogUpdate.finalize(operationId);
-  let remaining = 111111;
-  for (;;) {
-    const result = reopened.catalogUpdate.pruneEmptyRebuild(operationId);
-    assert.ok(result.remaining <= remaining && remaining - result.remaining <= 8192);
-    remaining = result.remaining;
-    if (!remaining) break;
-  }
-  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM free_slots').get()!.n, 0);
-  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM pools').get()!.n, 0);
-  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_mappings WHERE batch_id=?').get(batch.batchId)!.n, 256);
-  assert.equal(reopened.catalogUpdate.reader.status(batch.batchId)!.phase, 'cancelled');
-  assert.throws(() => f.database.prepare("UPDATE reveal_catalog_generations SET mode='online' WHERE batch_id=?").run(operationId), /immutable/);
-});
-
-test('empty rebuild rejects testnet, existing reservations, changed replay, and incomplete or corrupted target ranges', t => {
-  const testnet = fixture(t, 11155111);
-  assert.throws(() => testnet.store.catalogUpdate.beginEmptyRebuild({ operationId, batch }), /mainnet/);
-  const reserved = fixture(t);
-  reserved.store.reserve(['111112']);
-  assert.throws(() => reserved.store.catalogUpdate.beginEmptyRebuild({ operationId, batch }), /zero assignments/);
-  const f = fixture(t);
-  f.store.catalogUpdate.beginEmptyRebuild({ operationId, batch });
-  assert.throws(() => f.store.reserve(['111112']), /fenced/);
-  assert.throws(() => f.store.catalogUpdate.sealEmptyRebuild(operationId), /incomplete/);
-  const changed = makeBatch();
-  changed.nonce = '00000000-0000-4000-8000-000000000010';
-  changed.batchSha256 = revealCatalogUpdateHash(changed);
-  changed.batchId = `catalog-${changed.batchSha256.slice(0, 32)}`;
-  assert.throws(() => f.store.catalogUpdate.beginEmptyRebuild({ operationId, batch: changed }), /replay/);
-  stage(f.store);
-  f.database.prepare("UPDATE reveal_catalog_free SET origin_asset_id=111112,asset_id=111112 WHERE generation=? AND category='painting' AND slot=0").run(operationId);
-  assert.throws(() => f.store.catalogUpdate.activateEmptyRebuild(operationId), /asset identities/);
-  assert.equal(f.store.catalogUpdate.reader.effectiveCatalog()!.catalogVersion, '111k-v8');
-});
-
-test('an existing store refreshes cached allocation counts after another store rebuilds the base', { timeout: 60_000 }, t => {
-  const f = fixture(t);
-  const store = f.store;
-  store.catalogUpdate.begin(batch, 500);
-  const originalUnit = store.catalogUpdate.takeFree('3d', 0);
-  store.catalogUpdate.releaseFree(originalUnit);
-  store.catalogUpdate.cancel(batch.batchId);
-  const rebuildingStore = f.open();
-  stage(rebuildingStore);
-  rebuildingStore.catalogUpdate.activateEmptyRebuild(operationId, 2000);
-  rebuildingStore.catalogUpdate.finalize(operationId);
-  while (rebuildingStore.catalogUpdate.pruneEmptyRebuild(operationId).remaining) {}
+  seedBase(f);
+  const store = f.open();
   f.random.push(target.categories['3d'].count + target.categories.animated.count + target.categories.eggs.count, target.categories.paintings.count - 1);
   store.freeze(f.deployment, { transactionHash: `0x${'1'.repeat(64)}`, blockHash: `0x${'2'.repeat(64)}`, blockNumber: 101 },
     [{ crateTokenId: '111112', tokenIds: Array.from({ length: 20 }, (_, index) => String(index + 1)) }], 3000);
@@ -258,11 +177,8 @@ test('an existing store refreshes cached allocation counts after another store r
 
 function correctedInventory(t: TestContext) {
   const f = fixture(t);
-  stage(f.store);
+  seedBase(f);
   const catalog = f.store.catalogUpdate;
-  catalog.activateEmptyRebuild(operationId, 2000);
-  catalog.finalize(operationId);
-  while (catalog.pruneEmptyRebuild(operationId).remaining) {}
   f.database.exec(`CREATE TABLE reveal_duplicate_replacements(origin_category TEXT, origin_asset_id INTEGER, egg_id INTEGER UNIQUE,
     PRIMARY KEY(origin_category,origin_asset_id))`);
   assert.equal(catalog.reader.freshEggBounds().maximum, 76_700);

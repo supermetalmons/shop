@@ -1,27 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { zeroAddress } from 'viem';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
-import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
-import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, readTarotPaidActivationIds } from '../tarot/claimLinks.ts';
-import { TAROT_AUTHORIZATION_TTL_SECONDS } from '../../shared/ethereum/tarot.ts';
+import { assertTarotCredentialPin, loadTarotClaimLinks, readTarotPaidActivationIds } from '../tarot/claimLinks.ts';
 import { DMX_SEPOLIA_SALE_RELAYER as relayer, pendingOccupancyDigest } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
-import { admin, chainState, checkDrainAnchor, collection, confirmedBlock, digest, ids, idsHash, provider, release, root, safeFailure } from './sepolia.mjs';
+import { chainState, collection, confirmedBlock, digest, ids, idsHash, provider, release, root, safeFailure } from './sepolia.mjs';
 
-export const directory = resolve(root, '.operations/dmx-sale-sepolia-v1');
+const directory = resolve(root, '.operations/dmx-sale-sepolia-v1');
 export const record = name => JSON.parse(readFileSync(resolve(directory, name + '.json'), 'utf8'));
-export const has = name => existsSync(resolve(directory, name + '.json'));
-export const save = (name, value) => writeJsonOnce(resolve(directory, name + '.json'), value);
 const pin = JSON.parse(readFileSync(resolve(root, 'releases/dmx-sepolia-v3/credential-set.json'), 'utf8'));
 const scope = "chain_id=11155111 AND contract_address='" + collection + "'";
 const selected = new Set(ids);
-const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-export function verifyRows(rows) {
+function verifyRows(rows) {
   assert.ok(rows.length === 777 && rows.every((row, i) => row.token_id === i + 1 &&
     /^[0-9a-f]{64}$/.test(row.code_hash)), 'Incomplete Sepolia credential set');
   const credentials = rows.map(row => ({tokenId: row.token_id, codeHash: row.code_hash}));
@@ -33,7 +26,7 @@ export function verifyRows(rows) {
   return {
     integrity: digest(rows.map(row => [row.token_id, row.code_hash, row.created_at_ms])),
     controls: digest(originalRows.filter(row => !selected.has(row.token_id))),
-    prior: digest(originalRows), revoked: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms !== null).length,
+    revoked: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms !== null).length,
     activated: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms === null && row.paid_allocation_valid === 1).length,
     otherActive: rows.filter(row => !selected.has(row.token_id) && row.revoked_at_ms === null).length,
   };
@@ -48,14 +41,6 @@ export function readCredentialState(db) {
   const activated = readTarotPaidActivationIds(11155111, collection, db);
   const rows = queries.rows.map(row => activated.has(row.token_id) ? {...row, paid_allocation_valid: 1} : row);
   return {...verifyRows(rows), rows};
-}
-
-export function fenceSql(timestamp) {
-  assert.ok(Number.isSafeInteger(timestamp) && timestamp > 0);
-  const targeted = scope + ' AND token_id IN (' + ids.join(',') + ')';
-  return 'UPDATE tarot_claim_codes SET revoked_at_ms=' + timestamp + ' WHERE ' + targeted + ' AND revoked_at_ms IS NULL' +
-    ' AND NOT EXISTS (SELECT 1 FROM dmx_retired_sepolia_deployments WHERE ' + scope + ')' +
-    ' AND (SELECT count(*) FROM tarot_claim_codes WHERE ' + scope + ' AND revoked_at_ms IS NULL)=777';
 }
 
 export function verifyFence(snapshot, before) {
@@ -116,7 +101,7 @@ function readinessReader(credentialRoot, client) {
       headers: {Origin: 'https://mons.shop', 'Content-Type': 'application/json', 'X-Mons-CSRF': '1'},
       body: JSON.stringify({testnet: true, tokenId: anchor.tokenId, code: anchor.code, includeSaleFence: true, background: true}),
     });
-    assert.ok(response.ok, 'Sepolia readiness status is unavailable; deploy and verify the signing fence before revocation');
+    assert.ok(response.ok, 'Sepolia readiness status is unavailable');
     const status = await response.json().catch(() => { throw new Error('Invalid Sepolia signing-fence status response'); });
     return validateReadiness(status, anchor.tokenId);
   };
@@ -127,31 +112,10 @@ function readinessReader(credentialRoot, client) {
 }
 
 function requireReadyNonce(snapshot) {
-  assert.equal(snapshot.sponsorshipEnabled, true, 'Sepolia claim sponsorship must be enabled before revocation');
-  assert.notEqual(snapshot.nonceStatus, 'untracked', 'Untracked Sepolia relayer nonce; reconcile the chain and journal before revocation');
+  assert.equal(snapshot.sponsorshipEnabled, true, 'Sepolia claim sponsorship must be enabled');
+  assert.notEqual(snapshot.nonceStatus, 'untracked', 'Untracked Sepolia relayer nonce; reconcile the chain and journal');
   assert.ok(snapshot.nonceStatus === 'ready' && typeof snapshot.pendingOccupancySha256 === 'string' && /^[0-9a-f]{64}$/.test(snapshot.pendingOccupancySha256),
     'Could not verify stable Sepolia relayer nonces and transaction hashes; wait and retry');
-}
-
-export async function revokeDrainedCredentials(db, timestamp, read) {
-  const readiness = await read();
-  requireReadyNonce(readiness);
-  assert.ok(!readiness.signedReservedPending && !readiness.chainRecoveryRequired, 'The Sepolia relayer changed before revocation; retry');
-  db.executeCommand(fenceSql(timestamp));
-  return readiness;
-}
-
-export async function waitForFenceReadiness(read, wait = sleep) {
-  let retries = 0;
-  for (;;) {
-    const snapshot = await read();
-    assert.equal(snapshot.chainRecoveryRequired, 0, 'Sepolia relayer requires recovery; reconcile the signed journal before revoking credentials');
-    if (!snapshot.sponsorshipEnabled || snapshot.nonceStatus === 'untracked') requireReadyNonce(snapshot);
-    if (snapshot.signedReservedPending) { await wait(15_000); continue; }
-    if (snapshot.nonceStatus === 'retry' && retries++ < 2) { await wait(15_000); continue; }
-    requireReadyNonce(snapshot);
-    return snapshot;
-  }
 }
 
 async function relayerNonces(client) {
@@ -185,27 +149,15 @@ export async function operatorNonceView(client) {
   return view(pendingOccupancyDigest(latest, pending, occupants, head.hash));
 }
 
-async function preflight(client, db, requireOriginalOwner = true) {
+async function preflight(client, db) {
   const [state, nonces] = await Promise.all([chainState(client, ids, await confirmedBlock(client)), relayerNonces(client)]);
-  if (requireOriginalOwner) {
-    assert.equal(state.owner, admin);
-    assert.equal(state.pendingOwner, zeroAddress);
-  }
   assert.equal(state.signer, release.quoteSigner);
   assert.equal(state.mintingPaused, false);
   const snapshot = readCredentialState(db);
-  if (has('fence')) verifyFence(snapshot, record('before-fence'));
+  verifyFence(snapshot, record('before-fence'));
   const {rows, ...database} = snapshot;
   assert.equal(database.otherActive, 278);
   return {state, ...nonces, database};
-}
-
-export async function freezeCredentialDrain(client, current, journal = {has, record, save}) {
-  const previous = journal.has('drain') ? journal.record('drain') : null;
-  const drain = previous ?? current;
-  await checkDrainAnchor(client, drain, current.state.block);
-  assert.deepEqual(drain.eligible, current.eligible, 'Frozen unissued inventory changed since the credential drain');
-  if (!previous) journal.save('drain', current);
 }
 
 async function run(action, credentialRoot) {
@@ -220,45 +172,9 @@ async function run(action, credentialRoot) {
   loadD1Credentials(root);
   const db = createD1MaintenanceRunner('ops');
   if (action === 'check') {
-    const result = await preflight(client, db, false);
+    const result = await preflight(client, db);
     console.log(JSON.stringify({selected: ids.length, ...result}, null, 2));
-    return;
   }
-  if (action === 'fence') {
-    const read = readinessReader(credentialRoot, client);
-    let readiness = await waitForFenceReadiness(read);
-    const {state, nonce, database} = await preflight(client, db);
-    if (!has('before-fence')) {
-      assert.equal(database.revoked, 0, 'Already revoked credentials without a matching release journal');
-      save('before-fence', {chainId: 11155111, collection, idsHash, timestamp: Date.now(), ...database, state, nonce});
-    }
-    const before = record('before-fence');
-    assert.equal(before.collection, collection);
-    assert.equal(before.idsHash, idsHash);
-    if (database.revoked === 0) {
-      assert.equal(database.prior, before.prior, 'Credential baseline changed');
-      readiness = await revokeDrainedCredentials(db, before.timestamp, read);
-    }
-    verifyFence(readCredentialState(db), before);
-    if (!has('fence')) save('fence', {observedAt: Date.now(), scopedRevocations: ids.length, activeCredentials: database.otherActive, readiness});
-    console.log(JSON.stringify(record('fence')));
-    return;
-  }
-  const before = record('before-fence');
-  const requiredTimestamp = Math.ceil(record('fence').observedAt / 1000) + TAROT_AUTHORIZATION_TTL_SECONDS + 30;
-  for (;;) {
-    const block = await confirmedBlock(client);
-    if (Number(block.timestamp) >= requiredTimestamp) break;
-    await sleep(Math.min(15, requiredTimestamp - Number(block.timestamp)) * 1000);
-  }
-  const readiness = await waitForFenceReadiness(readinessReader(credentialRoot, client));
-  const {state, nonce} = await preflight(client, db);
-  assert.ok(state.timestamp >= requiredTimestamp);
-  verifyFence(readCredentialState(db), before);
-  const eligible = ids.filter(id => !state.issuedIds.includes(id));
-  assert.ok(eligible.length, 'The reserved inventory is exhausted');
-  await freezeCredentialDrain(client, {collection, idsHash, eligible, requiredTimestamp, state, relayerNonce: nonce, readiness});
-  console.log(JSON.stringify({reserved: ids.length, eligible: eligible.length, confirmedBlock: state.block, relayerNonce: nonce, drained: true}));
 }
 
 if (import.meta.main) {
@@ -266,12 +182,8 @@ if (import.meta.main) {
     const {values, positionals} = parseArgs({allowPositionals: true, options: {'credential-root': {type: 'string', default: root}}});
     const [action] = positionals;
     const credentialRoot = resolve(values['credential-root']);
-    assert.ok(positionals.length === 1 && ['check','readiness','fence','drain'].includes(action), 'Use check|readiness|fence|drain [--credential-root PATH]');
-    if (action === 'check' || action === 'readiness') await run(action, credentialRoot);
-    else {
-      privateDirectory(directory, root);
-      await withMetadataLock(resolve(directory, 'operation.lock'), () => run(action, credentialRoot));
-    }
+    assert.ok(positionals.length === 1 && ['check','readiness'].includes(action), 'Use check|readiness [--credential-root PATH]');
+    await run(action, credentialRoot);
   } catch (error) {
     console.error(safeFailure(error));
     process.exitCode = 1;

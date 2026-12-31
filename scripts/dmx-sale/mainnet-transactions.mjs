@@ -3,7 +3,7 @@ import {keccak256, parseTransaction, recoverTransactionAddress, toHex} from 'vie
 import {canonicalAttempt, readAttempts, waitForWinner} from './releaseRecovery.mjs';
 import {withMainnetNonce} from './adminNonce.mjs';
 
-export const mainnetGasCap = 16_777_216n;
+const mainnetGasCap = 16_777_216n;
 export const mainnetCreationGasCap = 32_000_000n;
 
 export async function mainnetFeeQuote(client) {

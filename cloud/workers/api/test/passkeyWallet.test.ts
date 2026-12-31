@@ -416,7 +416,7 @@ test('a request-scoped pre-dispatch rejection only describes the current NFC req
   }
 });
 
-test('migration retains authorized legacy transfers and protects writes from a previous Worker until journal resolution', async t => {
+test('the recovery migration preserves approved transfers and protects writes during the upgrade', async t => {
   const legacyInsert = `INSERT INTO passkey_transfer_intents
     (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms)
     VALUES (?,'owner','eip155:11155111',?,6,?,'0',?,?,?)`;
@@ -441,34 +441,6 @@ test('migration retains authorized legacy transfers and protects writes from a p
     assert.equal(find(id)?.authorization,assertion);
     assert.equal(find(id)?.expires_at_ms,null);
   }
-  let journaled = false;
-  let finalized = false;
-  const env = { OPS_DB:d1Database(db), PASSKEY_SAFE_SPONSOR:{getByName:() => ({
-    watchSequencedApproval: async () => true,
-    transferStatus: async () => journaled ? {hash:transferHash,status:finalized?'confirmed':'recovery-required',transactionHash:transferHash} : null,
-    submitSequencedTransfer: async (input: {intentId?:string;legacyOperationId?:string;deadlineMs:number;assertion:unknown}) => {
-      assert.equal(input.intentId,undefined);
-      assert.equal(input.legacyOperationId,before);
-      assert.equal(input.deadlineMs,deadline);
-      assert.deepEqual(input.assertion,JSON.parse(assertion));
-      journaled = true;
-      return {hash:transferHash,status:'pending',transactionHash:transferHash};
-    },
-  })}} as unknown as Env;
-  const context = {env,nowMs:now,signal:new AbortController().signal,config:tarotConfig(env,true)} as Parameters<typeof finishTransfer>[0];
-  const row = {user_id:'owner',address,x:transferHash,y:transferHash} as Parameters<typeof finishTransfer>[1];
-  assert.equal((await finishTransfer(context,row,before)).state,'pending');
-  assert.equal(find(before)?.authorization,null);
-  const later = deadline+40*86_400_000;
-  await reconcilePasskeyTransfers(env,later,context.signal);
-  assert.equal(find(during)?.authorization,null);
-  assert.equal(find(during)?.expires_at_ms,null);
-  finalized = true;
-  await reconcilePasskeyTransfers(env,later+300_001,context.signal);
-  assert.ok(Number(find(during)?.expires_at_ms)>later+300_001);
-  assert.equal(JSON.parse(String(find(before)?.terminal_result)).state,'confirmed');
-  db.prepare('DELETE FROM passkey_transfer_intents WHERE expires_at_ms <= ?').run(later+31*86_400_000);
-  assert.equal(find(before),undefined);
 });
 
 for (const admitted of [false, true]) test(`expiry and delayed transfer admission agree on the terminal result (admitted=${admitted})`, async t => {
@@ -524,12 +496,15 @@ for (const admitted of [false, true]) test(`expiry and delayed transfer admissio
   assert.deepEqual(await finishTransfer({...context,nowMs:clock},wallet,prepare.challengeId,undefined,address),send);
 });
 
-test('an expired unsigned legacy sibling cannot claim another intent’s matching sponsored hash', async t => {
+test('untagged transfers return only their own stored result or expiration', async t => {
   const {env, context, db} = fixture(createOpsTestDatabase(26)); t.after(() => db.close());
   db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('owner',now);
   const id = crypto.randomUUID();
-  db.prepare(`INSERT INTO passkey_transfer_intents(intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms)
-    VALUES (?,'owner','eip155:11155111',?,6,?,'0',?,?,?)`).run(id,collection,recipient,transferHash,now-1,now+5_000);
+  const confirmed = {operationId:crypto.randomUUID(),state:'confirmed',transactionHash:transferHash};
+  const insert = db.prepare(`INSERT INTO passkey_transfer_intents(intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms,terminal_result)
+    VALUES (?,'owner','eip155:11155111',?,6,?,'0',?,?,?,?)`);
+  insert.run(id,collection,recipient,transferHash,now-1,now+5_000,null);
+  insert.run(confirmed.operationId,collection,recipient,transferHash,now-1,now+5_000,JSON.stringify(confirmed));
   let statusReads = 0;
   Object.assign(env,{PASSKEY_SAFE_SPONSOR:{getByName:()=>({
     transferStatus: async () => { statusReads++; return {status:'confirmed',hash:transferHash,transactionHash:transferHash}; },
@@ -538,6 +513,7 @@ test('an expired unsigned legacy sibling cannot claim another intent’s matchin
   const result = await finishTransfer(context,row,id,undefined,address);
   assert.equal(result.state,'failed');
   assert.equal(result.transactionHash,null);
+  assert.deepEqual(await finishTransfer(context,row,confirmed.operationId,undefined,address),confirmed);
   assert.equal(statusReads,0);
 });
 
@@ -574,87 +550,24 @@ test('no approval is persisted unless the autonomous sponsor watch is already du
   assert.ok(read());
 });
 
-test('a retained historical approval survives deferred submission and stays observable through finality', async t => {
-  t.mock.method(Date, 'now', () => now);
-  const identity = { user_id: 'owner', credential_id: 'cred', cose_public_key: 'cose', x: transferHash, y: transferHash,
-    sign_count: 0, address, network: passkeyNetwork(11155111), deployment_profile: PASSKEY_SAFE_PROFILE };
-  const id = crypto.randomUUID();
-  const {transfer} = passkeySafeTransfer(getAddress(address), getAddress(collection), 6, recipient, '0', id);
-  const proof = JSON.stringify({response:{authenticatorData:'auth', signature:'signature', clientDataJSON:'client'}});
-  const deadline = now + 300_000;
-  const {env, context, db} = fixture(createOpsTestDatabase(33, (db, version) => {
-    if (version !== 28) return;
-    db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run(identity.user_id, now);
-    db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run(identity.credential_id, identity.user_id,
-      identity.cose_public_key, identity.x, identity.y, identity.sign_count, now);
-    db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run(identity.user_id, identity.network, address,
-      identity.deployment_profile, identity.credential_id);
-    db.prepare(`INSERT INTO passkey_transfer_intents
-      (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,digest_version,deadline_ms,reconcile_at_ms,authorization)
-      VALUES (?,?,'eip155:11155111',?,6,?,'0',?,2,?,0,?)`).run(id, identity.user_id, collection, recipient, transfer.hash, deadline, proof);
-  }));
-  t.after(() => db.close());
-  const exposed = {hash:transfer.hash,status:'recovery-required',approvalOutstanding:true,transactionHash:null} as const;
-  let confirmed = false;
-  let admitted = false;
-  let imports = 0;
-  Object.assign(env, {PASSKEY_SAFE_SPONSOR:{getByName:() => ({
-    observeHistoricalApproval: async (input: {transfer:typeof transfer}) => {
-      assert.deepEqual(input.transfer, transfer);
-      imports++;
-      if (confirmed) return {hash:transfer.hash,status:'confirmed',transactionHash:transferHash};
-      return admitted ? {hash:transfer.hash,status:'pending',transactionHash:transferHash} : exposed;
-    },
-    watchSequencedApproval: async () => true,
-    submitSequencedTransfer: async () => exposed,
-    transferStatus: async () => assert.fail('A historical approval must use the versioned observer on every read'),
-  })}});
-  await reconcilePasskeyTransfers(env, now, context.signal);
-  const retained = db.prepare('SELECT terminal_result,approval_tracking,expires_at_ms FROM passkey_transfer_intents WHERE intent_id=?').get(id);
-  assert.deepEqual({...retained}, {terminal_result:null,approval_tracking:3,expires_at_ms:null});
-  assert.equal((await finishTransfer(context, identity, id)).state, 'recovery-required');
-  assert.equal(await retryPasskeyApproval(env.OPS_DB, id, transfer.hash, deadline, async () => exposed), false);
-  assert.equal(db.prepare('SELECT authorization FROM passkey_transfer_intents WHERE intent_id=?').get(id)?.authorization, proof);
-  db.function('unixepoch', _precision=>now/1000);
-  db.prepare('UPDATE passkey_transfer_intents SET authorization=NULL, expires_at_ms=NULL, reconcile_at_ms=? WHERE intent_id=?')
-    .run(now+300_000,id);
-  assert.equal(db.prepare('SELECT authorization FROM passkey_transfer_intents WHERE intent_id=?').get(id)?.authorization,proof);
-  admitted=true;
-  assert.equal((await finishTransfer(context,identity,id)).state,'pending');
-  assert.deepEqual({...db.prepare('SELECT authorization,sponsor_admission_hash FROM passkey_transfer_intents WHERE intent_id=?').get(id)},
-    {authorization:null,sponsor_admission_hash:transferHash});
-  confirmed = true;
-  const status = await finishTransfer(context, identity, id);
-  assert.equal(status.state, 'confirmed');
-  assert.equal(status.transactionHash, transferHash);
-  assert.equal(imports, 4);
-});
-
-test('a historical sponsor refusal stays recoverable and a concurrent terminal write wins over a stale RPC response', async t => {
+test('a concurrent terminal transfer result wins over a stale sponsor response', async t => {
   const {env,context,db} = fixture();
   t.after(() => db.close());
   const id = crypto.randomUUID();
   const {transfer} = passkeySafeTransfer(getAddress(address),getAddress(collection),6,recipient,'0',id);
   db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('holder',now);
   db.prepare(`INSERT INTO passkey_transfer_intents(intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,
-    deadline_ms,digest_version,reconcile_at_ms,approval_tracking) VALUES (?,'holder','eip155:11155111',?,6,?,'0',?,?,2,0,3)`)
+    deadline_ms,digest_version,reconcile_at_ms,approval_tracking) VALUES (?,'holder','eip155:11155111',?,6,?,'0',?,?,2,0,2)`)
     .run(id,collection,recipient,transfer.hash,now-1);
   const identity = {user_id:'holder',address,x:transferHash,y:transferHash} as Parameters<typeof finishTransfer>[1];
   const refusal = {status:'failed',hash:transfer.hash,transactionHash:null,error:'The wallet transaction changed. Approve the transfer again.'};
   const confirmed = {operationId:id,state:'confirmed',transactionHash:transferHash};
-  let raced = false;
   Object.assign(env,{PASSKEY_SAFE_SPONSOR:{getByName:()=>({
-    observeHistoricalApproval:async()=>{
-      if (raced) db.prepare('UPDATE passkey_transfer_intents SET terminal_result=?, reconcile_at_ms=NULL WHERE intent_id=?').run(JSON.stringify(confirmed),id);
+    transferStatus:async()=>{
+      db.prepare('UPDATE passkey_transfer_intents SET terminal_result=?, reconcile_at_ms=NULL WHERE intent_id=?').run(JSON.stringify(confirmed),id);
       return refusal;
     },
-    transferStatus:async()=>assert.fail('The legacy status response cannot settle historical approvals'),
   })}});
-  const first = await finishTransfer(context,identity,id);
-  assert.equal(first.state,'recovery-required');
-  assert.ok('approvalOutstanding' in first && first.approvalOutstanding);
-  assert.equal(db.prepare('SELECT terminal_result FROM passkey_transfer_intents WHERE intent_id=?').get(id)?.terminal_result,null);
-  raced=true;
   assert.deepEqual(await finishTransfer(context,identity,id),confirmed);
   assert.deepEqual(await finishTransfer(context,identity,id),confirmed);
 });

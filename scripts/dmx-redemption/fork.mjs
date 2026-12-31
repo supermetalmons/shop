@@ -12,7 +12,7 @@ import {ethereumSignerAddress, signDigest} from '../../shared/ethereum/crypto.ts
 import {dmxRedemptionDigest} from '../../shared/ethereum/tarotCrypto.ts';
 import {dmxRedemptionReceiptTokenId, encodeDmxRedeem} from '../../shared/ethereum/dmx.ts';
 import {root} from '../dmx-sale/controller-build.mjs';
-import {dispatchMainnetV2ForkRead, localForkRpc, mainnetV2ForkReadsOnly} from '../dmx-sale/mainnet-v2-fork.mjs';
+import {dispatchForkRead, localForkRpc, forkReadsOnly} from './forkRpc.mjs';
 import {activationAbi, activationData, activeActivationPin, activationProvider, readActivationState} from './activation.mjs';
 
 const tokenAbi = parseAbi([
@@ -36,8 +36,8 @@ export async function redemptionReadOnlyProxy(provider) {
       let body = '';
       for await (const chunk of request) { body += chunk; assert.ok(body.length <= 512_000); }
       const payload = JSON.parse(body);
-      if (!mainnetV2ForkReadsOnly(payload)) ++counts.blockedRequests;
-      const result = await dispatchMainnetV2ForkRead(payload, async value => {
+      if (!forkReadsOnly(payload)) ++counts.blockedRequests;
+      const result = await dispatchForkRead(payload, async value => {
         const forward = async call => {
           ++counts.forwardedReads;
           try { return {jsonrpc: '2.0', id: call.id, result: await provider.request({method: call.method, params: call.params ?? []})}; }

@@ -5,7 +5,7 @@ import { requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerH
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
-import { REVEAL_ASSET_FAMILIES, revealCatalogCategories } from '../../../../shared/ethereum/revealAssetCatalog.ts';
+import { seedHistoricalAllocationBase } from '../test/historicalAllocationBase.ts';
 import { mixedAllocationCounts, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { authorizeOwnerHatch } from '../src/ethereumOwnerHatching.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
@@ -117,35 +117,15 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
   private get update() { return this.store.catalogUpdate; }
   private get sql() { return this.ctx.storage.sql; }
 
-  private seedPredecessor() {
-    const catalog = getRevealCatalog(this.definition.predecessor.catalogVersion)!;
-    const descriptor = JSON.stringify(this.definition.predecessor);
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec(`INSERT INTO reveal_catalog_generations(batch_id,batch_sha256,predecessor_json,target_json,target_manifest_json,
-        source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,activated_at_ms,seeded,frozen_count,mode)
-        VALUES('local-base',?,?,?,?,0,1,0,?,'complete',1,2,111111,0,'empty-rebuild')`, 'a'.repeat(64),
-        JSON.stringify(getRevealCatalogDescriptor(deployment.catalogVersion)), descriptor, JSON.stringify(catalog), hash('[]'));
-      for (const category of revealCatalogCategories(catalog)) {
-        const { count, assetIds } = catalog.categories[REVEAL_ASSET_FAMILIES[category]]!;
-        this.sql.exec("INSERT INTO reveal_catalog_pools(generation,category,total,seeded,available) VALUES('local-base',?,?,?,?)", category, count, count, count);
-        if (!count) continue;
-        if (assetIds) this.sql.exec(`INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
-          SELECT 'local-base',?,key,?,value,value FROM json_each(?)`, category, category, JSON.stringify(assetIds));
-        else this.sql.exec(`WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<?)
-          INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
-          SELECT 'local-base',?,id-1,?,id,id FROM ids`, count, category, category);
-      }
-      this.sql.exec(`UPDATE settings SET active_catalog_generation='local-base',allocation_base_generation='local-base',catalog_revision=1,
-        effective_catalog_version=?,effective_catalog_sha256=? WHERE id=1`, this.definition.predecessor.catalogVersion, this.definition.predecessor.manifestSha256);
-    });
-  }
-
   private seed() {
     this.sql.exec('CREATE TABLE fixture_chain(reorg INTEGER, head INTEGER, clock_offset INTEGER, redeemed_token TEXT)');
     this.sql.exec('INSERT INTO fixture_chain VALUES(0,1000,0,NULL)');
     this.store.configure(deployment);
     while (!this.store.initializeChunk()) { }
-    if (deployment.catalogVersion !== this.definition.predecessor.catalogVersion) this.seedPredecessor();
+    if (deployment.catalogVersion !== this.definition.predecessor.catalogVersion) {
+      this.ctx.storage.transactionSync(() => seedHistoricalAllocationBase(this.sql,
+        getRevealCatalogDescriptor(deployment.catalogVersion)!, this.definition.predecessor));
+    }
     if (this.definition.version === 2) {
       let remaining = mixedAllocationCounts(this.definition).readyCount;
       for (let crate = 0; remaining > 0; crate++) {

@@ -219,3 +219,28 @@ test('Etherscan validates already-published source without submission and reject
   verifier.fetch = async () => Response.json({status: '1', result: [{SourceCode: ''}]});
   await assert.rejects(verifier.etherscan('status'), /another release/);
 });
+
+test('source validation rejects drift in public pins, artifact inputs, constructor, calls and aggregate budget', async () => {
+  const {journal} = await fixture();
+  const allocator = journal.record('source').allocator;
+  const initial = structuredClone([...journal.records]);
+  for (const mutate of [
+    s => {s.chainId = 11155111;}, s => {s.admin = allocator;}, s => {s.collection = allocator;},
+    s => {s.unitPriceWei = '1';}, s => {s.reserveHash = 'c'.repeat(64);},
+    s => {s.acceptedSourceSha256 = 'c'.repeat(64);}, s => {s.address = allocator;},
+    s => {s.allocator = s.address;}, s => {s.steps.deploy.nonce++;}, s => {s.steps.accept.to = collection;},
+    s => {s.steps.allocator.value = '1';}, s => {s.steps.deploy.dataHash = blockHash(1);},
+    s => {s.steps.nominate.maxFeePerGas = '1';}, s => {s.steps.accept.maximumFeeWei = '1';},
+    s => {s.aggregateMaximumFeeWei = '1';}, s => {s.maximumFeeWei = '1';},
+    s => {s.steps.open = {...s.steps.allocator};},
+  ]) {
+    journal.records.clear(); for (const [name, value] of structuredClone(initial)) journal.records.set(name, value);
+    mutate(journal.records.get('source'));
+    assert.throws(() => frozenMainnetSource(journal));
+  }
+  for (const name of ['controller-artifact', 'compiler-input']) {
+    journal.records.clear(); for (const [key, value] of structuredClone(initial)) journal.records.set(key, value);
+    journal.records.get(name).changed = true;
+    assert.throws(() => frozenMainnetSource(journal));
+  }
+});

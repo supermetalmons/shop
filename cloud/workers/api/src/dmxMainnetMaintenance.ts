@@ -1,8 +1,6 @@
 import { mainnetCheckoutPaused } from './dmxStripeEnvironment.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { bytesToHex } from 'viem';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.js';
-import { checkDmxStagedCheckout } from './dmxStagedCheckout.js';
 import { dmxStripeAllocatorName } from './dmxStripeAllocation.js';
 import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
 
@@ -34,17 +32,5 @@ export class DmxMainnetMaintenance extends WorkerEntrypoint<Env> {
       sponsorshipEnabled: this.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED === 'true',
       observedAtMs: Date.now(),
     };
-  }
-
-  async checkStagedCheckout(input: unknown) {
-    return checkDmxStagedCheckout(this.env, input);
-  }
-
-  async stagedCheckoutReadiness() {
-    return this.env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(1)).checkoutReadiness({
-      controllerAddress: this.env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS,
-      quantity: 1,
-      orderId: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
-    });
   }
 }

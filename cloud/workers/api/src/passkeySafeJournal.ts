@@ -15,9 +15,6 @@ export type SafeAttempt = {id: number; op: string; wallet: Address; signer: Addr
   coordinator_operation_id:string|null; coordinator_settled:number;
   block_hash: Hex | null; block_number: number | null; state: 'signed' | 'included' | 'reverting' | 'confirmed' | 'failed'};
 export type ApprovalWatch = { intent_id: string; hash: Hex; deadline_ms: number; next_ms: number; obsolete: number; budget_retry_ms: number };
-export type HistoricalApproval = Pick<SafeAttempt,'id'|'wallet'|'key_json'|'approval_low'|'approval_high'|'approval_consumed'|'approval_checked_ms'|'approval_tx_hash'> &
-  {hash:Hex; transfer_json:string};
-export type ObservedApproval = HistoricalApproval | SafeAttempt;
 export type FailedTransfer = Pick<SafeAttempt,'id'|'sender'|'sender_nonce'|'tx_hash'|'winning_hash'|'block_hash'|'block_number'|'approval_consumed'>;
 const VERIFIED_DISPLACEMENT = 'The finalized sponsor replacement succeeded without transferring the NFT.';
 export type NewSafeAttempt = {op: string; wallet: Address; signer: Address; key: PasskeySafeKey; intent: SafeIntent;
@@ -71,12 +68,6 @@ export class PasskeySafeJournal {
     sql.exec("CREATE INDEX IF NOT EXISTS safe_observation ON safe_attempts(checked_ms,id) WHERE state IN ('signed','included','reverting')");
     if (!columns.has('approval_checked_ms')) sql.exec('DROP INDEX IF EXISTS safe_outstanding_approval');
     sql.exec("CREATE INDEX IF NOT EXISTS safe_approval_observation ON safe_attempts(approval_checked_ms,id) WHERE state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0");
-    sql.exec(`CREATE TABLE IF NOT EXISTS safe_historical_approvals (
-      id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, wallet TEXT NOT NULL, key_json TEXT NOT NULL, transfer_json TEXT NOT NULL,
-      approval_low INTEGER NOT NULL DEFAULT 0, approval_high INTEGER, approval_consumed INTEGER NOT NULL DEFAULT 0,
-      approval_checked_ms INTEGER NOT NULL DEFAULT 0, approval_tx_hash TEXT, approval_block_hash TEXT, approval_block_number INTEGER)`);
-    sql.exec('CREATE INDEX IF NOT EXISTS safe_historical_wake ON safe_historical_approvals(approval_checked_ms,id) WHERE approval_consumed=0');
-    sql.exec("CREATE INDEX IF NOT EXISTS safe_historical_nonce ON safe_historical_approvals(wallet,json_extract(transfer_json,'$.nonce')) WHERE approval_consumed=0");
     sql.exec('CREATE INDEX IF NOT EXISTS safe_op_history ON safe_attempts(op,id DESC)');
     sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS safe_live_claim ON safe_attempts(claim_scope) WHERE claim_scope IS NOT NULL AND state != 'failed'");
     sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS safe_live_op ON safe_attempts(op) WHERE state != 'failed'");
@@ -124,7 +115,7 @@ export class PasskeySafeJournal {
     return watch;
   }
   budgetHold(id: string) {
-    return this.sql.exec<{hash:Hex; budget_retry_ms: number}>('SELECT hash,budget_retry_ms FROM safe_approval_watches WHERE intent_id=?', id).toArray()[0];
+    return this.sql.exec<{budget_retry_ms: number}>('SELECT budget_retry_ms FROM safe_approval_watches WHERE intent_id=?', id).toArray()[0];
   }
   deferBudget(id: string, hash: Hex, deadlineMs: number, until: number) {
     this.watchApproval(id, hash, deadlineMs, until);
@@ -159,25 +150,12 @@ export class PasskeySafeJournal {
       key.x.toLowerCase(),key.y.toLowerCase()).toArray()[0]?.signer;
   }
 
-  historical(key:PasskeySafeKey, hash:Hex) {
-    return this.sql.exec<HistoricalApproval>('SELECT * FROM safe_historical_approvals WHERE hash=? AND key_json=?', hash,
-      JSON.stringify({x:key.x.toLowerCase(),y:key.y.toLowerCase()})).toArray()[0];
-  }
-  recordHistorical(key:PasskeySafeKey, transfer:PasskeySafeTransfer) {
-    return this.sql.exec(`INSERT INTO safe_historical_approvals (hash,wallet,key_json,transfer_json)
-      SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM safe_attempts WHERE op=?)
-      ON CONFLICT(hash) DO NOTHING RETURNING id`, transfer.hash,transfer.safeAddress,
-      JSON.stringify({x:key.x.toLowerCase(),y:key.y.toLowerCase()}),JSON.stringify(transfer),transferOp(transfer.safeAddress,transfer.hash)).toArray().length > 0;
-  }
-
   transferReview(transfer: PasskeySafeTransfer) {
-    const rows = this.sql.exec<PasskeyOutstandingApproval & {pending: number}>(`SELECT json_extract(intent_json,'$.transfer.hash') AS hash,
+    const rows = this.sql.exec<PasskeyOutstandingApproval & {pending: number}>(`SELECT DISTINCT json_extract(intent_json,'$.transfer.hash') AS hash,
       json_extract(intent_json,'$.transfer.collection') AS collection, json_extract(intent_json,'$.transfer.tokenId') AS tokenId,
       json_extract(intent_json,'$.transfer.recipient') AS recipient, json_extract(intent_json,'$.transfer.nonce') AS nonce,
       state!='failed' AS pending FROM safe_attempts WHERE wallet=? AND state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0
-      UNION SELECT hash,json_extract(transfer_json,'$.collection'),json_extract(transfer_json,'$.tokenId'),json_extract(transfer_json,'$.recipient'),
-      json_extract(transfer_json,'$.nonce'),0 FROM safe_historical_approvals WHERE wallet=? AND approval_consumed=0 AND hash!=? ORDER BY hash`,
-      transfer.safeAddress, transfer.safeAddress, transfer.hash).toArray();
+      ORDER BY hash`, transfer.safeAddress).toArray();
     const waiting = rows.some(row => BigInt(row.nonce) < BigInt(transfer.nonce) || row.nonce === transfer.nonce && row.pending === 1);
     return {waiting, approvals: rows.map(({hash, collection, tokenId, recipient, nonce}) => ({hash, collection, tokenId, recipient, nonce}))};
   }
@@ -202,33 +180,25 @@ export class PasskeySafeJournal {
   live() { return this.sql.exec<SafeAttempt>("SELECT * FROM safe_attempts WHERE state IN ('signed','included','reverting') ORDER BY checked_ms, id").toArray(); }
   haveLive() { return this.sql.exec("SELECT 1 FROM safe_attempts WHERE state IN ('signed','included','reverting') LIMIT 1").toArray().length > 0; }
   nextApprovalCheck() {
-    const oldest = this.sql.exec<{oldest:number|null}>(`SELECT min(oldest) AS oldest FROM (
-      SELECT min(approval_checked_ms) AS oldest FROM safe_attempts WHERE state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0
-      UNION ALL SELECT min(approval_checked_ms) FROM safe_historical_approvals WHERE approval_consumed=0)`).one().oldest;
+    const oldest = this.sql.exec<{oldest:number|null}>(`SELECT min(approval_checked_ms) AS oldest FROM safe_attempts
+      WHERE state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0`).one().oldest;
     return oldest === null ? null : oldest + 60_000;
   }
   dueApprovals(now: number) {
-    const signed = this.sql.exec<SafeAttempt>(`SELECT * FROM safe_attempts WHERE state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0
+    return this.sql.exec<SafeAttempt>(`SELECT * FROM safe_attempts WHERE state!='confirmed' AND op GLOB 'transfer:*' AND approval_consumed=0
       AND approval_checked_ms<=? ORDER BY approval_checked_ms,id LIMIT 4`, now-60_000).toArray();
-    const historical = this.sql.exec<HistoricalApproval>(`SELECT * FROM safe_historical_approvals WHERE approval_consumed=0
-      AND approval_checked_ms<=? ORDER BY approval_checked_ms,id LIMIT 4`,now-60_000).toArray();
-    return [...signed,...historical].sort((a,b)=>a.approval_checked_ms-b.approval_checked_ms||a.id-b.id).slice(0,4);
   }
-  private updateObservedApproval(row: ObservedApproval, assignment: string, ...values: (string | number | null)[]) {
-    if ('transfer_json' in row) {
-      this.sql.exec(`UPDATE safe_historical_approvals SET ${assignment} WHERE id=? AND hash=? AND approval_consumed=0`, ...values, row.id, row.hash);
-    } else {
-      this.sql.exec(`UPDATE safe_attempts SET ${assignment} WHERE id=? AND tx_hash=? AND approval_consumed=0`, ...values, row.id, row.tx_hash);
-    }
+  private updateApproval(row: SafeAttempt, assignment: string, ...values: (string | number | null)[]) {
+    this.sql.exec(`UPDATE safe_attempts SET ${assignment} WHERE id=? AND tx_hash=? AND approval_consumed=0`, ...values, row.id, row.tx_hash);
   }
-  checkedApproval(row:ObservedApproval, now:number) {
-    this.updateObservedApproval(row, 'approval_checked_ms=?', now);
+  checkedApproval(row:SafeAttempt, now:number) {
+    this.updateApproval(row, 'approval_checked_ms=?', now);
   }
-  approvalSearch(row:ObservedApproval, low: number, high: number | null) {
-    this.updateObservedApproval(row, 'approval_low=?, approval_high=?', low, high);
+  approvalSearch(row:SafeAttempt, low: number, high: number | null) {
+    this.updateApproval(row, 'approval_low=?, approval_high=?', low, high);
   }
-  resolveApproval(row: ObservedApproval, executionHash: Hex | null, blockHash: Hex, blockNumber: number) {
-    this.updateObservedApproval(row, 'approval_consumed=1, approval_tx_hash=?, approval_block_hash=?, approval_block_number=?',
+  resolveApproval(row: SafeAttempt, executionHash: Hex | null, blockHash: Hex, blockNumber: number) {
+    this.updateApproval(row, 'approval_consumed=1, approval_tx_hash=?, approval_block_hash=?, approval_block_number=?',
       executionHash, blockHash, blockNumber);
   }
   setState(id: number, state: SafeAttempt['state'], blockHash: Hex | null = null, blockNumber: number | null = null,
@@ -302,14 +272,6 @@ export class PasskeySafeJournal {
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'signed')`, row.op, row.wallet, row.signer, JSON.stringify({x:row.key.x.toLowerCase(), y:row.key.y.toLowerCase()}), JSON.stringify(row.intent),
       row.intent.kind === 'deploy' ? row.intent.claimScope : null, row.sender, row.nonce, Number(row.fee), row.raw, row.hash, row.now, row.searchFrom ?? 0, row.searchFrom ?? 0, row.now,row.coordinatorOperationId ?? null);
     if (row.intent.kind === 'transfer') {
-      const prior = this.historical(row.key,row.intent.transfer.hash);
-      if (prior) {
-        this.sql.exec(`UPDATE safe_attempts SET approval_low=h.approval_low,approval_high=h.approval_high,
-          approval_checked_ms=h.approval_checked_ms,approval_consumed=h.approval_consumed,approval_tx_hash=h.approval_tx_hash,
-          approval_block_hash=h.approval_block_hash,approval_block_number=h.approval_block_number
-          FROM safe_historical_approvals h WHERE safe_attempts.tx_hash=? AND h.id=? AND h.hash=?`,row.hash,prior.id,prior.hash);
-        this.sql.exec('DELETE FROM safe_historical_approvals WHERE id=? AND hash=?',prior.id,prior.hash);
-      }
       this.sql.exec('UPDATE safe_approval_watches SET budget_retry_ms=0 WHERE hash=? AND budget_retry_ms>0', row.intent.transfer.hash);
     }
     return this.latest(row.op)!;

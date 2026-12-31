@@ -166,7 +166,6 @@ async function burstBenchmark(count: number) {
   coordinator.recordReceiptPresence = async () => true;
   Object.defineProperties(coordinator, {
     store: { value: { validReceiptClaim: () => true } },
-    rebuildFence: { value: { status: () => null } },
   });
   const previousFetch = globalThis.fetch;
   const previousLog = console.log;

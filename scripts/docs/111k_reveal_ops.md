@@ -199,7 +199,7 @@ the source locally, checks generated assets and stages
 the package through the private maintenance service. Staging verifies the
 deployment, predecessor, media and package without changing the active
 catalog. It reserves the version across deployments, as do bundled v2
-allocations and empty-pool rebuilds. Every reuse must match the manifest
+allocations. Every reuse must match the manifest
 and collection-block checksums. Batch IDs, quotas and credits can differ.
 Reservations survive cancellation and retirement. On conflict, restore the
 canonical history and review new additions under a new version.
@@ -211,8 +211,8 @@ package hash and catalog revision. Each deployment retains its packages
 in SQLite. Check package support before rolling back a Worker.
 
 Publication clears the update pointer so the scheduler can verify the active
-package. Until Ops accepts the verification checksum, new catalog claims,
-empty-pool rebuilds and retirement stay blocked. Sales, reveals and holder
+package. Until Ops accepts the verification checksum, new catalog claims
+and retirement stay blocked. Sales, reveals and holder
 claims continue. Check `pendingVerifications` in
 `npm run ethereum-reveal-control -- status --deployment-id "$hatch_deployment"`
 if the lower-level operation shows `complete` but verification is unfinished.
@@ -539,39 +539,11 @@ only aggregate results.
 
 ## Empty mainnet pool rebuild
 
-For an explicitly requested prelaunch mainnet rebuild, `ethereum:empty-pool`
-can install the frozen target catalog directly when no artwork inventory has
-been assigned or reserved. It preserves the contract, metadata prefix, immutable
-origin registration, and existing relics. New artworks follow normal per-reveal
-trait enrichment instead of retaining egg-migration mappings.
-
-Set `hatch_bundle` to its promoted future-only mixed bundle or a retained historical empty-pool input. First inspect any existing catalog operation. Cancel only an unactivated operation
-with its original revision and preserve its bundle and journal. Pause the selected
-reveal deployment using its current registry revision. Freeze one new operation ID
-of the form `empty-` followed by 32 hexadecimal characters. A staged package
-and a rebuild cannot share an ID. Keep the paused revision for every retry.
-
-```sh
-npm run ethereum:empty-pool -- apply --bundle "$hatch_bundle" --deployment-id "$hatch_deployment" --operation-id "$empty_operation" --expected-revision "$paused_revision" --write
-npm run ethereum:empty-pool -- verify --bundle "$hatch_bundle" --deployment-id "$hatch_deployment" --operation-id "$empty_operation" --expected-revision "$paused_revision"
-```
-
-The private operation acquires a persistent SQL writer fence, drains for at least
-65 seconds, and verifies zero assignments, reservations, publications, enrichment,
-and pending recovery work. It also requires a closed onchain sale and zero minted
-artworks. Existing work is never deleted to qualify. After exact 111111-slot
-verification, activation atomically installs the new allocation base and releases
-the fence; the registry resumes reveal availability. Five-minute observation and
-bounded obsolete-generation cleanup must finish before `complete` is returned.
-
-This path performs no exhaustive media availability scan. Keep the previously
-verified media evidence or explicit operator waiver with the release. `inspect`
-and `verify` are read-only. Retry interrupted `apply` with the same operation ID,
-bundle, and original paused revision. Preactivation `cancel --write` preserves the
-paused state and any newer administrative revision; an activated operation must
-finish forward. Never use a reset or modify an immutable origin to recover it.
-After activation, retain Worker support for the new allocation base; recover with
-a forward fix rather than rolling back to code that predates empty-pool rebuilds.
+The one-time [v9 rebuild](../../releases/111k-catalog-v9/README.md#empty-pool-rebuild)
+completed before the first artwork was assigned. Its journal and verification
+remain in the release record. Preserve the original catalog registration and
+the active allocation base when deploying or rolling back a Worker. Use
+[mixed allocation](#mixed-allocation) for subsequent catalog releases.
 
 ## Registration and credentials
 

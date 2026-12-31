@@ -27,8 +27,8 @@ delivery receiver. Prices, payment addresses, and metadata are authoritative in
 
 | Reference | Source |
 | --- | --- |
-| Mainnet recipe and evidence | [Recipe](../newDrops/mi_note_cards.ts), [release](../../releases/mi-note-cards/README.md) |
-| Devnet recipe and evidence | [Recipe](../newDrops/mi_note_cards_devnet.ts), [release](../../releases/mi-note-cards-devnet/README.md) |
+| Mainnet | [Deployment and activation](../../releases/mi-note-cards/README.md) |
+| Devnet | [Rehearsal and activation](../../releases/mi-note-cards-devnet/README.md) |
 | Frozen card allocation | [Inventory verification](mi_note_public_inventory.md) |
 | Hosted metadata | [Metadata record](../../releases/mi-note-cards-mainnet/README.md) |
 

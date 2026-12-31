@@ -7,7 +7,7 @@ import {keccak256, stringToHex} from 'viem';
 import {matchingRuntime} from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
-import {MainnetClosedRelease, acceptedV2SourceSha256, mainnetReleaseCall} from './mainnet-release.mjs';
+import {frozenMainnetRelease, acceptedV2SourceSha256, mainnetReleaseCall} from './mainnet-release.mjs';
 import {mainnetDirectory, mainnetProvider, root, sameBlock} from './mainnet-state.mjs';
 import {mainnetCreationGasCap, readAttempts, validateMainnetRaw, verifyMainnetAttempt} from './mainnet-transactions.mjs';
 import {replacementJournal} from './replacement.mjs';
@@ -25,7 +25,7 @@ function settings(value) {
 }
 
 export function frozenMainnetSource(journal) {
-  const {source, artifact} = new MainnetClosedRelease({journal}).source();
+  const {source, artifact} = frozenMainnetRelease(journal);
   return frozenControllerSource({source, artifact, input: journal.record('compiler-input'),
     contractName: 'DMXSaleControllerV2', acceptedSourceSha256: acceptedV2SourceSha256,
     creationCode: mainnetReleaseCall('deploy', source, artifact).data});

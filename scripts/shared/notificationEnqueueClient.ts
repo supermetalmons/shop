@@ -1,4 +1,4 @@
-import { notificationEmailJobJson, type NotificationEmailJobV1 } from '../../shared/notificationEmailJob.js';
+import type { NotificationEmailJobV1 } from '../../shared/notificationEmailJob.js';
 import {
   NOTIFICATION_ENQUEUE_PATH,
   NOTIFICATION_ENQUEUE_SIGNATURE_HEADER,
@@ -21,7 +21,7 @@ export async function enqueueNotificationEmailJob(args: {
   timeoutMs?: number;
 }): Promise<void> {
   if (!args.secret) throw new Error('NOTIFICATION_ENQUEUE_SECRET is not configured');
-  const requestBody = notificationEmailJobJson(args.job);
+  const requestBody = JSON.stringify(args.job);
   const timestamp = notificationEnqueueTimestamp(args.nowMs);
   const signature = await signNotificationEnqueueRequest({
     secret: args.secret,

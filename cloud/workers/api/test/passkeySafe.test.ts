@@ -15,8 +15,7 @@ const plan = passkeySafeDeployment(key, signer);
 const recipient = getAddress('0x5555555555555555555555555555555555555555');
 const collection = getAddress('0xcccccccccccccccccccccccccccccccccccccccc');
 const objectId = {equals: (value: unknown) => value === 'sepolia'};
-const scopeEnv = {PASSKEY_SAFE_SPONSOR: {idFromName: () => 'sepolia'},
-  OPS_DB:{prepare:()=>({bind:()=>({all:async()=>({results:[]})})})}} as unknown as Env;
+const scopeEnv = {PASSKEY_SAFE_SPONSOR: {idFromName: () => 'sepolia'}} as unknown as Env;
 
 function assertionFor(hash: Hex) {
   const auth = Buffer.alloc(37);
@@ -334,83 +333,18 @@ for (const executed of [false,true]) test('finalized Safe evidence settles the h
   assert.equal((await status())?.transactionHash,executed ? externalHash : hash);
 });
 
-test('retained historical approvals require acknowledgement and can be admitted once under their own hash', async t => {
-  const {loadCloudflareWorkersModule} = await import('./cloudflareWorkersTestLoader.js');
-  const {PasskeySafeSponsorObject} = await loadCloudflareWorkersModule(() => import('../src/passkeySafeSponsorObject.js'));
-  const {journal,storage,db}=database();
-  t.after(()=>db.close());
-  const id=crypto.randomUUID(), transfer=passkeySafeTransfer(plan.address,collection,6,recipient,'0',id).transfer;
-  let estimates=0, latestNonce='1';
-  const env={...scopeEnv,OPS_DB:{prepare:()=>({bind:()=>({all:async()=>({results:[{intent_id:id,safe_nonce:'0',collection,token_id:6,recipient,digest_version:2,safe_hash:transfer.hash}]})})})}} as unknown as Env;
-  const chain={deployment:async()=>plan,collection:()=>collection,requireClaim:async()=>{},
-    prepareTransfer:async(_plan:unknown,tokenId:number,to:string,_collection:Address,intentId:string)=>passkeySafeTransfer(plan.address,collection,tokenId,to,latestNonce,intentId),
-    quote:async()=>{estimates++;return {sender:recipient,latest:0,pending:0,balance:1000n,fee:1n,searchFrom:10,sign:async()=>'0x0102'};},
-    broadcast:async()=>{}};
-  const ctx={id:objectId,storage:{sql:storage,getAlarm:async()=>null,setAlarm:async()=>{}},blockConcurrencyWhile:async(fn:()=>Promise<void>)=>fn()};
-  const actor=new PasskeySafeSponsorObject(ctx as unknown as DurableObjectState,env);
-  Object.assign(actor,{chain:()=>chain});
-  await assert.rejects(actor.prepareSequencedTransfer({wallet:key,collection,tokenId:6,recipient:signer,intentId:crypto.randomUUID()}), /earlier transfer to settle/);
-  latestNonce='0';
-  const other=await actor.prepareSequencedTransfer({wallet:key,collection,tokenId:6,recipient:signer,intentId:crypto.randomUUID()});
-  assert.deepEqual(other.outstandingApprovals?.map(row=>row.hash),[transfer.hash]);
-  const old=await actor.observeHistoricalApproval({wallet:key,transfer});
-  assert.equal(old.approvalOutstanding,true);
-  assert.equal(old.transactionHash,null);
-  const query={wallet:key,hash:transfer.hash,deadlineMs:Date.now()-1};
-  assert.deepEqual(await actor.transferStatus(query),old);
-  assert.equal(journal.haveLive(),false);
-  const submit={wallet:key,intentId:id,collection,tokenId:6,recipient,nonce:'0',assertion:assertionFor(transfer.hash),deadlineMs:Date.now()+300_000};
-  assert.deepEqual(await actor.submitTransfer({...submit,deadlineMs:Date.now()-1}),old);
-  const result=await actor.submitTransfer(submit);
-  assert.equal(result.status,'pending');
-  assert.equal(estimates,1);
-  assert.deepEqual(await actor.observeHistoricalApproval({wallet:key,transfer}),result);
-  assert.deepEqual(await actor.transferStatus(query),result);
-  assert.equal(journal.historical(key,transfer.hash),undefined);
-});
-
-test('a historical approval can reach finality without a sponsored transaction', async t => {
-  const {loadCloudflareWorkersModule} = await import('./cloudflareWorkersTestLoader.js');
-  const {PasskeySafeSponsorObject} = await loadCloudflareWorkersModule(() => import('../src/passkeySafeSponsorObject.js'));
-  const {journal,storage,db}=database();
-  t.after(()=>db.close());
-  const transfer=passkeySafeTransfer(plan.address,collection,6,recipient,'0').transfer;
-  const hash=padHex('0x44'), blockHash=padHex('0x21');
-  const ctx={id:objectId,storage:{sql:storage,getAlarm:async()=>null,setAlarm:async()=>{}},blockConcurrencyWhile:async(fn:()=>Promise<void>)=>fn()};
-  const open=()=>{
-    const actor=new PasskeySafeSponsorObject(ctx as unknown as DurableObjectState,scopeEnv);
-    Object.assign(actor,{chain:()=>({deployment:async()=>plan,client:{getBlock:async()=>({number:32n})},
-      approvalNonceAt:async(_address:Address,n:bigint)=>n>=17n ? 1n : 0n,
-      approvalExecution:async(_transfer: unknown, n:bigint)=>{assert.equal(n,17n);return {hash,blockHash};}})});
-    return actor;
-  };
-  await open().observeHistoricalApproval({wallet:key,transfer});
-  await open().alarm();
-  assert.deepEqual(await open().transferStatus({wallet:key,hash:transfer.hash,deadlineMs:0}),
-    {hash:transfer.hash,status:'confirmed',transactionHash:hash});
-  assert.equal(journal.nextApprovalCheck(),null);
-  assert.equal(journal.haveLive(),false);
-});
-
-test('an observation that finishes after promotion cannot update a different approval with a reused row ID', t => {
+test('only the signed attempt can resolve an approval, and a final result cannot be overwritten', t => {
   const {journal,db}=database();
   t.after(()=>db.close());
   const first = passkeySafeTransfer(plan.address,collection,6,recipient,'0',crypto.randomUUID()).transfer;
-  const next = passkeySafeTransfer(plan.address,collection,7,recipient,'0',crypto.randomUUID()).transfer;
-  assert.equal(journal.recordHistorical(key,first),true);
-  const stale = journal.historical(key,first.hash);
-  journal.approvalSearch(stale,3,15);
   const admitted = journal.add({op:transferOp(plan.address,first.hash),wallet:plan.address,signer,key,
     intent:{kind:'transfer',transfer:first},sender:recipient,nonce:0,fee:1n,raw:'0x01',hash:padHex('0x45'),now:10});
-  assert.equal(journal.recordHistorical(key,first),false);
-  assert.equal(journal.historical(key,first.hash),undefined);
-  assert.equal(journal.recordHistorical(key,next),true);
-  const reused = journal.historical(key,next.hash);
-  assert.equal(reused.id,stale.id);
+  journal.approvalSearch(admitted,3,15);
+  const stale = {...admitted, tx_hash:padHex('0x99')};
   journal.checkedApproval(stale,500);
   journal.approvalSearch(stale,20,40);
   journal.resolveApproval(stale,padHex('0x30'),padHex('0x31'),30);
-  assert.deepEqual(journal.historical(key,next.hash),reused);
+  assert.equal(journal.latest(admitted.op).approval_checked_ms,10);
   assert.equal(journal.latest(admitted.op).approval_low,3);
   assert.equal(journal.latest(admitted.op).approval_high,15);
   assert.equal(journal.latest(admitted.op).approval_consumed,0);
@@ -439,7 +373,7 @@ test('an outstanding approval discovered during quoting needs fresh holder ackno
   const submit = async (id:string, reviewDigest?: string) => {
     const transfer = passkeySafeTransfer(plan.address,collection,6,signer,'0',id).transfer;
     const assertion = assertionFor(transfer.hash);
-    return actor.submitTransfer({wallet:key,collection,tokenId:6,recipient:signer,nonce:'0',intentId:id,deadlineMs:Date.now()+300_000,assertion,reviewDigest});
+    return actor.submitSequencedTransfer({wallet:key,collection,tokenId:6,recipient:signer,nonce:'0',intentId:id,deadlineMs:Date.now()+300_000,assertion,reviewDigest});
   };
   const rejectedId = crypto.randomUUID();
   const first = await submit(rejectedId);
@@ -636,7 +570,7 @@ for (const admitted of [false,true]) test(`expiry and transfer status agree with
     })});
     const assertion = assertionFor(transfer.hash);
     const deadlineMs = now + 10;
-    const submit = actor.submitTransfer({wallet:key,collection,tokenId:6,recipient,nonce:'0',intentId,deadlineMs,assertion});
+    const submit = actor.submitSequencedTransfer({wallet:key,collection,tokenId:6,recipient,nonce:'0',intentId,deadlineMs,assertion});
     await entered.promise;
     t.mock.timers.tick(20);
     const query = {wallet:key,hash:transfer.hash,deadlineMs};
@@ -652,48 +586,17 @@ for (const admitted of [false,true]) test(`expiry and transfer status agree with
   } finally {db.close();}
 });
 
-test('only a previously persisted and unexpired approval can finish an untagged legacy transfer', async () => {
-  const {readFileSync} = await import('node:fs');
-  const {d1Database} = await import('./commerceD1Harness.js');
+test('the sponsor rejects untagged transfer submissions before admission', async t => {
   const {loadCloudflareWorkersModule} = await import('./cloudflareWorkersTestLoader.js');
   const {PasskeySafeSponsorObject} = await loadCloudflareWorkersModule(() => import('../src/passkeySafeSponsorObject.js'));
   const {journal,storage,db} = database();
-  try {
-    const now = Date.now(), deadlineMs = now+60_000, id = crypto.randomUUID();
-    const {transfer} = passkeySafeTransfer(plan.address,collection,6,recipient,'0');
-    const assertion = assertionFor(transfer.hash);
-    const ctx = {id:objectId,storage:{sql:storage,getAlarm:async()=>null,setAlarm:async()=>{} }};
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0024_passkey_wallets.sql','utf8'));
-    db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('holder',now);
-    db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run('credential','holder','cose',key.x,key.y,0,now);
-    db.prepare('INSERT INTO passkey_wallets (user_id,network,address,deployment_profile,signing_credential_id) VALUES (?,?,?,?,?)')
-      .run('holder','eip155:11155111',plan.address.toLowerCase(),PASSKEY_SAFE_PROFILE,'credential');
-    db.prepare(`INSERT INTO passkey_transfer_intents
-      (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,authorization,deadline_ms,expires_at_ms)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id,'holder','eip155:11155111',collection.toLowerCase(),6,recipient.toLowerCase(),'0',transfer.hash,JSON.stringify(assertion),deadlineMs,deadlineMs+1000);
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0026_passkey_recovery.sql','utf8'));
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0029_recheck_passkey_transfer_failures.sql','utf8'));
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0030_passkey_private_preflight.sql','utf8'));
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0031_passkey_historical_refusals.sql','utf8'));
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0032_keep_historical_passkey_authorization.sql','utf8'));
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0033_passkey_historical_admission.sql','utf8'));
-    const actor = new PasskeySafeSponsorObject(ctx as unknown as DurableObjectState,{...scopeEnv,OPS_DB:d1Database(db)});
-    let sends = 0;
-    Object.assign(actor,{chain:()=>({deployment:async()=>plan, collection:()=>collection,requireClaim:async()=>{},prepareTransfer:async()=>({transfer}),
-      quote:async()=>({sender:recipient,fee:1n,balance:1000n,latest:0,pending:0,searchFrom:1,sign:async()=>'0x01'}),
-      broadcast:async()=>{sends++;}})});
-    const input = {wallet:key,collection,tokenId:6,recipient,nonce:'0',deadlineMs,assertion,legacyOperationId:id};
-    assert.equal((await actor.submitTransfer({...input,legacyOperationId:crypto.randomUUID()})).approvalOutstanding,true);
-    assert.equal((await actor.submitTransfer({...input,assertion:{response:{...assertion.response,signature:'invalid'}}})).approvalOutstanding,true);
-    assert.equal((await actor.submitTransfer({...input,deadlineMs:now-1})).approvalOutstanding,true);
-    assert.equal(journal.haveLive(),false);
-    assert.equal(sends,0);
-    const accepted = await actor.submitTransfer(input);
-    assert.equal(accepted.status,'pending');
-    assert.equal((await actor.submitTransfer({...input,deadlineMs:undefined,legacyOperationId:undefined})).transactionHash,accepted.transactionHash);
-    assert.equal(sends,1);
-  } finally {db.close();}
+  t.after(()=>db.close());
+  const ctx={id:objectId,storage:{sql:storage}};
+  const actor = new PasskeySafeSponsorObject(ctx as unknown as DurableObjectState,scopeEnv);
+  const transfer = passkeySafeTransfer(plan.address,collection,6,recipient,'0').transfer;
+  await assert.rejects(actor.submitSequencedTransfer({wallet:key,collection,tokenId:6,recipient,nonce:'0',
+    deadlineMs:Date.now()+300_000,assertion:assertionFor(transfer.hash)}), /Refresh the wallet/);
+  assert.equal(journal.haveLive(),false);
 });
 
 test('receipt reconciliation runs while approval admission is queued and an expired alarm cannot sign later', {timeout:3_000}, async t => {
@@ -720,7 +623,7 @@ test('receipt reconciliation runs while approval admission is queued and an expi
     journal.watchApproval(id,transfer.hash,deadline,now);
     const ops = {prepare: () => ({bind: () => ({first: async () => {
       approvalRead.resolve();
-      return {intent_id:id,digest_version:2,authorization:'{}',deadline_ms:deadline,collection,token_id:6,recipient,safe_nonce:'0',...key};
+      return {intent_id:id,digest_version:2,authorization:JSON.stringify({version:2,assertion:assertionFor(transfer.hash)}),deadline_ms:deadline,collection,token_id:6,recipient,safe_nonce:'0',...key};
     }})})};
     const ctx={id:objectId,storage:{sql:storage,getAlarm:async()=>now,setAlarm:async()=>{}},blockConcurrencyWhile:async(fn:()=>Promise<void>)=>fn()};
     const actor = new PasskeySafeSponsorObject(ctx as unknown as DurableObjectState,{...scopeEnv,OPS_DB:ops} as unknown as Env);
@@ -770,7 +673,7 @@ for (const exhausted of ['local wallet count', 'quoted fees'] as const) {
       let reads=0, checks=0, quotes=0, sends=0, deployments=0;
       const ops={batch:async()=>[{results:[]},{results:[{terminal_result:null}]}],prepare:()=>({bind:()=>({first:async()=>{
         reads++;
-        return {intent_id:id,digest_version:2,safe_hash:transfer.hash,authorization:JSON.stringify(assertion),deadline_ms:deadlineMs,
+        return {intent_id:id,digest_version:2,safe_hash:transfer.hash,authorization:JSON.stringify({version:2,assertion}),deadline_ms:deadlineMs,
           collection,token_id:6,recipient,safe_nonce:'0',...key};
       },all:async()=>({results:[]}),run:async()=>({meta:{changes:1}})})})};
       let scheduled: number | null=null;
@@ -790,16 +693,16 @@ for (const exhausted of ['local wallet count', 'quoted fees'] as const) {
         return actor;
       };
       let actor=open();
-      await actor.watchApproval({id,hash:transfer.hash,deadlineMs});
-      await assert.rejects(actor.submitTransfer(input),{code:'resource-exhausted'});
+      await actor.watchSequencedApproval({id,hash:transfer.hash,deadlineMs});
+      await assert.rejects(actor.submitSequencedTransfer(input),{code:'resource-exhausted'});
       assert.equal(journal.nextWatch(),now+delay);
       assert.equal(checks,consumed ? 0 : 1);
       assert.equal(quotes,checks);
       const originalDeployments=deployments;
       actor=open();
       t.mock.timers.tick(delay-1);
-      await actor.watchApproval({id,hash:transfer.hash,deadlineMs});
-      await assert.rejects(actor.submitTransfer(input),{code:'resource-exhausted'});
+      await actor.watchSequencedApproval({id,hash:transfer.hash,deadlineMs});
+      await assert.rejects(actor.submitSequencedTransfer(input),{code:'resource-exhausted'});
       assert.equal(await actor.transferStatus({wallet:key,hash:transfer.hash,deadlineMs}),null);
       await actor.alarm();
       assert.equal(reads,0);
@@ -827,14 +730,16 @@ test('advancing past a reorg requires explicit review of future approvals and ke
   let nonce='0', signed=0;
   Object.assign(actor,{chain:()=>({deployment:async()=>plan,collection:()=>collection,requireClaim:async()=>{},
     prepareTransfer:async (_plan:unknown,tokenId:number,to:string,_nft:Address,id:string)=>passkeySafeTransfer(plan.address,collection,tokenId,to,nonce,id),
-    quote:async()=>({sender:recipient,latest:0,pending:0,fee:1n,balance:1000n,searchFrom:0,sign:async()=>{signed++;return '0x0102';}}),
+    quote:async()=>({sender:recipient,latest:1,pending:1,fee:1n,balance:1000n,searchFrom:0,sign:async()=>{signed++;return '0x0102';}}),
     broadcast:async()=>{},
   })});
   const future = passkeySafeTransfer(plan.address,collection,6,recipient,'1',crypto.randomUUID()).transfer;
-  await actor.observeHistoricalApproval({wallet:key, transfer:future});
+  const earlier = journal.add({op:transferOp(plan.address,future.hash),wallet:plan.address,signer,key,
+    intent:{kind:'transfer',transfer:future},sender:recipient,nonce:0,fee:1n,raw:'0x01',hash:padHex('0x45'),now:Date.now()});
+  journal.setState(earlier.id,'failed');
   const prepare = () => actor.prepareSequencedTransfer({wallet:key,tokenId:7,collection,recipient:signer,intentId:crypto.randomUUID()});
   const submit = (tx:typeof future, review?:{reviewDigest?:string;sequenceReviewDigest?:string}) =>
-    actor.submitTransfer({wallet:key,tokenId:tx.tokenId,intentId:tx.intentId,collection,recipient:tx.recipient,nonce:tx.nonce,
+    actor.submitSequencedTransfer({wallet:key,tokenId:tx.tokenId,intentId:tx.intentId,collection,recipient:tx.recipient,nonce:tx.nonce,
       assertion:assertionFor(tx.hash),deadlineMs:Date.now()+300_000,...review});
   const first = await prepare();
   assert.equal(first.nonce,'0');
@@ -846,7 +751,7 @@ test('advancing past a reorg requires explicit review of future approvals and ke
   const digest = passkeySequenceReviewDigest(plan.address,'0',current.outstandingApprovals!)!;
   assert.equal((await submit(current,{sequenceReviewDigest:digest})).status,'pending');
   assert.equal(signed,1);
-  assert.equal(journal.historical(key,future.hash)?.approval_consumed,0);
+  assert.equal(journal.latest(earlier.op).approval_consumed,0);
   const attempt = journal.live()[0];
   journal.setState(attempt.id,'confirmed');
   nonce='1';

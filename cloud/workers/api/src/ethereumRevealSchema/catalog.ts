@@ -64,6 +64,16 @@ const SCHEMA = [
 
 export function initializeRevealCatalogSchemaV1(sql: RevealSql, transaction: <T>(action: () => T) => T): void {
   transaction(() => {
+    const fences = sql.exec<{ name: string }>(`SELECT name FROM sqlite_schema WHERE type='trigger'
+      AND name GLOB 'reveal_empty_fence_*' AND instr(sql,'reveal_empty_pool_fences')>0`).toArray();
+    if (fences.length) {
+      if (sql.exec('SELECT 1 FROM reveal_empty_pool_fences WHERE released_at_ms IS NULL LIMIT 1').toArray().length) {
+        throw new Error('Cannot retire an active reveal writer fence.');
+      }
+      for (const { name } of fences) {
+        if (/^reveal_empty_fence_[a-zA-Z0-9_]+_(insert|update|delete)$/.test(name)) sql.exec(`DROP TRIGGER "${name}"`);
+      }
+    }
     for (const statement of SCHEMA) sql.exec(statement);
     const columns = new Set(sql.exec<{ name: string }>('PRAGMA table_info(settings)').toArray().map(row => row.name));
     for (const [name, type] of [['effective_catalog_version', 'TEXT'], ['effective_catalog_sha256', 'TEXT'],

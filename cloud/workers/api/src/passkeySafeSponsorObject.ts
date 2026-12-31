@@ -6,14 +6,14 @@ import { raceWithSignal } from './boundedRequest.js';
 import { EthereumApiError } from './ethereumError.js';
 import { createPasskeySafeChain, encodePasskeySafeSignature, passkeySponsorPolicy, safeTransferReceiptMatches, type SafeCall, type SafeDeployment } from './passkeySafeChain.js';
 import { retryPasskeyApproval } from './passkeyWallet.js';
-import { PasskeySafeJournal, transferOp, type CoordinatedSafeSubmission, type HistoricalApproval, type ObservedApproval, type SafeAttempt, type SafeIntent } from './passkeySafeJournal.js';
+import { PasskeySafeJournal, transferOp, type CoordinatedSafeSubmission, type SafeAttempt, type SafeIntent } from './passkeySafeJournal.js';
 import { PASSKEY_RECIPIENT_REJECTED } from './passkeySponsorRpc.js';
 import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
 import type { PasskeySponsorTransactionInput, PasskeySponsorTransaction } from './tarotPasskeySponsor.js';
 
 type Input = {wallet: PasskeySafeKey};
 type TransferInput = Input & {tokenId: number; recipient: string; collection?: string; intentId?: string};
-type ApprovalInput = TransferInput & {nonce: string; assertion: PasskeySafeAssertion; deadlineMs?: number; legacyOperationId?: string; acknowledgedApprovals?: string[]; reviewDigest?: string; sequenceReviewDigest?: string};
+type ApprovalInput = TransferInput & {nonce: string; assertion: PasskeySafeAssertion; deadlineMs?: number; acknowledgedApprovals?: string[]; reviewDigest?: string; sequenceReviewDigest?: string};
 const STALE_NONCE = 'The wallet transaction changed. Approve the transfer again.';
 const WATCH_INTERVAL = 8_000;
 const APPROVAL_EXPIRED = 'This transfer approval expired.';
@@ -28,14 +28,6 @@ const APPROVAL_OUTSTANDING = 'The sponsor transaction ended without completing y
 const APPROVAL_CONSUMED = 'A different finalized Safe transaction used this approval’s nonce. This approval can no longer send the NFT.';
 const SETTLE_SPONSOR = 'The Safe nonce has finalized. Mons needs to settle the pending sponsor nonce.';
 const REVIEW_OUTSTANDING = 'Another approval is still valid for this Safe nonce. Review the outstanding approval before preparing this transfer again.';
-const HISTORICAL_OUTSTANDING = 'This earlier approval may still send the NFT to its original recipient. Mons is checking the finalized Safe nonce.';
-
-function historicalResult(row:HistoricalApproval): PasskeySafeTransferStatus {
-  if (row.approval_tx_hash) return {hash:row.hash,status:'confirmed',transactionHash:row.approval_tx_hash};
-  return row.approval_consumed
-    ? {hash:row.hash,status:'failed',transactionHash:null,safeNonceConsumed:true,error:APPROVAL_CONSUMED}
-    : {hash:row.hash,status:'recovery-required',transactionHash:null,approvalOutstanding:true,error:HISTORICAL_OUTSTANDING};
-}
 
 function transferResult(hash: Hex, attempt: SafeAttempt): PasskeySafeTransferStatus {
   if (attempt.approval_tx_hash) return {hash, transactionHash:attempt.approval_tx_hash, status:'confirmed'};
@@ -203,8 +195,6 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       await chain.requireClaim(plan.address,transfer.collection,transfer.tokenId);
       const prepared=await chain.prepareTransfer(plan,transfer.tokenId,transfer.recipient,transfer.collection,transfer.intentId);
       if (prepared.transfer.hash!==transfer.hash) throw new EthereumApiError('unavailable',STALE_NONCE);
-      await this.importHistorical(plan,input.wallet);
-      if (this.journal.historical(input.wallet,transfer.hash)?.approval_consumed) throw new EthereumApiError('unavailable',STALE_NONCE);
     }
     this.checkTransferApprovals(plan,intent,input.approvalReview);
     const quote=await chain.quote(intent.kind==='transfer' ? intent : {kind:'deploy',call:plan});
@@ -270,43 +260,6 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     return chain.ownership((await this.deployment(chain, wallet)).address, tokenIds, chain.collection(collection));
   }
 
-  private recordHistorical(plan:SafeDeployment, key:PasskeySafeKey, supplied:PasskeySafeTransfer) {
-    const {transfer} = passkeySafeTransfer(plan.address,getAddress(supplied.collection),supplied.tokenId,supplied.recipient,supplied.nonce,supplied.intentId,this.chainId);
-    if (getAddress(supplied.safeAddress) !== plan.address || supplied.hash !== transfer.hash) {
-      throw new EthereumApiError('failed-precondition','Could not verify the historical approval.');
-    }
-    const created = this.journal.recordHistorical(key,transfer);
-    const prior = this.journal.latest(transferOp(plan.address,transfer.hash));
-    if (prior) return {created:false,status:transferResult(transfer.hash,prior)};
-    const historical = this.journal.historical(key,transfer.hash);
-    if (!historical) throw new EthereumApiError('unavailable','Could not verify the historical approval.');
-    return {created,status:historicalResult(historical)};
-  }
-
-  async observeHistoricalApproval({wallet,transfer}:Input & {transfer:PasskeySafeTransfer}) {
-    return this.serialize(async () => {
-      const plan = await this.deployment(this.chain(),wallet);
-      const {created,status} = this.recordHistorical(plan,wallet,transfer);
-      if (created || status.approvalOutstanding) await this.schedule(Math.max(Date.now()+1_000,this.journal.nextApprovalCheck() ?? Date.now()));
-      return status;
-    });
-  }
-
-  private async importHistorical(plan:SafeDeployment, key:PasskeySafeKey) {
-    const {results} = await this.env.OPS_DB.prepare(`SELECT i.intent_id,i.safe_nonce,i.collection,i.token_id,i.recipient,i.digest_version,i.safe_hash
-      FROM passkey_wallets w JOIN passkey_transfer_intents i ON i.network=w.network AND i.user_id=w.user_id
-      WHERE w.network=? AND w.address=? AND i.approval_tracking=1`)
-      .bind(`eip155:${this.chainId}`,plan.address.toLowerCase()).all<{intent_id:string;safe_nonce:string;collection:string;token_id:number;recipient:string;digest_version:number;safe_hash:Hex}>();
-    let created = false;
-    for (const i of results) {
-      if (i.digest_version!==1 && i.digest_version!==2) throw new Error('Unknown historical transfer digest.');
-      const result = this.recordHistorical(plan,key,{safeAddress:plan.address,collection:getAddress(i.collection),tokenId:i.token_id,
-        recipient:getAddress(i.recipient),nonce:i.safe_nonce,hash:i.safe_hash,...(i.digest_version===2 ? {intentId:i.intent_id} : {})});
-      if (result.created) created=true;
-    }
-    if (created) await this.schedule(Date.now()+1_000);
-  }
-
   private async checkFailedTransfers(chain: Chain, transfer: PasskeySafeTransfer) {
     for (let row = this.journal.blockingFailure(transfer); row; row = this.journal.blockingFailure(transfer)) {
       if (row.approval_consumed || !transfer.intentId || !row.winning_hash || row.winning_hash === row.tx_hash || !row.block_hash || row.block_number === null) break;
@@ -340,7 +293,6 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     const nft = chain.collection(collection);
     await chain.requireClaim(plan.address, nft, tokenId);
     const {transfer} = await chain.prepareTransfer(plan, tokenId, recipient, nft, intentId);
-    await this.importHistorical(plan,wallet);
     await this.checkFailedTransfers(chain,transfer);
     const {waiting, approvals} = this.journal.transferReview(transfer);
     if ((expectedNonce !== undefined && expectedNonce !== transfer.nonce) || waiting) {
@@ -354,7 +306,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     if (alarm === null || alarm > at) await this.ctx.storage.setAlarm(at);
   }
 
-  async watchApproval({id,hash,deadlineMs}: {id:string;hash:string;deadlineMs:number}) {
+  async watchSequencedApproval({id,hash,deadlineMs}: {id:string;hash:string;deadlineMs:number}) {
     this.requireScope();
     if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id) ||
       !/^0x[\da-f]{64}$/i.test(hash) || !Number.isSafeInteger(deadlineMs)) throw new Error('Invalid transfer approval watch.');
@@ -365,32 +317,19 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     return true;
   }
 
-  watchSequencedApproval(input: {id:string; hash:string; deadlineMs:number}) {
-    return this.watchApproval(input);
-  }
-
   submitSequencedTransfer(input: ApprovalInput) {
     return this.admitTransfer(input);
   }
 
-  submitTransfer(input: ApprovalInput) {
-    return this.admitTransfer(input);
-  }
-  submitPrivateTransfer(input: ApprovalInput) {
-    return this.admitTransfer(input);
-  }
-
-  private admitTransfer({wallet, tokenId, recipient, nonce, assertion, collection, intentId, deadlineMs, legacyOperationId, acknowledgedApprovals, reviewDigest, sequenceReviewDigest}: ApprovalInput, signal?: AbortSignal) {
+  private admitTransfer({wallet, tokenId, recipient, nonce, assertion, collection, intentId, deadlineMs, acknowledgedApprovals, reviewDigest, sequenceReviewDigest}: ApprovalInput, signal?: AbortSignal) {
     if (signal?.aborted) return Promise.reject(signal.reason);
     return this.serialize(async () => {
       signal?.throwIfAborted();
+      if (!intentId) throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
       await this.recoverCoordinated(false,signal);
       const chain = this.chain(signal);
-      const id = intentId ?? legacyOperationId;
-      const hold = id && this.journal.budgetHold(id);
+      const hold = this.journal.budgetHold(intentId);
       if (hold && deadlineMs !== undefined && Date.now() < deadlineMs && hold.budget_retry_ms > Date.now()) {
-        const prior = this.journal.historical(wallet,hold.hash);
-        if (prior) return historicalResult(prior);
         throw new EthereumApiError('resource-exhausted', 'Wallet sponsorship is temporarily unavailable.');
       }
       const plan = await this.deployment(chain, wallet);
@@ -400,40 +339,17 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       await this.recoverCoordinatedOperation(op,signal);
       const prior = this.journal.latest(op);
       if (prior) return transferResult(transfer.hash, prior);
-      await this.importHistorical(plan,wallet);
-      const historical = () => this.journal.historical(wallet,transfer.hash);
-      const saved = historical();
-      if (saved?.approval_consumed) return historicalResult(saved);
       const rejection = this.journal.rejection(transfer.hash);
-      if (rejection) return this.pendingCoordinatedTransfer(op,transfer.hash) ?? (saved ? historicalResult(saved) :
-        {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:rejection.rejection ?? STALE_NONCE});
+      if (rejection) return this.pendingCoordinatedTransfer(op,transfer.hash) ??
+        {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:rejection.rejection ?? STALE_NONCE};
       if (typeof deadlineMs !== 'number' || !Number.isSafeInteger(deadlineMs) || Date.now() >= deadlineMs) {
-        return this.pendingCoordinatedTransfer(op,transfer.hash) ?? (saved ? historicalResult(saved) :
-          {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:APPROVAL_EXPIRED});
-      }
-      if (!intentId) {
-        if (!legacyOperationId) throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
-        const {clientDataJSON, authenticatorData, signature} = assertion.response;
-        const saved = await this.env.OPS_DB.prepare(`SELECT 1 AS approved FROM passkey_transfer_intents i
-          JOIN passkey_wallets w ON w.network = i.network AND w.user_id = i.user_id
-          WHERE i.intent_id = ? AND i.digest_version = 1 AND i.network = ? AND w.address = ?
-          AND i.collection = ? AND i.token_id = ? AND i.recipient = ? AND i.safe_nonce = ? AND i.safe_hash = ? AND i.deadline_ms = ?
-          AND json_extract(i.authorization,'$.response.clientDataJSON') = ?
-          AND json_extract(i.authorization,'$.response.authenticatorData') = ? AND json_extract(i.authorization,'$.response.signature') = ?`)
-          .bind(legacyOperationId, `eip155:${this.chainId}`,plan.address.toLowerCase(), nft.toLowerCase(), tokenId, transfer.recipient.toLowerCase(), nonce,
-            transfer.hash, deadlineMs, clientDataJSON, authenticatorData, signature).first();
-        if (!saved) {
-          const known = historical();
-          if (known) return historicalResult(known);
-          throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
-        }
+        return this.pendingCoordinatedTransfer(op,transfer.hash) ??
+          {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:APPROVAL_EXPIRED};
       }
       const reject = async (reason: string): Promise<PasskeySafeTransferStatus> => {
-        const known = historical();
-        if (known) return historicalResult(known);
         const pending=this.pendingCoordinatedTransfer(op,transfer.hash);
         if (pending) return pending;
-        this.journal.rejectWatch(id!, transfer.hash, deadlineMs, reason);
+        this.journal.rejectWatch(intentId, transfer.hash, deadlineMs, reason);
         await this.schedule(Date.now() + 1_000);
         return {hash:transfer.hash, status:'failed', transactionHash:null, error:reason};
       };
@@ -455,21 +371,17 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       } catch (error) {
         if (error instanceof EthereumApiError && [PASSKEY_RECIPIENT_REJECTED, REVIEW_OUTSTANDING,STALE_NONCE].includes(error.message)) return reject(error.message);
         if (error instanceof EthereumApiError && error.message === APPROVAL_EXPIRED) {
-          const known = historical();
-          if (known) return historicalResult(known);
           return this.pendingCoordinatedTransfer(op,transfer.hash) ??
             {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:error.message};
         }
-        if (id && error instanceof EthereumApiError && error.code === 'resource-exhausted') {
+        if (error instanceof EthereumApiError && error.code === 'resource-exhausted') {
           const details = error.details;
           const delay = details && typeof details === 'object' && 'retryAfterMs' in details && typeof details.retryAfterMs === 'number' &&
             Number.isFinite(details.retryAfterMs) && details.retryAfterMs > 0 ? details.retryAfterMs : 60_000;
           const until = Math.min(deadlineMs, Date.now() + delay);
-          this.journal.deferBudget(id, transfer.hash, deadlineMs, until);
+          this.journal.deferBudget(intentId, transfer.hash, deadlineMs, until);
           await this.schedule(until);
         }
-        const known = historical();
-        if (known) return historicalResult(known);
         throw error;
       }
     });
@@ -488,8 +400,6 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       if (op) await this.recoverCoordinatedOperation(op);
       const row = op && this.journal.latest(op);
       if (row) return transferResult(digest, row);
-      const historical = this.journal.historical(wallet,digest);
-      if (historical) return historicalResult(historical);
       const pending=op ? this.pendingCoordinatedTransfer(op,digest) : null;
       if (pending) return pending;
       const rejection = this.journal.rejection(digest);
@@ -536,10 +446,6 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     const signed = nonce === undefined ? null : await quote.sign(nonce, call);
     const alarm = await this.ctx.storage.getAlarm();
     if (claim) await chain.requireReservation(claim, plan.address);
-    if (intent.kind === 'transfer') {
-      await this.importHistorical(plan,wallet);
-      if (this.journal.historical(wallet,intent.transfer.hash)?.approval_consumed) throw new EthereumApiError('failed-precondition',STALE_NONCE);
-    }
     signal?.throwIfAborted();
     if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new EthereumApiError('failed-precondition', APPROVAL_EXPIRED);
     checkApprovals();
@@ -624,8 +530,8 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     throw new Error('Cannot verify finalized sponsor nonce.');
   }
 
-  private async inspectApproval(chain: Chain, row: ObservedApproval, finalized: bigint) {
-    const intent:SafeIntent = 'transfer_json' in row ? {kind:'transfer', transfer:JSON.parse(row.transfer_json)} : (await verifyStoredAttempt(row,this.chainId)).intent;
+  private async inspectApproval(chain: Chain, row: SafeAttempt, finalized: bigint) {
+    const {intent} = await verifyStoredAttempt(row,this.chainId);
     if (intent.kind !== 'transfer') throw new Error('Expected a signed Safe transfer.');
     const nonce = BigInt(intent.transfer.nonce);
     const nonceAt = (block: number) => chain.approvalNonceAt(row.wallet, BigInt(block));
@@ -733,7 +639,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     }
   }
 
-  private async inspectAttempts(open: ObservedApproval[], signal: AbortSignal, kind:'sponsor'|'approval') {
+  private async inspectAttempts(open: SafeAttempt[], signal: AbortSignal, kind:'sponsor'|'approval') {
     const chain = this.chain(signal);
     const finalized = await chain.client.getBlock({blockTag: 'finalized', includeTransactions: false});
     for (const row of open.slice(0, 4)) {
@@ -742,7 +648,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
         if (kind === 'approval') {
           this.journal.checkedApproval(row,Date.now());
           await this.inspectApproval(chain,row,finalized.number);
-        } else if ('raw' in row) {
+        } else {
           this.journal.checked(row.id,Date.now());
           await this.inspect(chain,row,finalized.number);
         }

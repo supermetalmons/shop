@@ -16,8 +16,6 @@ import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { verifyRevealDeployment } from './ethereumRevealChain.js';
 import { parseCatalogUpdateRequest } from './ethereumRevealCatalogUpdate.js';
 import type { EthereumRevealCatalogUpdateResult } from '../../../../shared/ethereum/revealMaintenance.js';
-import { parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
-import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
 import { parseHistoricalOwnerHatchingRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
 
 import { parseStageMixedReleaseRequest, type MixedReleasePredecessor, type StageMixedReleaseReceipt,
@@ -84,13 +82,6 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
     const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
     if (deployment.retiredAtMs != null) throw new Error('Owner hatching deployment is retired.');
     return this.#coordinator(deployment).ownerHatchingOperation(deployment, request);
-  }
-
-  async rebuildEmptyPool(value: unknown): Promise<EthereumRevealEmptyPoolResult> {
-    const request = parseEmptyPoolRequest(value);
-    const deployment = await readRevealMaintenanceDeployment(this.env, request.deploymentId);
-    if (deployment.chainId !== 1 || deployment.retiredAtMs != null) throw new Error('Empty-pool rebuild requires a retained mainnet deployment.');
-    return this.#coordinator(deployment).rebuildEmptyPool(deployment, request);
   }
 
   async catalogUpdate(value: unknown): Promise<EthereumRevealCatalogUpdateResult> {

@@ -1,38 +1,17 @@
-import { emptyPoolRelease } from '../../../../shared/ethereum/installedMixedAllocation.js';
-import type { EmptyPoolBatch } from '../../../../shared/ethereum/revealMaintenance.js';
-import { sha256Text as hash } from '../../../../shared/sha256.js';
-import { getOwnerHatchingGrail, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
-import { isMainnet111kArtistDeployment, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.js';
+import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
+import { isMainnet111kArtistDeployment } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
-import { REVEAL_ASSET_FAMILIES, revealCatalogCategories, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
-import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
-import { validateRevealCatalogUpdateBatch } from '../../../../shared/ethereum/revealCatalogUpdate.js';
-import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumRevealMixedAllocation } from './ethereumRevealMixedAllocation.js';
 import { EthereumOwnerHatchingStore } from './ethereumOwnerHatchingStore.js';
 import { applyRevealAttributePayload } from './ethereumRevealAttributes.js';
-import {
-  buildNewRevealedArtwork,
-  revealCategoryCounts,
-  revealRandomInteger,
-} from './ethereumRevealCatalog.js';
+import { buildNewRevealedArtwork, revealRandomInteger } from './ethereumRevealCatalog.js';
 import { EthereumRevealCatalogReader, validateCatalogPageSize as limit } from './ethereumRevealCatalogReader.js';
 import type {
   RevealCatalogAssignmentRow as Assignment,
-  RevealCatalogUpdateStatus,
   RevealOriginUnit,
-  RevealPool,
 } from './ethereumRevealCatalogTypes.js';
-import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 import { initializeRevealCatalogSchemaV1 } from './ethereumRevealSchema/catalog.js';
 import type { RevealSql } from './ethereumRevealStore.js';
-
-export function requireEmptyRebuildId(sql: RevealSql, operationId: string): void {
-  if (sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reveal_catalog_packages'").toArray().length &&
-    sql.exec('SELECT 1 FROM reveal_catalog_packages WHERE batch_id=?', operationId).toArray().length) {
-    throw new Error('Empty-pool operation ID is reserved by a staged catalog package.');
-  }
-}
 
 export class EthereumRevealCatalogUpdateStore {
   readonly ownerHatching: EthereumOwnerHatchingStore;
@@ -84,8 +63,8 @@ export class EthereumRevealCatalogUpdateStore {
 
   private candidateProgress(batchId: string | null) {
     if (!batchId) return null;
-    const row = this.sql.exec<{ batch_id: string; batch_version: number; mode: string; seeded: number }>(
-      'SELECT batch_id,batch_version,mode,seeded FROM reveal_catalog_generations WHERE batch_id=?', batchId).toArray()[0];
+    const row = this.sql.exec<{ batch_id: string; batch_version: number; seeded: number }>(
+      'SELECT batch_id,batch_version,seeded FROM reveal_catalog_generations WHERE batch_id=?', batchId).toArray()[0];
     if (!row) throw new Error('Unknown candidate catalog generation.');
     return row;
   }
@@ -135,9 +114,6 @@ export class EthereumRevealCatalogUpdateStore {
     return this.transaction(() => {
       const saved = this.reader.settings()!;
       const candidate = this.candidateProgress(saved.candidate_catalog_generation);
-      if (candidate && candidate.mode === 'empty-rebuild') {
-        throw new Error('Empty pool rebuild is fenced.');
-      }
       let unit: RevealOriginUnit;
       if (saved.active_catalog_generation) {
         const row = this.sql.exec<{ origin_category: EthereumArtworkCategory; origin_asset_id: number }>(
@@ -167,9 +143,6 @@ export class EthereumRevealCatalogUpdateStore {
     this.transaction(() => {
       const saved = this.reader.settings()!;
       const candidate = this.candidateProgress(saved.candidate_catalog_generation);
-      if (candidate && candidate.mode === 'empty-rebuild') {
-        throw new Error('Empty pool rebuild is fenced.');
-      }
       if (saved.active_catalog_generation) this.insertFree(saved.active_catalog_generation, unit);
       else {
         const pool = this.sql.exec<{ available: number }>('SELECT available FROM pools WHERE category=?', unit.category).toArray()[0];
@@ -182,145 +155,9 @@ export class EthereumRevealCatalogUpdateStore {
     });
   }
 
-  beginEmptyRebuild(input: { operationId: string; batch: EmptyPoolBatch; now?: number }): RevealCatalogUpdateStatus {
-    const { operationId, now = Date.now() } = input;
-    const request = input.batch;
-    const batch = request.version === 'mixed'
-      ? emptyPoolRelease(request.batchId, request.batchSha256, (JSON.parse(this.reader.settings()!.deployment_json) as EthereumRevealDeployment).deploymentId)
-      : request;
-    if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(operationId) || operationId === batch.batchId) {
-      throw new Error('Empty pool rebuild requires a distinct operation identity.');
-    }
-    if (request.version !== 'mixed') validateRevealCatalogUpdateBatch(request);
-    this.initialize();
-    requireEmptyRebuildId(this.sql, operationId);
-    const existing = this.reader.status(operationId);
-    if (existing) {
-      if (existing.mode !== 'empty-rebuild' || existing.batchSha256 !== batch.batchSha256 || existing.phase === 'cancelled') {
-        throw new Error('Empty pool rebuild replay does not match.');
-      }
-      return existing;
-    }
-    return this.transaction(() => {
-      this.reader.assertEmptyRebuildInventory();
-      const saved = this.reader.settings()!;
-      const deployment: EthereumRevealDeployment = JSON.parse(saved.deployment_json);
-      requireOrdinaryCatalogTarget(deployment.chainId, batch.target.descriptor);
-      if (isMainnet111kArtistDeployment(deployment)) requireMainnet111kArtistCoverage(revealCollectionBlocks(batch.target.descriptor));
-      const current = this.reader.effectiveCatalog()!;
-      if (saved.candidate_catalog_generation || current.catalogVersion !== batch.predecessor.descriptor.catalogVersion ||
-        current.manifestSha256 !== batch.predecessor.descriptor.manifestSha256) throw new Error('Empty pool rebuild predecessor changed.');
-      if (!getRevealCatalog(batch.target.descriptor.catalogVersion, batch.target.descriptor.manifestSha256)) {
-        throw new Error('Empty pool rebuild target is not supported.');
-      }
-      if (!this.sql.exec('SELECT 1 FROM settings WHERE id=1 AND ready=1').toArray().length) throw new Error('Reveal inventory is not ready.');
-      if (this.sql.exec("SELECT 1 FROM reveal_catalog_generations WHERE phase='active' LIMIT 1").toArray().length) {
-        throw new Error('Finish the previous catalog operation first.');
-      }
-      this.sql.exec(`INSERT INTO reveal_catalog_generations(batch_id,batch_sha256,predecessor_json,target_json,target_manifest_json,
-        source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,mode)
-        VALUES(?,?,?,?,?,?,?,0,?,'staging',?,'empty-rebuild')`, operationId, batch.batchSha256,
-        JSON.stringify(batch.predecessor.descriptor), JSON.stringify(batch.target.descriptor), JSON.stringify(batch.target.manifest),
-        current.catalogRevision, current.catalogRevision + 1, hash('[]'), now);
-      for (const [category, count] of Object.entries(revealCategoryCounts(batch.target.manifest))) {
-        this.sql.exec('INSERT INTO reveal_catalog_pools(generation,category,total) VALUES(?,?,?)', operationId, category, count);
-      }
-      this.sql.exec('UPDATE settings SET candidate_catalog_generation=? WHERE id=1', operationId);
-      return this.reader.status(operationId)!;
-    });
-  }
-
-  stageEmptyRebuild(operationId: string, pageSize = 4096): RevealCatalogUpdateStatus {
-    limit(pageSize, 4096);
-    return this.transaction(() => {
-      const operation = this.reader.emptyRebuildOperation(operationId);
-      if (['ready', 'active', 'complete'].includes(operation.phase)) return this.reader.status(operationId)!;
-      this.reader.assertEmptyRebuildInventory();
-      const saved = this.reader.settings()!;
-      if (operation.phase !== 'staging' || saved.candidate_catalog_generation !== operationId ||
-        saved.catalog_revision !== operation.source_revision) throw new Error('Empty pool rebuild is not staging.');
-      let remaining = pageSize;
-      let seeded = operation.seeded;
-      const target: RevealAssetCatalog = JSON.parse(operation.target_manifest_json);
-      const pools = this.sql.exec<RevealPool>('SELECT category,total,seeded,available FROM reveal_catalog_pools WHERE generation=? ORDER BY category', operationId).toArray();
-      if (pools.length !== revealCatalogCategories(target).length || pools.reduce((sum, pool) => sum + pool.seeded, 0) !== seeded) {
-        throw new Error('Empty pool rebuild counters are inconsistent.');
-      }
-      for (const pool of pools) {
-        const count = Math.min(remaining, pool.total - pool.seeded);
-        if (!count) continue;
-        if (count < 0 || pool.seeded !== pool.available) throw new Error('Empty pool rebuild counters are inconsistent.');
-        const ids = target.categories[REVEAL_ASSET_FAMILIES[pool.category]]!.assetIds;
-        if (ids) this.sql.exec(`INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
-          SELECT ?,?,?+key,?,value,value FROM json_each(?)`, operationId, pool.category, pool.seeded, pool.category,
-          JSON.stringify(ids.slice(pool.seeded, pool.seeded + count)));
-        else this.sql.exec(`WITH RECURSIVE ids(id) AS (SELECT ? UNION ALL SELECT id+1 FROM ids WHERE id<?)
-          INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
-          SELECT ?,?,id-1,?,id,id FROM ids`, pool.seeded + 1, pool.seeded + count, operationId, pool.category, pool.category);
-        this.sql.exec('UPDATE reveal_catalog_pools SET seeded=seeded+?,available=available+? WHERE generation=? AND category=?',
-          count, count, operationId, pool.category);
-        seeded += count;
-        remaining -= count;
-        if (!remaining) break;
-      }
-      this.sql.exec('UPDATE reveal_catalog_generations SET seeded=? WHERE batch_id=?', seeded, operationId);
-      return this.reader.status(operationId)!;
-    });
-  }
-
-  sealEmptyRebuild(operationId: string): RevealCatalogUpdateStatus {
-    return this.transaction(() => {
-      const operation = this.reader.emptyRebuildOperation(operationId);
-      if (operation.phase === 'ready') return this.reader.verifyEmptyRebuild(operationId);
-      if (operation.phase !== 'staging') throw new Error('Empty pool rebuild is not staging.');
-      this.reader.verifyEmptyRebuild(operationId);
-      this.sql.exec("UPDATE reveal_catalog_generations SET phase='ready' WHERE batch_id=?", operationId);
-      return this.reader.status(operationId)!;
-    });
-  }
-
-  activateEmptyRebuild(operationId: string, now = Date.now()): RevealCatalogUpdateStatus {
-    return this.transaction(() => {
-      const operation = this.reader.emptyRebuildOperation(operationId);
-      if (operation.activated_at_ms !== null) return this.reader.status(operationId)!;
-      if (operation.phase !== 'ready') throw new Error('Empty pool rebuild is not ready.');
-      this.reader.verifyEmptyRebuild(operationId);
-      const target = JSON.parse(operation.target_json) as RevealAssetCatalogDescriptor;
-      this.sql.exec("UPDATE reveal_catalog_generations SET phase='active',activated_at_ms=? WHERE batch_id=?", now, operationId);
-      this.sql.exec(`UPDATE settings SET active_catalog_generation=?,allocation_base_generation=?,candidate_catalog_generation=NULL,
-        effective_catalog_version=?,effective_catalog_sha256=?,catalog_revision=? WHERE id=1`,
-        operationId, operationId, target.catalogVersion, target.manifestSha256, operation.target_revision);
-      this.reader.invalidateAllocationCounts();
-      return this.reader.status(operationId)!;
-    });
-  }
-
-  pruneEmptyRebuild(operationId: string, pageSize = 4096): { remaining: number } {
-    this.reader.emptyRebuildOperation(operationId);
-    return this.prune(operationId, pageSize);
-  }
-
-  finalize(batchId: string): RevealCatalogUpdateStatus {
-    if (this.reader.operation(batchId).batch_version === 3) throw new Error('Use mixed allocation finalization.');
-    this.reader.verify(batchId);
-    this.sql.exec("UPDATE reveal_catalog_generations SET phase='complete' WHERE batch_id=? AND phase='active'", batchId);
-    return this.reader.status(batchId)!;
-  }
-
-  cancel(batchId: string): RevealCatalogUpdateStatus {
-    this.transaction(() => {
-      const operation = this.reader.operation(batchId);
-      if (operation.batch_version === 3) throw new Error('Use mixed allocation cancellation.');
-      if (operation.activated_at_ms !== null) throw new Error('An activated catalog update must resume forward.');
-      this.sql.exec("UPDATE reveal_catalog_generations SET phase='cancelled' WHERE batch_id=?", batchId);
-      this.sql.exec('UPDATE settings SET candidate_catalog_generation=NULL WHERE id=1 AND candidate_catalog_generation=?', batchId);
-    });
-    return this.reader.status(batchId)!;
-  }
-
   prune(batchId: string, pageSize = 256): { remaining: number } {
     const operation = this.reader.operation(batchId);
-    limit(pageSize, operation.mode === 'empty-rebuild' ? 4096 : 256);
+    limit(pageSize);
     if (!['complete', 'cancelled'].includes(operation.phase)) throw new Error('Finish or cancel the operation before pruning.');
     const saved = this.reader.settings()!;
     const keep = [saved.active_catalog_generation ?? '', saved.candidate_catalog_generation ?? ''];

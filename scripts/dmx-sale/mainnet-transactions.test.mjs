@@ -10,6 +10,7 @@ import {keccak256, toHex} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import {mainnetFeeQuote, mainnetTransactionFees, rpcTransaction, validateMainnetRaw,
   verifyMainnetAttempt, runMainnetTransaction, checkMainnetOffer} from './mainnet-transactions.mjs';
+import {safeMainnetFailure} from './mainnet-state.mjs';
 import {waitForWinner} from './releaseRecovery.mjs';
 
 const account = privateKeyToAccount(`0x${'ab'.repeat(32)}`);
@@ -245,4 +246,8 @@ test('mainnet signing results are validated before journaling or broadcast', asy
     maximumFeeWei:step.maximumFeeWei,sign:async()=>incorrect,beforeSign:async()=>{before++;},
     beforeBroadcast:async()=>assert.fail('Invalid signed bytes cannot reach prebroadcast'),timeoutMs:0}));
   assert.equal(before,1); assert.equal(journal.records.size,0); assert.deepEqual(f.state.broadcasts,[]);
+});
+
+test('mainnet failure messages redact provider endpoints and omit multiline details', () => {
+  assert.equal(safeMainnetFailure(new Error('Provider https://example.com/private-key failed\nsecret detail')), 'Provider [endpoint] failed');
 });

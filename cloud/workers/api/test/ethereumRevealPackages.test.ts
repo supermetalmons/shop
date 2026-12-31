@@ -18,7 +18,6 @@ import { EthereumArtistMetadataOperation } from '../src/ethereumArtistMetadata.t
 import { fetchRevealAttributePayload } from '../src/ethereumRevealAttributes.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
 import { bundledCollectionBlocks, bundledRevealOrigin } from '../src/ethereumRevealCollectionBlocks.ts';
-import { emptyPoolOperationKey } from '../src/ethereumRevealEmptyPool.ts';
 import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { d1Database } from './commerceD1Harness.ts';
@@ -139,7 +138,7 @@ test('mixed rehearsal reads a bundled predecessor without writing or returning a
   await assert.rejects(service.mixedReleasePredecessor({ ...input, expectedRevision: 4 }), /inactive/);
 });
 
-test('a journaled rebuild ID cannot be staged even before the first generation was saved', async t => {
+test('a historical rebuild journal reserves its ID even without a saved catalog generation', async t => {
   const mainnet = { ...deployment, chainId: 1, deploymentId: 'mainnet-v1', dropId: '111k', metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const { context, ops, service, packageCount } = fixture(t, mainnet);
   const pkg = candidate();
@@ -147,7 +146,7 @@ test('a journaled rebuild ID cannot be staged even before the first generation w
   Object.assign(pkg.definition, { batchId, deploymentId: mainnet.deploymentId, chainId: 1, metadataBaseUri: mainnet.metadataBaseUri });
   pkg.artists = structuredClone(mainnet111kArtists.mapping);
   pkg.artists.source['New videos'] = ['Video artist'];
-  Object.assign(context.storage, { get: async (key: string) => key === emptyPoolOperationKey(batchId) ? { operationId: batchId } : undefined });
+  Object.assign(context.storage, { get: async (key: string) => key === `empty-pool-rebuild:${batchId}` ? { operationId: batchId } : undefined });
   await assert.rejects(service.stageMixedRelease(request(pkg)), /belongs to an empty-pool rebuild/);
   assert.equal(packageCount(), 0);
   assert.equal(ops.prepare('SELECT COUNT(*) AS n FROM ethereum_reveal_catalog_versions').get()!.n, 0);

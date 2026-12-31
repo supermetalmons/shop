@@ -181,7 +181,6 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
     this.transaction(() => {
       const operation = this.reader.operation(batchId);
       if (operation.batch_version === 3) throw new Error('Use mixed allocation staging.');
-      if (operation.mode === 'empty-rebuild') throw new Error('Use empty pool rebuild staging.');
       if (operation.phase !== 'staging') throw new Error('Catalog generation is not staging.');
       this.reader.requireValidatedMetadata(batchId);
       const active = this.reader.settings()!.active_catalog_generation;
@@ -228,7 +227,6 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
   seal(batchId: string): RevealCatalogUpdateStatus {
     const operation = this.reader.operation(batchId);
     if (operation.batch_version === 3) throw new Error('Use mixed allocation sealing.');
-    if (operation.mode === 'empty-rebuild') throw new Error('Use empty pool rebuild sealing.');
     if (!['staging', 'ready'].includes(operation.phase) || operation.seeded !== TOTAL) throw new Error('Catalog generation is incomplete.');
     this.reader.requireValidatedMetadata(batchId);
     if (operation.phase === 'ready') return this.reader.status(batchId)!;
@@ -242,7 +240,6 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
     return this.transaction(() => {
       const operation = this.reader.operation(batchId);
       if (operation.batch_version === 3) throw new Error('Use mixed allocation activation.');
-      if (operation.mode === 'empty-rebuild') throw new Error('Use empty pool rebuild activation.');
       if (operation.activated_at_ms !== null) return this.reader.status(batchId)!;
       const saved = this.reader.settings()!;
       if (operation.phase !== 'ready' || saved.candidate_catalog_generation !== batchId || saved.catalog_revision !== operation.source_revision) {
@@ -259,6 +256,24 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
         effective_catalog_sha256=?,catalog_revision=? WHERE id=1`, batchId, target.catalogVersion, target.manifestSha256, operation.target_revision);
       return this.reader.status(batchId)!;
     });
+  }
+
+  finalize(batchId: string): RevealCatalogUpdateStatus {
+    if (this.reader.operation(batchId).batch_version === 3) throw new Error('Use mixed allocation finalization.');
+    this.reader.verify(batchId);
+    this.sql.exec("UPDATE reveal_catalog_generations SET phase='complete' WHERE batch_id=? AND phase='active'", batchId);
+    return this.reader.status(batchId)!;
+  }
+
+  cancel(batchId: string): RevealCatalogUpdateStatus {
+    this.transaction(() => {
+      const operation = this.reader.operation(batchId);
+      if (operation.batch_version === 3) throw new Error('Use mixed allocation cancellation.');
+      if (operation.activated_at_ms !== null) throw new Error('An activated catalog update must resume forward.');
+      this.sql.exec("UPDATE reveal_catalog_generations SET phase='cancelled' WHERE batch_id=?", batchId);
+      this.sql.exec('UPDATE settings SET candidate_catalog_generation=NULL WHERE id=1 AND candidate_catalog_generation=?', batchId);
+    });
+    return this.reader.status(batchId)!;
   }
 
   acknowledgePublication(batchId: string, tokenId: string, metadataRevision: number, targetSha256: string): RevealCatalogUpdateStatus {

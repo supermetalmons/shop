@@ -11,7 +11,6 @@ import {
   resendSend,
   type NotificationEmailSend,
 } from '../src/notificationEmailConsumer.ts';
-import { processNotificationQueueMessage } from '../src/notificationEnqueue.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import {
   processBackgroundJobBatch,
@@ -124,34 +123,6 @@ test('notification consumer completes successful sends with the exact job and ke
   for (const privateValue of [JOB.recipients[0], JOB.subject, JOB.text, JOB.html, JOB.idempotencyKey]) {
     assert.equal(serialized.includes(privateValue), false);
   }
-});
-
-test('notification enqueue smoke self-signs with the Worker secret and forwards through the real handler', async () => {
-  const queued = queueMessage({ version: 1, kind: 'notification_enqueue_smoke', job: JOB });
-  const sent: unknown[] = [];
-  const logs: Record<string, unknown>[] = [];
-  const queue: Queue = {
-    send: async (body, options) => {
-      sent.push({ body, options });
-      return { metadata: { metrics: { backlogCount: 1, backlogBytes: 100 } } };
-    },
-    sendBatch: async () => ({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } }),
-    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
-  };
-  const queuedOutcome = await processNotificationQueueMessage(queued.message, {
-    NOTIFICATION_EMAIL_QUEUE: queue,
-    NOTIFICATION_ENQUEUE_SECRET: 'worker-only-secret',
-    RESEND_API_KEY: 'resend-test-key',
-  }, {
-    nowMs: () => 1_700_000_000_000,
-    log: (entry) => logs.push(entry),
-  });
-  assert.deepEqual(queuedOutcome, { outcome: 'complete' });
-  assert.deepEqual(sent, [{ body: JOB, options: { contentType: 'json' } }]);
-  assert.deepEqual(logs.map((entry) => entry.event), [
-    'notification_email_enqueued',
-    'notification_enqueue_smoke_forwarded',
-  ]);
 });
 
 test('Resend transport sends the exact bounded HTTP request', async () => {
@@ -395,35 +366,6 @@ test('queue batches apply each processor outcome once and preserve retry delay d
   assert.deepEqual(immediate.actions, { acks: 0, retries: [{ delaySeconds: 0 }] });
   assert.deepEqual(failed.actions, { acks: 0, retries: [undefined] });
   assert.deepEqual(sibling.actions, { acks: 1, retries: [] });
-});
-
-test('notification smoke acknowledges after enqueue and retries forwarding failures', async () => {
-  for (const succeeds of [true, false]) {
-    const queued = queueMessage({ version: 1, kind: 'notification_enqueue_smoke', job: JOB });
-    const errors: Record<string, unknown>[] = [];
-    const workerEnv: Pick<Env, 'RESEND_API_KEY' | 'NOTIFICATION_ENQUEUE_SECRET' | 'NOTIFICATION_EMAIL_QUEUE'> = {
-      ...env(),
-      NOTIFICATION_ENQUEUE_SECRET: 'worker-only-secret',
-      NOTIFICATION_EMAIL_QUEUE: {
-        send: async () => {
-          assert.deepEqual(queued.actions, { acks: 0, retries: [] });
-          if (!succeeds) throw new Error('queue unavailable');
-          return { metadata: { metrics: { backlogCount: 1, backlogBytes: 100 } } };
-        },
-        sendBatch: async () => assert.fail('smoke forwarding must send one job'),
-        metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
-      },
-    };
-    await processBackgroundJobBatch(batch('mons-shop-notification-emails', queued.message), workerEnv as Env, {
-      notification: (message, notificationEnv) => processNotificationQueueMessage(message, notificationEnv, {
-        nowMs: () => 1_700_000_000_000,
-        log: () => undefined,
-      }),
-      error: (entry) => errors.push(entry),
-    });
-    assert.deepEqual(queued.actions, succeeds ? { acks: 1, retries: [] } : { acks: 0, retries: [undefined] });
-    assert.deepEqual(errors.map((entry) => entry.event), succeeds ? [] : ['background_job_unhandled_error']);
-  }
 });
 
 test('commerce maintenance gates only commerce-dependent queue batches', async () => {
