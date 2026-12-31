@@ -129,7 +129,7 @@ its own media IDs. Read the ID from `image` when deriving [web previews](111k_we
 
 ### Catalog and revisions
 
-The `111k-v27` catalog for fresh deployments contains 11,486 eggs, 93,659 paintings,
+The `111k-v28` catalog for fresh deployments contains 9,375 eggs, 95,770 paintings,
 58 videos, 3,000 3D models, 1,687 animations and 1,221 HTML artworks for a
 total of 111,111.
 Each artwork counts once across all its files. Use the returned ratio for

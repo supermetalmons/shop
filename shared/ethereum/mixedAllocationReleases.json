@@ -654,5 +654,37 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-micro-horses-v28-20261231",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "9323bbebc5d03916df8d9b2d2f22c53a444cd6d7825442c03975f894ab2af9db",
+    "predecessor": {
+      "catalogVersion": "111k-v27",
+      "manifestSha256": "3ea2e5d2e7ada21eae84fad9832fd8b48ff51b6fef496f61c712d8b82fb3dc7f"
+    },
+    "target": {
+      "catalogVersion": "111k-v28",
+      "manifestSha256": "618a563dcc6c4d1691f76d903ec5b87494f331e1d38e79d1bb9e9d3d6f9d632b"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "8ed2ad11ae3795f0573abf543281b607b2a75401014d1fb3b8aa9f5060bbcf48",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Micro-horses? and Friends: Gallop to the End Of The Earth.",
+        "firstId": 93660,
+        "lastId": 95770,
+        "ownerCount": 300,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

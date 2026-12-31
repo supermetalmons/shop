@@ -4,7 +4,7 @@ This runbook covers Mons deployment and maintenance. Share the [mainnet VVV inte
 
 ## Operator setup
 
-The `111k-v27` catalog for new deployments contains 11,486 eggs, 93,659 paintings,
+The `111k-v28` catalog for new deployments contains 9,375 eggs, 95,770 paintings,
 58 videos, 3,000 3D models, 1,687 animations, and 1,221 HTML artworks.
 After counting all non-egg artworks, the importer draws from 76,700 available
 eggs to fill the 111,111 slots. The runtime supports bundled catalogs and packages activated in the

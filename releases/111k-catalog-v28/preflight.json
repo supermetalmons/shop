@@ -1,0 +1,76 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-micro-horses-v28-20261231",
+  "definitionSha256": "7a66696d24cf1525e1b47cfdd6ac3ca62c0f1aa5b700c949bc50508d5c7fe6eb",
+  "packageSha256": "8c599134e4795e552257a7564892c8f409c7bfe9d754fad42573d28cbb6bc98c",
+  "sourceSha256": "9323bbebc5d03916df8d9b2d2f22c53a444cd6d7825442c03975f894ab2af9db",
+  "predecessor": {
+    "catalogVersion": "111k-v27",
+    "manifestSha256": "3ea2e5d2e7ada21eae84fad9832fd8b48ff51b6fef496f61c712d8b82fb3dc7f"
+  },
+  "target": {
+    "catalogVersion": "111k-v28",
+    "manifestSha256": "618a563dcc6c4d1691f76d903ec5b87494f331e1d38e79d1bb9e9d3d6f9d632b"
+  },
+  "preassignedCount": 300,
+  "totalCount": 2111,
+  "ordinaryCount": 0,
+  "readyCount": 300,
+  "futureCount": 1811,
+  "originalRevision": 66,
+  "sourceCatalogRevision": 20,
+  "observationUntilMs": 1798748700707,
+  "collectionBlocksFileSha256": "16b83c29238775430d8e0f7619f5cfd6c1278fb13f200981c30f842f3c45a19c",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "8b459867d8a6fc7b1808845c968fe0551ce6e1be3663124a6d587b53325e26f8",
+      "families": [
+        "paintings"
+      ],
+      "rows": 164750
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "7a66696d24cf1525e1b47cfdd6ac3ca62c0f1aa5b700c949bc50508d5c7fe6eb",
+    "checkedAt": "2026-12-31T19:52:19.375Z",
+    "traitSources": 2111,
+    "mediaObjects": 2111
+  },
+  "applyMedia": {
+    "definitionSha256": "7a66696d24cf1525e1b47cfdd6ac3ca62c0f1aa5b700c949bc50508d5c7fe6eb",
+    "checkedAt": "2026-12-31T19:55:23.876Z",
+    "traitSources": 2111,
+    "mediaObjects": 2111
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 2111,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "png": 2111
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "Micro-horses? and Friends: Gallop to the End Of The Earth.",
+        "added": 2111,
+        "credits": [
+          {
+            "artists": [
+              "gremlins2movie"
+            ],
+            "count": 2111
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "9eaeba8278bb611290d0c87b79e111c6f48d4b95a9397eccd38deb3ad8fd41f3"
+  }
+}
