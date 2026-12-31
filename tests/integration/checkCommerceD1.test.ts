@@ -1670,6 +1670,45 @@ test('Commerce D1 checker rejects missing or stale Stripe due lookup entries', (
   }
 });
 
+test('upgrading active Commerce indexes existing recovery inputs without changing orders or revisions', async t => {
+  const database = currentDatabase(false, 61);
+  t.after(() => database.close());
+  const query = localQuery(database);
+  resumeDatabase(database);
+  const owner = '11111111111111111111111111111111';
+  insertDocuments(database, [
+    { path: 'drops/card_nft_2/deliveryOrders/1', kind: 'delivery_order', dropId: 'card_nft_2', id: '1',
+      data: { owner, status: 'prepared', dropId: '\uFEFFCARD_NFT_2 ', deliveryId: '\u20001', createdAt: 750.5 } },
+    { path: 'drops/card_nft_2/deliveryOrders/2', kind: 'delivery_order', dropId: 'card_nft_2', id: '2',
+      data: { owner, status: 'processing', deliveryId: '02' } },
+    { path: 'drops/retired/deliveryOrders/3', kind: 'delivery_order', dropId: 'retired', id: '3',
+      data: { owner, status: 'processing', createdAt: '10' } },
+  ]);
+  const snapshot = () => [
+    query('SELECT document_path, document_json, version, create_time, update_time FROM commerce_documents ORDER BY document_path'),
+    query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path'),
+    query('SELECT * FROM commerce_document_path_revisions ORDER BY document_path'),
+    query('SELECT * FROM commerce_delivery_owner_revisions ORDER BY owner'),
+    query('SELECT * FROM commerce_authority_control'),
+  ];
+  const before = snapshot();
+  applyMigrations(database, commerceMigrations.slice(61));
+  assert.deepEqual(snapshot(), before);
+  const repository = new D1CommerceRepository(d1Database(database));
+  assert.deepEqual(await repository.queryDeliveryRecoveryState({ owner, nowMs: 100, preparedNowMs: 200 }),
+    { remainingProcessing: 2, nextCheckAt: 30_750.5 });
+  assert.equal(checkCommerceD1(query, { forDeployment: true, recordMigrationAudit: true }).deliveryRecoveryStateRows, 3);
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+  for (const patch of [{ recovery_delivery_id: null }, { recovery_created_at_ms: 750 }, { recovery_metadata_valid: 0 }]) {
+    const corrupt = (sql: string) => query(sql).map(row => sql.startsWith('SELECT recovery.*,') && row.document_id === '1'
+      ? { ...row, ...patch } : row);
+    const validation = await runDeliveryRecoveryStateControl(['validate'], { query: corrupt });
+    assert.equal(validation.validation, 'failed');
+    assert.match(validation.validationError!, /Invalid delivery recovery order projections/);
+    assert.throws(() => checkCommerceD1(corrupt), { message: validation.validationError });
+  }
+});
+
 test('delivery recovery validation and full audit reject the same frozen metadata, including JSON null', async () => {
   const database = currentDatabase();
   try {

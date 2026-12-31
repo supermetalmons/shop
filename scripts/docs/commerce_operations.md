@@ -116,6 +116,23 @@ final for a shipment notification generation. If staff authorize a new
 email after cancelling an unattempted one, the Worker creates a fresh
 generation and keeps the order's existing idempotency key.
 
+Migration [0062](../../cloud/workers/api/commerce-migrations/0062_delivery_recovery_inputs.sql)
+rebuilds `commerce_documents_delivery_owner_status` with the validated delivery
+ID, order creation time and document metadata check. The index stores these
+generated values for existing orders and D1 maintains them on each write,
+including writes from the previous Worker. The migration leaves order JSON,
+document revisions and recovery leases untouched. Use `npm run deploy:api:full`
+for this rollout. No separate backfill or Commerce pause is needed for 0062.
+
+The full audit and `npm run delivery-recovery-state-control -- validate` compare the
+indexed fields with the TypeScript rules in the same read as the order and
+recovery journal. A null delivery ID skips scheduling for an ineligible order.
+Invalid document metadata or missing recovery state fails the wallet summary.
+The index preserves JavaScript whitespace trimming and the Kelvin sign's
+lowercase mapping to `k` for legacy IDs. Changes to those normalization rules
+require a new migration. Changes to the configured drop list take effect at
+read time.
+
 Small checks use batched queries; documents,
 outboxes, checkout state, recovery state, and dispute history are validated in
 pages of at most 100 rows. Every shared row parser and integrity check still runs.

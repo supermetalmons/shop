@@ -1,7 +1,8 @@
 import { isCommerceDocumentSegment } from './commerceDocumentPath.ts';
 import {
-  DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS,
   nextPreparedDeliveryRecoveryDelayMs,
+  positiveRecoveryTimeMs,
+  processingRecoveryRetryAtMs,
 } from './deliveryRecovery.ts';
 
 export type DeliveryRecoveryRecord = {
@@ -52,14 +53,10 @@ function recoveryValue(receiptRecoveryJson: string | null): Record<string, unkno
 
 function deliveryRecoveryProjections(receiptRecoveryJson: string | null): DeliveryRecoveryProjections {
   const recovery = recoveryValue(receiptRecoveryJson);
-  const rawProbeCount = Number(recovery.preparedProbeCount || 0);
-  const probeCount = Number.isFinite(rawProbeCount) && rawProbeCount > 0 ? Math.floor(rawProbeCount) : 0;
-  const lastAttemptAtMs = finite(recovery.lastAttemptAt) && recovery.lastAttemptAt > 0 ? recovery.lastAttemptAt : null;
   return {
-    preparedDelayMs: nextPreparedDeliveryRecoveryDelayMs(probeCount),
-    preparedExplicitAtMs: finite(recovery.nextPreparedProbeAt) && recovery.nextPreparedProbeAt > 0
-      ? recovery.nextPreparedProbeAt : null,
-    processingRetryAtMs: lastAttemptAtMs === null ? null : lastAttemptAtMs + DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS,
+    preparedDelayMs: nextPreparedDeliveryRecoveryDelayMs(recovery.preparedProbeCount),
+    preparedExplicitAtMs: positiveRecoveryTimeMs(recovery.nextPreparedProbeAt),
+    processingRetryAtMs: processingRecoveryRetryAtMs(recovery.lastAttemptAt),
     leaseExpiresAtMs: finite(recovery.leaseExpiresAt) ? recovery.leaseExpiresAt : null,
   };
 }

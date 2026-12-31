@@ -1,3 +1,5 @@
+import { resolveDeliveryRecoveryIdentity } from '../../cloud/workers/api/src/deliveryOrderIdentity.ts';
+import { positiveRecoveryTimeMs } from '../../shared/deliveryRecovery.ts';
 import { parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
 import { parseNotificationOutboxRow } from '../../shared/notificationOutbox.ts';
 import { parsePackStatusOutboxRow } from '../../shared/packStatusOutbox.ts';
@@ -51,13 +53,23 @@ export function inspectLegacyDeliveryRecovery(rows: CommerceD1Row[]) {
 
 export const DELIVERY_RECOVERY_AUDIT_COLUMNS = `recovery.*, document.document_path, document.document_kind,
   document.drop_id, document.document_id, json_remove(document.document_json, '$.receiptRecovery') AS document_json,
-  document.version, document.create_time, document.update_time`;
+  document.version, document.create_time, document.update_time, inputs.recovery_metadata_valid,
+  inputs.recovery_delivery_id, inputs.recovery_created_at_ms`;
+
+export const DELIVERY_RECOVERY_INPUTS_JOIN = `LEFT JOIN commerce_documents AS inputs INDEXED BY commerce_documents_delivery_owner_status
+  ON inputs.document_kind = 'delivery_order' AND inputs.owner IS document.owner AND inputs.status IS document.status
+    AND inputs.document_path = document.document_path AND inputs.drop_id = document.drop_id`;
 
 export function validateDeliveryRecoveryRow(row: CommerceD1Row, invalidParent = 'Delivery recovery state parent is invalid.'): void {
   if (row.parent_path === null) throw new Error(`Delivery recovery state is missing: ${String(row.document_path)}.`);
   if (row.document_kind !== 'delivery_order' || row.document_path !== row.parent_path) {
     throw new Error(invalidParent);
   }
-  parseCommerceD1DocumentRow(row);
+  const document = parseCommerceD1DocumentRow(row);
   parseDeliveryRecoveryRow(row);
+  const identity = resolveDeliveryRecoveryIdentity(document, document.data);
+  if (row.recovery_metadata_valid !== 1 || row.recovery_delivery_id !== (identity?.deliveryId ?? null) ||
+      row.recovery_created_at_ms !== positiveRecoveryTimeMs(document.data.createdAt)) {
+    throw new Error(`Invalid delivery recovery order projections: ${document.path}.`);
+  }
 }

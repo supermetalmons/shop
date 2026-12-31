@@ -3,6 +3,8 @@ import {
   DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS,
   DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS,
   nextPreparedDeliveryRecoveryDelayMs,
+  normalizeRecoveryCount,
+  processingRecoveryRetryAtMs,
 } from '../../../../shared/deliveryRecovery.js';
 import {
   updateDeliveryRecoveryRecord,
@@ -36,9 +38,8 @@ import {
 import {
   parseDeliveryRecoveryState,
   parseDeliveryOrderOwnership,
-  type DeliveryRecoveryState,
 } from './deliveryOrderReadModel.js';
-import { resolveDeliveryOrderIdentity } from './deliveryOrderIdentity.js';
+import { resolveDeliveryRecoveryIdentity } from './deliveryOrderIdentity.js';
 import { API_DROPS } from './dropConfig.js';
 import { DeliveryReceiptError, mapProviderError } from './deliveryReceiptErrors.js';
 import { isSignalCancellationError } from './boundedRequest.js';
@@ -198,11 +199,6 @@ function hasUnsettledReceiptSubmission(snapshot: RecoverySnapshot): boolean {
   return isRecord(recovery) && recovery.pendingSubmission !== undefined && recovery.pendingSubmission !== null;
 }
 
-function preparedDeliveryRecoveryCheckCount(state: DeliveryRecoveryState): number {
-  const raw = Number(state.rawPreparedProbeCount || 0);
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-}
-
 export async function runDeliveryRecoveryPageQuery(
   context: CommerceRepositoryContext,
   owner: string,
@@ -246,8 +242,8 @@ export function deliveryRecoveryEligibility(
   const status = recovery.status ?? 'unknown';
   if (status === 'processing') {
     if (force) return { eligible: true };
-    const lastAttemptAt = recovery.lastAttemptAtMs ?? 0;
-    if (lastAttemptAt > 0 && nowMs - lastAttemptAt < DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS) {
+    const retryAt = processingRecoveryRetryAtMs(recovery.lastAttemptAtMs);
+    if (retryAt !== null && nowMs < retryAt) {
       return { eligible: false, outcome: 'not_eligible', message: 'processing order retry backoff is active' };
     }
     return { eligible: true };
@@ -280,9 +276,9 @@ export function orderResultBase(document: Pick<DeliveryOrderDocument, 'key' | 'd
   deliveryId: number;
   statusBefore: string;
 } | null {
-  if (!document.key.dropId || !Object.hasOwn(API_DROPS, document.key.dropId)) return null;
-  const identity = resolveDeliveryOrderIdentity(document.key, document.data);
-  return identity && {
+  const identity = resolveDeliveryRecoveryIdentity(document.key, document.data);
+  if (!identity || !Object.hasOwn(API_DROPS, identity.dropId)) return null;
+  return {
     ...identity,
     statusBefore: parseDeliveryRecoveryState(document.data).status ?? 'unknown',
   };
@@ -295,9 +291,7 @@ function stageRecoveryLease(
 ): { lease: DeliveryRecoveryLease; snapshot: RecoverySnapshot } {
   const recovery = parseDeliveryRecoveryState(snapshot.order.data);
   const previousFields = new Map(recoveryJsonFields(snapshot.state.receiptRecoveryJson).map((field) => [field.name, field.value]));
-  const rawAttemptCount = Number(recovery.rawAttemptCount || 0);
-  const attemptCount = Number.isFinite(rawAttemptCount) && rawAttemptCount > 0
-    ? Math.floor(rawAttemptCount) + 1 : 1;
+  const attemptCount = normalizeRecoveryCount(recovery.rawAttemptCount) + 1;
   const leaseExpiresAtMs = nowMs + DELIVERY_RECOVERY_LEASE_MS;
   const leaseId = crypto.randomUUID();
   const state = patchDeliveryRecoveryRecord(snapshot.state, {
@@ -449,8 +443,8 @@ export async function recordPreparedDeliveryRecoveryMiss(
   snapshot: RecoverySnapshot,
   nowMs: number,
 ): Promise<number | null> {
-  const probeCount = preparedDeliveryRecoveryCheckCount(parseDeliveryRecoveryState(snapshot.order.data));
-  const nextProbeCount = probeCount + 1;
+  const recovery = parseDeliveryRecoveryState(snapshot.order.data);
+  const nextProbeCount = normalizeRecoveryCount(recovery.rawPreparedProbeCount) + 1;
   const nextDelayMs = nextPreparedDeliveryRecoveryDelayMs(nextProbeCount);
   await runCommerceTransaction(context, async (transaction) => {
     const current = await readDeliveryRecovery(context, snapshot.order.key, transaction);
@@ -508,7 +502,7 @@ export async function handlePreparedRecoveryFailure(
       }, context.nowMs));
     } else {
       transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
-        preparedProbeCount: Math.max(preparedDeliveryRecoveryCheckCount(recovery), MAX_PREPARED_DELIVERY_RECOVERY_CHECKS),
+        preparedProbeCount: Math.max(normalizeRecoveryCount(recovery.rawPreparedProbeCount), MAX_PREPARED_DELIVERY_RECOVERY_CHECKS),
         lastPreparedProbeAt: commerceTimestamp(nowMs),
         nextPreparedProbeAt: commerceFieldValue.delete(),
       }, context.nowMs));

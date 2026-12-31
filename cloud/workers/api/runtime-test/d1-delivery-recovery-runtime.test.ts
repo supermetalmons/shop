@@ -105,6 +105,8 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     assert.deepEqual({ ...cleaned, document_json: null }, { ...beforeCleanup, document_json: null });
     assert.deepEqual((await db.prepare('SELECT * FROM commerce_document_path_revisions ORDER BY document_path').all()).results, revisionsBeforeCleanup);
     assert.deepEqual(await db.prepare('SELECT * FROM commerce_authority_control').first(), authorityBeforeCleanup);
+    migrations.stageThrough(61);
+    await worker.applyD1Migrations('COMMERCE_DB');
     await db.batch([lease(db), ...resume(db)]);
     const snapshot = await repository.getRecoverySnapshot(key);
     assert.ok(snapshot);
@@ -145,6 +147,13 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     assert.deepEqual(await repository.getRecoverySnapshot(key), current);
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM commerce_commit_guards').first<{ count: number }>())!.count, 0);
 
+    migrations.stageThrough(62);
+    await worker.applyD1Migrations('COMMERCE_DB');
+    assert.deepEqual(await repository.getRecoverySnapshot(key), current);
+    assert.deepEqual(await db.prepare('SELECT documents_revision FROM commerce_authority_control').first(), authorityBefore);
+    assert.deepEqual(await db.prepare(`SELECT recovery_delivery_id, recovery_created_at_ms, recovery_metadata_valid
+      FROM commerce_documents WHERE document_path = ?`).bind(key.path).first(),
+      { recovery_delivery_id: 7, recovery_created_at_ms: 1_000, recovery_metadata_valid: 1 });
     await db.prepare('ANALYZE').run();
     const pageQuery = deliveryRecoveryPageQuery({ owner: 'owner', phase: 'prepared', limit: 9 });
     const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${pageQuery.sql}`).bind(...pageQuery.bindings)
@@ -152,6 +161,8 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     assert.match(plan, /SEARCH document USING INDEX commerce_documents_delivery_owner_status/);
     assert.doesNotMatch(plan, /USE TEMP B-TREE/);
     const summary = deliveryRecoveryStateQuery('owner', 3_000, 3_000);
+    const program = await db.prepare(`EXPLAIN ${summary.sql}`).bind(...summary.bindings).all<{ p4: string | null }>();
+    assert.ok(!program.results.some(row => /json_(extract|type)\(/i.test(row.p4 ?? '')));
     const summaryRow = await db.prepare(summary.sql).bind(...summary.bindings).first();
     assert.deepEqual(summaryRow, { remaining_processing: 0, next_check_at: 90_000.5, invalid_count: 0 });
 

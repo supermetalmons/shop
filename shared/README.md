@@ -190,6 +190,15 @@ before probing or leasing an order. The wallet summary counts all processing
 orders in `remainingProcessing`. Only eligible identities contribute to
 `nextCheckAt`, so the deadline can be null even when the count is positive.
 
+The [wallet summary](../cloud/workers/api/src/commerceQueries.ts) reads the
+validated delivery ID and positive, finite order creation time from the
+[owner/status index](../cloud/workers/api/commerce-migrations/0062_delivery_recovery_inputs.sql).
+For prepared orders, an explicit probe time takes precedence. If the order
+has no usable creation time, the fallback is the current time. Exhausted
+probes never contribute a deadline. The recovery journal's own creation
+time is independent. Keep the [audit](../scripts/shared/commerceRowValidation.ts)
+and migration parity tests in sync with any changes to these rules.
+
 Ready-to-ship and shipped email retries check the idempotency key and any saved
 email's drop and delivery IDs against the parent order before publication.
 [Stripe checkout retries](../cloud/workers/api/src/stripeCheckout/notificationOutbox.ts)

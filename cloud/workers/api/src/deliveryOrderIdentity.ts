@@ -28,3 +28,8 @@ export function resolveDeliveryOrderIdentity(key: CommerceDocumentKey, order: Re
   });
   return deliveryId === null ? null : { dropId, deliveryId };
 }
+
+export function resolveDeliveryRecoveryIdentity(key: CommerceDocumentKey, order: Record<string, unknown>) {
+  const identity = resolveDeliveryOrderIdentity(key, order);
+  return identity?.dropId === key.dropId ? identity : null;
+}

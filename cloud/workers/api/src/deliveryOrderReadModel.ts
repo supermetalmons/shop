@@ -179,7 +179,7 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
   };
 }
 
-export type DeliveryRecoveryState = {
+type DeliveryRecoveryState = {
   status: string | undefined;
   createdAtMs: number | null;
   processingAtMs: number | null;

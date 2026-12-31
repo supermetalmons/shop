@@ -1243,6 +1243,10 @@ test('Commerce keeps required covering and partial indexes on the current schema
       'owner',
       'status',
       'document_path',
+      'drop_id',
+      'recovery_delivery_id',
+      'recovery_created_at_ms',
+      'recovery_metadata_valid',
     ]);
     assert.deepEqual(indexColumns(db, 'commerce_delivery_orders_shipment_cursor'), [
       'owner', 'shipment_sort_at_ms', 'document_path',

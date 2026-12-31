@@ -349,24 +349,6 @@ export function deliveryOrderOwnersQuery(args: Readonly<{
   };
 }
 
-function recoveryIdentitySql(): string {
-  const whitespace = `char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
-    8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)`;
-  const dropId = "json_extract(document.document_json, '$.dropId')";
-  const deliveryId = "json_extract(document.document_json, '$.deliveryId')";
-  const pathId = 'CAST(document.document_id AS INTEGER)';
-  // SQLite lower() is ASCII-only. JavaScript also lowercases the Kelvin sign to ASCII k.
-  const normalizedDropId = `lower(trim(replace(${dropId}, char(8490), 'k'), ${whitespace}))`;
-  return `document.drop_id IN (SELECT value FROM json_each(?))
-      AND ${pathId} BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER} AND CAST(${pathId} AS TEXT) = document.document_id
-      AND (${dropId} IS NULL OR (json_type(document.document_json, '$.dropId') = 'text'
-        AND (${dropId} = '' OR ${normalizedDropId} = document.drop_id)))
-      AND (${deliveryId} IS NULL
-        OR (json_type(document.document_json, '$.deliveryId') IN ('integer', 'real') AND ${deliveryId} = ${pathId})
-        OR (json_type(document.document_json, '$.deliveryId') = 'text'
-          AND trim(${deliveryId}, ${whitespace}) = document.document_id))`;
-}
-
 function invalidRecoveryUuidSql(column: string): string {
   return `(length(${column}) <> 36 OR substr(${column}, 9, 1) <> '-' OR substr(${column}, 14, 1) <> '-'
     OR substr(${column}, 19, 1) <> '-' OR substr(${column}, 24, 1) <> '-'
@@ -375,29 +357,17 @@ function invalidRecoveryUuidSql(column: string): string {
 }
 
 export function deliveryRecoveryStateQuery(owner: string, nowMs: number, preparedNowMs: number): CommerceSqlQuery {
-  const createdAt = "json_extract(document.document_json, '$.createdAt')";
   return {
-    sql: `SELECT COALESCE(SUM(document.status = 'processing'), 0) AS remaining_processing,
+    sql: `SELECT COUNT(*) FILTER (WHERE document.status = 'processing') AS remaining_processing,
       MIN(CASE WHEN document.status = 'processing' THEN
         max(?, COALESCE(recovery.processing_retry_at_ms, ?), COALESCE(recovery.lease_expires_at_ms, 0))
-      WHEN recovery.prepared_delay_ms IS NULL THEN NULL
-      WHEN recovery.prepared_explicit_at_ms IS NOT NULL THEN recovery.prepared_explicit_at_ms
-      WHEN json_type(document.document_json, '$.createdAt') IN ('integer', 'real')
-        AND ${createdAt} > 0 AND ${createdAt} <= 1.7976931348623157e308
-        THEN ${createdAt} + recovery.prepared_delay_ms
-      ELSE ? END) FILTER (WHERE ${recoveryIdentitySql()}) AS next_check_at,
-      COALESCE(SUM(CASE WHEN recovery.parent_path IS NULL
+      WHEN recovery.prepared_delay_ms IS NOT NULL THEN
+        COALESCE(recovery.prepared_explicit_at_ms, document.recovery_created_at_ms + recovery.prepared_delay_ms, ?)
+      END) FILTER (WHERE document.recovery_delivery_id IS NOT NULL
+        AND document.drop_id IN (SELECT value FROM json_each(?))) AS next_check_at,
+      COUNT(*) FILTER (WHERE document.recovery_metadata_valid IS NOT 1 OR recovery.parent_path IS NULL
         OR ${invalidRecoveryUuidSql('recovery.generation')}
-        OR (recovery.lease_id IS NOT NULL AND ${invalidRecoveryUuidSql('recovery.lease_id')})
-        OR document.document_path IS NOT ('drops/' || document.drop_id || '/deliveryOrders/' || document.document_id)
-        OR document.drop_id IS NULL OR length(document.drop_id) = 0 OR document.drop_id GLOB '*[^!-~]*' OR instr(document.drop_id, '/') > 0
-        OR length(document.document_id) = 0 OR document.document_id GLOB '*[^!-~]*' OR instr(document.document_id, '/') > 0
-        OR typeof(document.version) <> 'integer' OR document.version NOT BETWEEN 1 AND 9007199254740991
-        OR typeof(document.create_time) <> 'text' OR typeof(document.update_time) <> 'text'
-        OR NOT ((document.processed_at_seconds IS NULL AND document.processed_at_nanos IS NULL) OR
-          (typeof(document.processed_at_seconds) = 'integer' AND document.processed_at_seconds BETWEEN 0 AND 9007199254740991
-            AND typeof(document.processed_at_nanos) = 'integer' AND document.processed_at_nanos BETWEEN 0 AND 999999999))
-        THEN 1 ELSE 0 END), 0) AS invalid_count
+        OR (recovery.lease_id IS NOT NULL AND ${invalidRecoveryUuidSql('recovery.lease_id')})) AS invalid_count
       FROM commerce_authority_control AS authority
       CROSS JOIN commerce_documents AS document INDEXED BY commerce_documents_delivery_owner_status
       LEFT JOIN commerce_delivery_recovery AS recovery ON recovery.parent_path = document.document_path

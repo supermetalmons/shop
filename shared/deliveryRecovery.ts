@@ -20,17 +20,23 @@ function toMillisMaybe(value: unknown): number | null {
   }
 }
 
-function preparedProbeCount(order: unknown): number {
-  const record = order && typeof order === 'object' ? order as Record<string, unknown> : {};
-  const recovery = record.receiptRecovery && typeof record.receiptRecovery === 'object'
-    ? record.receiptRecovery as Record<string, unknown>
-    : {};
-  const raw = Number(recovery.preparedProbeCount || 0);
+export function normalizeRecoveryCount(value: unknown): number {
+  const raw = Number(value || 0);
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
 }
 
-export function nextPreparedDeliveryRecoveryDelayMs(probeCount: number): number | null {
-  return DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS[probeCount] ?? null;
+export function nextPreparedDeliveryRecoveryDelayMs(probeCount: unknown): number | null {
+  return DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS[normalizeRecoveryCount(probeCount)] ?? null;
+}
+
+export function positiveRecoveryTimeMs(value: unknown): number | null {
+  const time = toMillisMaybe(value);
+  return time !== null && time > 0 ? time : null;
+}
+
+export function processingRecoveryRetryAtMs(lastAttemptAt: unknown): number | null {
+  const time = positiveRecoveryTimeMs(lastAttemptAt);
+  return time === null ? null : time + DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS;
 }
 
 export function preparedDeliveryRecoveryNextCheckMs(order: unknown, nowMs = Date.now()): number | null {
@@ -38,13 +44,12 @@ export function preparedDeliveryRecoveryNextCheckMs(order: unknown, nowMs = Date
   const recovery = record.receiptRecovery && typeof record.receiptRecovery === 'object'
     ? record.receiptRecovery as Record<string, unknown>
     : {};
-  const probeCount = preparedProbeCount(record);
-  if (probeCount >= DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS.length) return null;
-  const scheduledAt = toMillisMaybe(recovery.nextPreparedProbeAt);
-  if (scheduledAt !== null && scheduledAt > 0) return scheduledAt;
-  const createdAt = toMillisMaybe(record.createdAt) ?? 0;
-  if (createdAt <= 0) return nowMs;
-  return createdAt + (nextPreparedDeliveryRecoveryDelayMs(probeCount) ?? 0);
+  const delay = nextPreparedDeliveryRecoveryDelayMs(recovery.preparedProbeCount);
+  if (delay === null) return null;
+  const scheduledAt = positiveRecoveryTimeMs(recovery.nextPreparedProbeAt);
+  if (scheduledAt !== null) return scheduledAt;
+  const createdAt = positiveRecoveryTimeMs(record.createdAt);
+  return createdAt === null ? nowMs : createdAt + delay;
 }
 
 export function processingDeliveryRecoveryNextCheckMs(order: unknown, nowMs: number): number | null {
@@ -54,9 +59,7 @@ export function processingDeliveryRecoveryNextCheckMs(order: unknown, nowMs: num
     ? record.receiptRecovery as Record<string, unknown>
     : {};
   const leaseExpiresAt = toMillisMaybe(recovery.leaseExpiresAt) ?? 0;
-  const lastAttemptAt = toMillisMaybe(recovery.lastAttemptAt) ?? 0;
-  const retryAt = lastAttemptAt > 0 ? lastAttemptAt + DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS : nowMs;
-  return Math.max(nowMs, retryAt, leaseExpiresAt);
+  return Math.max(nowMs, processingRecoveryRetryAtMs(recovery.lastAttemptAt) ?? nowMs, leaseExpiresAt);
 }
 
 export function buildWalletDeliveryRecoveryState(args: {

@@ -3,7 +3,7 @@ import { COMMERCE_D1_NOW_MS_SQL, queryRemoteCommerceD1, safeInteger,
   type CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRowsAsync } from '../shared/commerceD1Audit.ts';
 import {
-  DELIVERY_RECOVERY_AUDIT_COLUMNS, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
+  DELIVERY_RECOVERY_AUDIT_COLUMNS, DELIVERY_RECOVERY_INPUTS_JOIN, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
   inspectLegacyDeliveryRecovery, validateDeliveryRecoveryRow,
 } from '../shared/commerceRowValidation.ts';
 import { commerceInspectionValidation, parseCommerceStatusArgs, readCommerceInspectionCount, readCommerceStorageState, type CommerceInspectionCommand } from '../shared/commerceStateControl.ts';
@@ -17,7 +17,8 @@ async function verifyState(query: CommerceAuthorityQuery): Promise<number> {
   for await (const row of commerceD1AuditRowsAsync(query, {
     table: 'commerce_documents', alias: 'document', keys: ['document_path'], pageSize: 5,
     columns: DELIVERY_RECOVERY_AUDIT_COLUMNS,
-    joins: 'LEFT JOIN commerce_delivery_recovery AS recovery ON recovery.parent_path = document.document_path',
+    joins: `LEFT JOIN commerce_delivery_recovery AS recovery ON recovery.parent_path = document.document_path
+      ${DELIVERY_RECOVERY_INPUTS_JOIN}`,
     where: "document.document_kind = 'delivery_order'",
   })) {
     validateDeliveryRecoveryRow(row, `Delivery recovery state parent is invalid: ${String(row.document_path)}.`);

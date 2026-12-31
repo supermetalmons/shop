@@ -12,7 +12,7 @@ import {
 } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRows, sequentialD1QueryBatch } from '../shared/commerceD1Audit.ts';
 import {
-  DELIVERY_RECOVERY_AUDIT_COLUMNS, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
+  DELIVERY_RECOVERY_AUDIT_COLUMNS, DELIVERY_RECOVERY_INPUTS_JOIN, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
   NOTIFICATION_OUTBOX_SCAN, PACK_STATUS_OUTBOX_SCAN, STRIPE_CHECKOUT_AUDIT_COLUMNS,
   inspectLegacyDeliveryRecovery, validateDeliveryRecoveryRow,
   validateNotificationOutboxRow, validatePackStatusOutboxRow, validateStripeCheckoutRow,
@@ -625,7 +625,8 @@ export function checkCommerceD1(
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
     table: 'commerce_delivery_recovery', alias: 'recovery', keys: ['parent_path'],
     columns: DELIVERY_RECOVERY_AUDIT_COLUMNS,
-    joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = recovery.parent_path',
+    joins: `LEFT JOIN commerce_documents AS document ON document.document_path = recovery.parent_path
+      ${DELIVERY_RECOVERY_INPUTS_JOIN}`,
   })) {
     validateDeliveryRecoveryRow(row);
     recoveryRows += 1;
