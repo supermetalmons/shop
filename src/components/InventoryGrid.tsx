@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import type { InventoryItem, InventoryPreviewVideo } from '../types';
 import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import { getFrontendDrop } from '../config/deployment';
@@ -9,6 +9,7 @@ import { playMutedAutoplayVideo } from '../lib/autoplayVideo';
 import { useNearViewport } from '../hooks/useNearViewport';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { ColorSchemeImage, colorSchemeBackgroundImageStyle } from './ColorSchemeImage';
+import { INVENTORY_WINDOW_THRESHOLD, InventoryScrollAnchor, renderInventoryRows, useInventoryWindow } from './inventoryWindow';
 import { MediaWithFallback } from './MediaWithFallback';
 import {
   createMobileTapCandidate,
@@ -22,6 +23,8 @@ import {
 
 type InventoryGridSharedProps = {
   items: InventoryItem[];
+  scrollScope?: string;
+  header?: { title: string; actions?: ReactNode; notice?: ReactNode };
   itemClassName?: string;
   className?: string;
   pendingRevealIds?: Set<string>;
@@ -30,6 +33,7 @@ type InventoryGridSharedProps = {
   onReveal?: (id: string, rect: DOMRect) => void;
   onViewItem?: (item: InventoryItem, rect: DOMRect) => void;
   canRevealItem?: (item: InventoryItem) => boolean;
+  revealSourceId?: string;
   revealLoadingId?: string | null;
   revealDisabled?: boolean;
   emptyStateVisibility?: 'visible' | 'hidden' | 'none';
@@ -64,127 +68,42 @@ type SuppressedMobileClick = {
 
 type InventoryInteractionMode = 'select' | 'reveal' | 'view' | null;
 
-type InventoryInteractionContext = {
+type InventoryState = Pick<InventoryGridProps,
+  'interactionMode' | 'pendingRevealIds' | 'busyItemIds' | 'displayOnlyIds' | 'onReveal' |
+  'onViewItem' | 'canRevealItem' | 'revealLoadingId' | 'revealDisabled'> & {
   selected: Set<string>;
-  interactionMode?: InventoryGridProps['interactionMode'];
-  pendingRevealIds?: Set<string>;
-  busyItemIds?: ReadonlySet<string>;
-  displayOnlyIds?: ReadonlySet<string>;
-  onReveal?: InventoryGridProps['onReveal'];
-  onViewItem?: InventoryGridProps['onViewItem'];
-  canRevealItem?: InventoryGridProps['canRevealItem'];
-  revealLoadingId?: string | null;
-  revealDisabled?: boolean;
-};
-
-type InventoryActivationContext = {
   onToggle: (id: string) => void;
-  onReveal?: InventoryGridProps['onReveal'];
-  onViewItem?: InventoryGridProps['onViewItem'];
-};
-
-type InventoryTouchState = InventoryInteractionContext & InventoryActivationContext & {
-  itemsById: Map<string, InventoryItem>;
-};
-
-type InventoryInteractionState = {
-  mode: InventoryInteractionMode;
-  isReceipt: boolean;
-  isPendingReveal: boolean;
-  canSelect: boolean;
-  isSelected: boolean;
-  revealEnabled: boolean;
-  viewEnabled: boolean;
-  canInteract: boolean;
+  itemAt: (id: string) => InventoryItem | undefined;
 };
 
 const EMPTY_INVENTORY_SELECTION = new Set<string>();
 const noopInventoryToggle = () => undefined;
 
-function getInventoryItemInteraction(
-  item: InventoryItem,
-  {
-    selected,
-    interactionMode = 'default',
-    pendingRevealIds,
-    busyItemIds,
-    displayOnlyIds,
-    onReveal,
-    onViewItem,
-    canRevealItem,
-    revealLoadingId,
-    revealDisabled,
-  }: InventoryInteractionContext,
-): InventoryInteractionState {
-  const isReceipt = item.kind === 'certificate';
-  const isPendingReveal = pendingRevealIds?.has(item.id) ?? false;
-  const isPendingLocal = item.status === 'pending';
-  if (busyItemIds?.has(item.id) || displayOnlyIds?.has(item.id)) {
-    return {
-      mode: null,
-      isReceipt,
-      isPendingReveal,
-      canSelect: false,
-      isSelected: false,
-      revealEnabled: false,
-      viewEnabled: false,
-      canInteract: false,
-    };
+function inventoryInteraction(item: InventoryItem, state: InventoryState): InventoryInteractionMode {
+  if (state.busyItemIds?.has(item.id) || state.displayOnlyIds?.has(item.id)) return null;
+  if (state.interactionMode !== 'view-only') {
+    const pending = state.pendingRevealIds?.has(item.id);
+    if (item.kind !== 'certificate' && !pending && item.status !== 'pending') return 'select';
+    if (pending && state.onReveal && !state.selected.size && !state.revealDisabled &&
+      state.revealLoadingId !== item.id && (!state.canRevealItem || state.canRevealItem(item))) return 'reveal';
   }
-  if (interactionMode === 'view-only') {
-    const viewEnabled = Boolean(onViewItem);
-    return {
-      mode: viewEnabled ? 'view' : null,
-      isReceipt,
-      isPendingReveal,
-      canSelect: false,
-      isSelected: false,
-      revealEnabled: false,
-      viewEnabled,
-      canInteract: viewEnabled,
-    };
-  }
-  const canSelect = !isReceipt && !isPendingReveal && !isPendingLocal;
-  const isSelected = canSelect ? selected.has(item.id) : false;
-  const canReveal = Boolean(isPendingReveal && onReveal && (canRevealItem ? canRevealItem(item) : true));
-  const isRevealing = revealLoadingId === item.id;
-  const revealEnabled = canReveal && selected.size === 0 && !revealDisabled && !isRevealing;
-  const viewEnabled = Boolean(!canSelect && !revealEnabled && onViewItem);
-  const mode = canSelect ? 'select' : revealEnabled ? 'reveal' : viewEnabled ? 'view' : null;
-
-  return {
-    mode,
-    isReceipt,
-    isPendingReveal,
-    canSelect,
-    isSelected,
-    revealEnabled,
-    viewEnabled,
-    canInteract: mode !== null,
-  };
+  return state.onViewItem ? 'view' : null;
 }
 
-function activateInventoryItem(
-  item: InventoryItem,
-  interaction: InventoryInteractionState,
-  target: HTMLElement,
-  { onToggle, onReveal, onViewItem }: InventoryActivationContext,
-): boolean {
-  if (interaction.mode === 'select') {
-    onToggle(item.id);
-    return true;
+function activateInventoryItem(item: InventoryItem, target: HTMLElement, state: InventoryState): boolean {
+  switch (inventoryInteraction(item, state)) {
+    case 'select':
+      state.onToggle(item.id);
+      return true;
+    case 'reveal':
+      state.onReveal?.(item.id, getInventoryRevealRect(target));
+      return true;
+    case 'view':
+      state.onViewItem?.(item, getInventoryRevealRect(target));
+      return true;
+    case null:
+      return false;
   }
-  if (interaction.mode === 'reveal') {
-    if (!onReveal) return false;
-    onReveal(item.id, getInventoryRevealRect(target));
-    return true;
-  }
-  if (interaction.mode === 'view') {
-    if (!onViewItem) return false;
-    onViewItem(item, getInventoryRevealRect(target));
-    return true;
-  }
-  return false;
 }
 
 type InventoryVideoMediaProps = {
@@ -418,8 +337,97 @@ function InventoryMedia({
   return <InventoryImageWithFallback dropId={item.dropId} src={item.image} alt={item.name} imageDimensions={item.imageDimensions} />;
 }
 
+type InventoryTileProps = {
+  item: InventoryItem;
+  mode: InventoryInteractionMode;
+  isSelected: boolean;
+  isPendingReveal: boolean;
+  isBusy: boolean;
+  itemClassName?: string;
+  figureMediaMode: InventoryGridSharedProps['figureMediaMode'];
+  onActivate: (item: InventoryItem, target: HTMLElement, click?: MouseEvent<HTMLElement>) => void;
+};
+
+const InventoryTile = memo(function InventoryTile({
+  item, mode, isSelected, isPendingReveal, isBusy, itemClassName, figureMediaMode, onActivate,
+}: InventoryTileProps) {
+  const isReceipt = item.kind === 'certificate';
+  const canSelect = mode === 'select';
+  const revealEnabled = mode === 'reveal';
+  const viewEnabled = mode === 'view';
+  const canInteract = mode !== null;
+  const hasFooter = Boolean(item.assignedDudes?.length);
+  const receipt = isReceipt ? dropPolicy(item.dropId).certificates : undefined;
+  const media = item.kind === 'dude' ? dropPolicy(item.dropId).figures : receipt;
+  const sizeLabel = isSelected
+    ? dropMintSelectionLabel(getFrontendDrop(item.dropId), item.boxId ?? item.dudeId)
+    : '';
+  const contents = !isPendingReveal && item.assignedDudes?.length
+    ? `Contains ${dropAssetCount(getFrontendDrop(item.dropId), 'figure', item.assignedDudes.length)}`
+    : '';
+  return (
+    <article
+      data-inventory-id={item.id}
+      style={receipt?.inventoryAspectRatio ? { '--receipt-aspect': receipt.inventoryAspectRatio } as CSSProperties : undefined}
+      className={[
+        'inventory__item',
+        item.kind === 'box' ? 'inventory__item--box' : '',
+        canSelect ? 'inventory__item--selectable' : '',
+        revealEnabled ? 'inventory__item--revealable' : '',
+        viewEnabled ? 'inventory__item--viewable' : '',
+        isSelected ? 'inventory__item--selected' : '',
+        hasFooter ? 'inventory__item--hasFooter' : '',
+        isPendingReveal ? 'inventory__item--pending' : '',
+        isBusy ? 'inventory__item--busy' : '',
+        isReceipt ? 'inventory__item--receipt' : '',
+        media?.inventoryClass,
+        itemClassName || '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onClick={canInteract ? event => onActivate(item, event.currentTarget, event) : undefined}
+      role={canInteract ? 'button' : undefined}
+      tabIndex={canInteract ? 0 : undefined}
+      draggable={false}
+      onDragStart={(evt) => evt.preventDefault()}
+      aria-pressed={canSelect ? isSelected : undefined}
+      aria-busy={isBusy || undefined}
+      aria-disabled={isBusy || undefined}
+      aria-label={viewEnabled ? `View ${item.name}` : item.name}
+      aria-description={[sizeLabel && `Size ${sizeLabel}`, contents].filter(Boolean).join(', ') || undefined}
+      onKeyDown={
+        canInteract
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onActivate(item, e.currentTarget);
+              }
+            }
+          : undefined
+      }
+    >
+      <div className="inventory__media">
+        <InventoryMedia item={item} figureMediaMode={figureMediaMode} />
+      </div>
+      {isBusy ? <div className="inventory__activity" aria-hidden="true"><span /></div> : null}
+      {sizeLabel && isSelected ? (
+        <span className="inventory__size-badge" aria-label={`Size ${sizeLabel}`}>
+          {sizeLabel}
+        </span>
+      ) : null}
+      {hasFooter ? (
+        <div className="inventory__body">
+          {contents && <p className="muted">{contents}</p>}
+        </div>
+      ) : null}
+    </article>
+  );
+});
+
 export function InventoryGrid({
   items,
+  scrollScope,
+  header,
   selected = EMPTY_INVENTORY_SELECTION,
   onToggle = noopInventoryToggle,
   interactionMode = 'default',
@@ -431,49 +439,48 @@ export function InventoryGrid({
   onReveal,
   onViewItem,
   canRevealItem,
+  revealSourceId,
   revealLoadingId,
   revealDisabled,
   emptyStateVisibility = 'visible',
   emptyStateContent = 'No items yet.',
   figureMediaMode = 'background',
 }: InventoryGridProps) {
+  const gridId = useId();
   const gridRef = useRef<HTMLDivElement | null>(null);
   const tapCandidateRef = useRef<InventoryTapCandidate | null>(null);
   const suppressedMobileClickRef = useRef<SuppressedMobileClick | null>(null);
-  const itemsById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
-  const touchStateRef = useRef<InventoryTouchState>({
-    itemsById,
-    selected,
-    interactionMode,
-    onToggle,
-    pendingRevealIds,
-    busyItemIds,
-    displayOnlyIds,
-    onReveal,
-    onViewItem,
-    canRevealItem,
-    revealLoadingId,
-    revealDisabled,
-  });
-  useLayoutEffect(() => {
-    touchStateRef.current = {
-      itemsById,
-      selected,
-      interactionMode,
-      onToggle,
-      pendingRevealIds,
-      busyItemIds,
-      displayOnlyIds,
-      onReveal,
-      onViewItem,
-      canRevealItem,
-      revealLoadingId,
-      revealDisabled,
-    };
-  });
+  const indexes = useMemo(() => new Map(items.map((item, index) => [item.id, index])), [items]);
+  const [focusedId, setFocusedId] = useState<string>();
+  const [showAll, setShowAll] = useState(false);
+  const hasItems = items.length > 0;
+  if (!hasItems && showAll) setShowAll(false);
+  const range = useInventoryWindow(gridRef, items, showAll, indexes);
+  const state: InventoryState = {
+    itemAt: id => items[indexes.get(id) ?? -1],
+    selected, interactionMode, onToggle, pendingRevealIds, busyItemIds, displayOnlyIds,
+    onReveal, onViewItem, canRevealItem, revealLoadingId, revealDisabled,
+  };
+  const stateRef = useRef(state);
+  useLayoutEffect(() => { stateRef.current = state; });
+
+  const onActivate = useCallback((item: InventoryItem, target: HTMLElement, click?: MouseEvent<HTMLElement>) => {
+    const suppressed = suppressedMobileClickRef.current;
+    if (click && suppressed) {
+      if (suppressed.expiresAt <= Date.now()) {
+        suppressedMobileClickRef.current = null;
+      } else if (suppressed.itemId === item.id) {
+        click.preventDefault();
+        click.stopPropagation();
+        suppressedMobileClickRef.current = null;
+        return;
+      }
+    }
+    activateInventoryItem(item, target, stateRef.current);
+  }, []);
 
   useEffect(() => {
-    if (!isMobileBrowser()) return undefined;
+    if (!hasItems || !isMobileBrowser()) return undefined;
 
     const handleDocumentTouchStart = (event: globalThis.TouchEvent) => {
       tapCandidateRef.current = null;
@@ -483,12 +490,9 @@ export function InventoryGrid({
       if (!itemElement || !gridElement.contains(itemElement)) return;
 
       const itemId = itemElement.dataset.inventoryId;
-      const touchState = touchStateRef.current;
-      const item = itemId ? touchState.itemsById.get(itemId) : undefined;
-      if (!item) return;
-
-      const interaction = getInventoryItemInteraction(item, touchState);
-      if (!interaction.canInteract) return;
+      const touchState = stateRef.current;
+      const item = itemId ? touchState.itemAt(itemId) : undefined;
+      if (!item || !inventoryInteraction(item, touchState)) return;
       const touch = event.changedTouches.item(0);
       if (!touch || event.touches.length !== 1) return;
       tapCandidateRef.current = {
@@ -515,11 +519,10 @@ export function InventoryGrid({
 
       const gridElement = gridRef.current;
       if (!gridElement || !gridElement.contains(candidate.target)) return;
-      const touchState = touchStateRef.current;
-      const item = touchState.itemsById.get(candidate.itemId);
+      const touchState = stateRef.current;
+      const item = touchState.itemAt(candidate.itemId);
       if (!item) return;
-      const interaction = getInventoryItemInteraction(item, touchState);
-      if (activateInventoryItem(item, interaction, candidate.target, touchState)) {
+      if (activateInventoryItem(item, candidate.target, touchState)) {
         suppressedMobileClickRef.current = {
           itemId: candidate.itemId,
           expiresAt: Date.now() + 700,
@@ -544,135 +547,63 @@ export function InventoryGrid({
       document.removeEventListener('touchend', handleDocumentTouchEnd);
       document.removeEventListener('touchcancel', handleDocumentTouchCancel);
     };
-  }, []);
+  }, [hasItems]);
 
-  if (!items.length) {
-    if (emptyStateVisibility === 'none') return null;
-    const isHidden = emptyStateVisibility === 'hidden';
-    return (
-      <div className={`muted small${isHidden ? ' empty-state--hidden' : ''}`} aria-hidden={isHidden}>
-        {emptyStateContent}
-      </div>
-    );
-  }
-
-  const gridClassName = ['inventory', className].filter(Boolean).join(' ');
-
-  return (
-    <div ref={gridRef} className={gridClassName}>
-      {items.map((item) => {
-        const interaction = getInventoryItemInteraction(item, {
-          selected,
-          interactionMode,
-          pendingRevealIds,
-          busyItemIds,
-          displayOnlyIds,
-          onReveal,
-          onViewItem,
-          canRevealItem,
-          revealLoadingId,
-          revealDisabled,
-        });
-        const {
-          isReceipt,
-          isPendingReveal,
-          canSelect,
-          isSelected,
-          revealEnabled,
-          viewEnabled,
-          canInteract,
-        } = interaction;
-        const hasFooter = Boolean(item.assignedDudes?.length);
-        const isBusy = busyItemIds?.has(item.id) ?? false;
-        const media = item.kind === 'dude' ? dropPolicy(item.dropId).figures
-          : isReceipt ? dropPolicy(item.dropId).certificates : undefined;
-        const sizeLabel = isSelected
-          ? dropMintSelectionLabel(getFrontendDrop(item.dropId), item.boxId ?? item.dudeId)
-          : '';
-        const handleActivate = (target: HTMLElement) => {
-          activateInventoryItem(item, interaction, target, {
-            onToggle,
-            onReveal,
-            onViewItem,
-          });
-        };
-        const handleClick = canInteract
-          ? (evt: MouseEvent<HTMLElement>) => {
-              const suppressedClick = suppressedMobileClickRef.current;
-              if (suppressedClick) {
-                if (suppressedClick.expiresAt <= Date.now()) {
-                  suppressedMobileClickRef.current = null;
-                } else if (suppressedClick.itemId === item.id) {
-                  evt.preventDefault();
-                  evt.stopPropagation();
-                  suppressedMobileClickRef.current = null;
-                  return;
-                }
-              }
-              handleActivate(evt.currentTarget);
-            }
-          : undefined;
-        return (
-          <article
-            key={item.id}
-            data-inventory-id={item.id}
-            className={[
-              'inventory__item',
-              item.kind === 'box' ? 'inventory__item--box' : '',
-              canSelect ? 'inventory__item--selectable' : '',
-              revealEnabled ? 'inventory__item--revealable' : '',
-              viewEnabled ? 'inventory__item--viewable' : '',
-              isSelected ? 'inventory__item--selected' : '',
-              hasFooter ? 'inventory__item--hasFooter' : '',
-              isPendingReveal ? 'inventory__item--pending' : '',
-              isBusy ? 'inventory__item--busy' : '',
-              isReceipt ? 'inventory__item--receipt' : '',
-              media?.inventoryClass,
-              itemClassName || '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            onClick={handleClick}
-            role={canInteract ? 'button' : undefined}
-            tabIndex={canInteract ? 0 : undefined}
-            draggable={false}
-            onDragStart={(evt) => evt.preventDefault()}
-            aria-pressed={canSelect ? isSelected : undefined}
-            aria-busy={isBusy || undefined}
-            aria-disabled={isBusy || undefined}
-            aria-label={isBusy ? item.name : viewEnabled ? `View ${item.name}` : undefined}
-            onKeyDown={
-              canSelect || revealEnabled || viewEnabled
-                ? (e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleActivate(e.currentTarget as HTMLElement);
-                    }
-                  }
-                : undefined
-            }
-          >
-            <div className="inventory__media">
-              <InventoryMedia item={item} figureMediaMode={figureMediaMode} />
-            </div>
-            {isBusy ? <div className="inventory__activity" aria-hidden="true"><span /></div> : null}
-            {sizeLabel && isSelected ? (
-              <span className="inventory__size-badge" aria-label={`Size ${sizeLabel}`}>
-                {sizeLabel}
-              </span>
-            ) : null}
-            {hasFooter ? (
-              <div className="inventory__body">
-                {!isPendingReveal && item.assignedDudes?.length ? (
-                  <p className="muted">
-                    Contains {dropAssetCount(getFrontendDrop(item.dropId), 'figure', item.assignedDudes.length)}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </article>
-        );
-      })}
+  const toggle = items.length > INVENTORY_WINDOW_THRESHOLD && (
+    <button type="button" className="link small inventory-list-toggle" aria-controls={gridId}
+      aria-label={showAll ? 'Show fewer items' : `Show all ${items.length} items`}
+      aria-expanded={showAll} onClick={() => setShowAll(current => !current)}>
+      {showAll ? 'Show fewer' : 'Show all'}
+    </button>
+  );
+  const heading = header ? (
+    <div className="app-section__head inventory-heading">
+      <div className="app-section__title">{header.title}</div>
+      <div className="app-section__actions">{header.actions}{toggle}</div>
     </div>
+  ) : toggle;
+
+  const renderTile = (index: number) => {
+    const item = items[index];
+    const mode = inventoryInteraction(item, state);
+    return (
+      <InventoryTile key={item.id} item={item} mode={mode} isSelected={mode === 'select' && selected.has(item.id)}
+        isPendingReveal={pendingRevealIds?.has(item.id) ?? false} isBusy={busyItemIds?.has(item.id) ?? false}
+        itemClassName={itemClassName} figureMediaMode={figureMediaMode} onActivate={onActivate} />
+    );
+  };
+  const selectedId = selected.size === 1 ? selected.values().next().value : undefined;
+  const indexOf = (id?: string) => id === undefined ? undefined : indexes.get(id);
+  const renderItems = () => {
+    if (!range) return items.map((_, index) => renderTile(index));
+    if ('retainedIds' in range) {
+      return range.retainedIds.map(id => {
+        const index = indexes.get(id);
+        return index === undefined ? null : renderTile(index);
+      });
+    }
+    return renderInventoryRows(
+      range, items.length, indexOf(focusedId), [indexOf(selectedId), indexOf(revealSourceId)],
+      index => inventoryInteraction(items[index], state) !== null, renderTile,
+    );
+  };
+  const gridClassName = ['inventory', className].filter(Boolean).join(' ');
+  const isHidden = emptyStateVisibility === 'hidden';
+  return (
+    <>
+      {heading}
+      {header?.notice}
+      {hasItems ? (
+        <InventoryScrollAnchor gridRef={gridRef} indexes={indexes} range={range} scope={scrollScope}>
+          <div id={gridId} ref={gridRef} className={gridClassName} onFocus={event => setFocusedId(event.target.dataset.inventoryId)}>
+            {renderItems()}
+          </div>
+        </InventoryScrollAnchor>
+      ) : emptyStateVisibility !== 'none' && (
+        <div className={`muted small${isHidden ? ' empty-state--hidden' : ''}`} aria-hidden={isHidden}>
+          {emptyStateContent}
+        </div>
+      )}
+    </>
   );
 }

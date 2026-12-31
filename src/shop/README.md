@@ -113,6 +113,12 @@ Compose purchase queries before Stripe recovery, then resolve the account owner 
 
 The [inventory query](../lib/inventoryQuery.ts) loads one JSON result for the selected networks. Every Mi Note card uses the same inventory, viewing and shipping paths. Startup discards retired checkout markers and recovery records.
 
+For collections over 64 items, [InventoryGrid](../components/InventoryGrid.tsx) initially renders visible rows with a two-row buffer. **Show all** makes every item available to screen-reader navigation and button lists. **Show fewer items** restores windowing. Each inventory and receipt grid keeps its own choice until it empties or unmounts. Selection and reconciliation always use the complete inventory.
+
+The [grid window](../components/inventoryWindow.tsx) keeps keyboard tab stops, a single selected item and the active reveal source mounted. During a refresh, it preserves the position of a focused tile that remains in the inventory and was visible below the fixed header. Tiles fully covered by the header are excluded. Once the grid reaches the header, the fallback uses the median movement of the remaining visible tiles so a single reordered item cannot pull the page away from its neighbors. Changing `shopPath` discards any pending grid adjustment so [route navigation](../hooks/useHomePageScrollRestoration.ts) controls the scroll position.
+
+The grid reads column widths and the row gap from CSS. Set `certificates.inventoryAspectRatio` to the receipt width divided by its height. Tiles default to square, and skipped rows reserve the height of their tallest tile.
+
 Visible Solana wallets refresh idle inventory and pending boxes every five minutes and immediately on focus. Actions, invalidations and changes to completed results restore the 45-second inventory or 20-second pending-box cadence for two minutes. Each wallet and query type retains its own deadline across mainnet and devnet routes. The two routes keep separate inventory caches. Unresolved mint hints, pending boxes and failed reads keep their respective fast cadence.
 
 The [inventory query](../hooks/useInventory.ts) owns one refresh schedule. Call `watchInventoryChanges()` in an effect and return its cleanup while waiting for local mints or revealed figures. The first watcher requests an immediate refresh. React Query checks every three seconds while the page is visible until the last watcher leaves. An open reveal suspends the local mint and figure checks.

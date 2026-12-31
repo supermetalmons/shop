@@ -123,6 +123,7 @@ export type DropFamilyPolicy = {
   };
   certificates?: {
     inventoryClass?: string;
+    inventoryAspectRatio?: number;
     inventoryImageBaseUrl?: string;
     inventoryImageUrl?: string;
     boxInventoryImageBaseUrl?: string;
@@ -144,6 +145,7 @@ const familyPolicies: Partial<Record<DropFamily, DropFamilyPolicy>> = {
     },
     certificates: {
       inventoryClass: 'inventory__item--receipt-drifella-shirt',
+      inventoryAspectRatio: 932 / 1006,
       boxInventoryImageBaseUrl: DRIFELLA_SHIRT_RECEIPT_IMAGE_BASE_URL,
       boxInventoryMedia: { strategy: 'direct' },
     },

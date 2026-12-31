@@ -1065,6 +1065,40 @@ test('the combined inventory previews page one and preserves selection when late
   assert.deepEqual(cursors, [null, 'next']);
 });
 
+test('a viewer returns to its original tile when a 60-item preview grows to 120 items', async t => {
+  const artworks = Array.from({ length: 120 }, (_, index) => ({
+    ...item(String(index + 1), 'artwork'), name: `Artwork #${index + 1}`, revealStatus: 'revealed' as const,
+  }));
+  const nextPage = deferred<void>();
+  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+    if (!cursor) return { items: artworks.slice(0, 60), nextCursor: 'next', observedBlock: 10 };
+    await nextPage.promise;
+    return { items: artworks.slice(60), nextCursor: null, observedBlock: 10 };
+  });
+  const view = page();
+  const tiles = () => view.container.querySelectorAll<HTMLElement>('[data-inventory-id]');
+  await waitFor(() => assert.equal(tiles().length, 60));
+  const grid = view.container.querySelector<HTMLElement>('.inventory')!;
+  grid.style.gridTemplateColumns = '200px 200px 200px 200px';
+  const source = tiles()[8];
+  source.querySelector('img')!.getBoundingClientRect = () => new window.DOMRect(10, 400, 180, 180);
+  fireEvent.click(source);
+  fireEvent.click(view.getByRole('button', { name: 'View' }));
+  const dialog = view.getByRole('dialog', { name: 'Artwork #9 viewer' });
+  assert.equal(source.style.visibility, 'hidden');
+
+  await act(async () => nextPage.resolve());
+  await waitFor(() => assert.ok(!view.queryByText('Loading more…')));
+  assert.ok(tiles().length < 60);
+  assert.ok(source.isConnected && tiles()[8] === source);
+  assert.equal(source.style.visibility, 'hidden');
+  fireEvent.click(dialog.querySelector('.reveal-overlay__backdrop')!);
+  assert.equal(source.style.visibility, 'hidden');
+  fireEvent.transitionEnd(dialog.querySelector('.reveal-overlay__frame')!, { propertyName: 'transform' });
+  assert.equal(dialog.isConnected, false);
+  assert.equal(source.style.visibility, '');
+});
+
 for (const cause of ['503', 'catalog change', 'permanent error'] as const) {
   test(`inventory selection during recovery from a second-page ${cause}`, async t => {
     const nextPage = deferred<void>();

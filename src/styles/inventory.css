@@ -1,3 +1,17 @@
+.app-section__head.inventory-heading {
+  align-items: center;
+  min-height: 24px;
+}
+
+.inventory-list-toggle {
+  min-height: 24px;
+  border-radius: var(--radius-sm);
+}
+
+.inventory-list-toggle:focus-visible {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+}
+
 .inventory {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
@@ -161,6 +175,7 @@
 }
 
 .inventory__item--receipt {
+  aspect-ratio: var(--receipt-aspect, 1);
   border-radius: 0;
 }
 
@@ -171,12 +186,8 @@
   height: 88%;
 }
 
-.inventory__item--receipt-drifella-shirt {
-  aspect-ratio: 932 / 1006;
-}
-
 .inventory__item--receipt-drifella-shirt .inventory__image {
-  aspect-ratio: 932 / 1006;
+  aspect-ratio: var(--receipt-aspect);
   height: auto;
   max-height: 88%;
 }

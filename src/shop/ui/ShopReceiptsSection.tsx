@@ -1,30 +1,33 @@
 import { InventoryGrid } from '../../components/InventoryGrid';
 import { loadClaimForm } from '../../components/ShopForms';
-import {
-  InventoryItem
-} from '../../types';
+import type { InventoryItem } from '../../types';
 
 type ShopReceiptsSectionProps = {
+  scrollScope?: string;
   onEnterCode: () => void;
   receiptsContentVisible: boolean;
   receiptItems: InventoryItem[];
+  revealSourceId?: string;
   selected: Set<string>;
   toggleSelected: (id: string) => void;
   openReceiptImageViewer: (item: InventoryItem, rect: DOMRect) => void;
 };
 export function ShopReceiptsSection({
+  scrollScope,
   onEnterCode,
   receiptsContentVisible,
   receiptItems,
+  revealSourceId,
   selected,
   toggleSelected,
   openReceiptImageViewer,
 }: ShopReceiptsSectionProps) {
   return (<section className="app-section receipts-section">
-    <div className="app-section__head receipts-section__head">
-      <div className="app-section__title">Receipts</div>
-      <div className="app-section__actions">
-        <button
+    <InventoryGrid
+      scrollScope={scrollScope}
+      header={{
+        title: 'Receipts',
+        actions: <button
           type="button"
           className="receipts-section__code-button"
           onPointerEnter={loadClaimForm}
@@ -32,18 +35,16 @@ export function ShopReceiptsSection({
           onClick={onEnterCode}
         >
           Enter code
-        </button>
-      </div>
-    </div>
-    {receiptsContentVisible ? (
-      <InventoryGrid
-        items={receiptItems}
-        selected={selected}
-        onToggle={toggleSelected}
-        onViewItem={openReceiptImageViewer}
-        className="inventory--receipts"
-        emptyStateContent="No receipts yet."
-      />
-    ) : null}
+        </button>,
+      }}
+      items={receiptsContentVisible ? receiptItems : []}
+      revealSourceId={revealSourceId}
+      selected={selected}
+      onToggle={toggleSelected}
+      onViewItem={openReceiptImageViewer}
+      className="inventory--receipts"
+      emptyStateVisibility={receiptsContentVisible ? 'visible' : 'none'}
+      emptyStateContent="No receipts yet."
+    />
   </section>);
 }

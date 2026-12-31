@@ -156,20 +156,212 @@ test('the catalog works before the entry script arrives and hydrates in place wh
   assert.equal(sessions, 1);
 });
 
+function packInventory(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: 'pack-' + i, dropId: 'card_nft_2', name: 'Pack ' + (i + 1), boxId: String(i + 1), kind: 'box',
+  }));
+}
+
+async function openPackInventory(page: Page, count: number, path = '/card_nft_2') {
+  const wallet = '36VASLSKLFD2KokjXG7V28veZvXEsyHRKefLonPaAKzv';
+  await page.route(origin + '/api/profile/state', route => route.fulfill({ json: {
+    responseMode: 'profile-state', sessionWallet: wallet, profile: { status: 'ready', value: { wallet } },
+    shipments: { status: 'ready', value: [] }, nextCursor: null,
+  } }));
+  const items = packInventory(count);
+  await page.route('https://api.mons.shop/inventory', route => route.fulfill({ json: { ok: true, items } }));
+  await page.route('https://api.mons.shop/pending-open-boxes', route => route.fulfill({ json: { ok: true, items: [] } }));
+  await page.goto(origin + path);
+  return items;
+}
+
+test('keyboard navigation continues from the focused pack when a refresh starts windowing', async t => {
+  const { page } = await shopPage(t);
+  const items = await openPackInventory(page, 60);
+  const tiles = page.locator('.inventory-section [data-inventory-id]');
+  const focused = await tiles.nth(40).elementHandle();
+  const gridTop = () => page.locator('.inventory-section .inventory')
+    .evaluate(grid => grid.getBoundingClientRect().top + window.scrollY);
+  const initialTop = await gridTop();
+  const nextId = await tiles.nth(41).getAttribute('data-inventory-id');
+  await focused.focus();
+  items.push(...packInventory(120).slice(items.length));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await tiles.nth(59).waitFor({ state: 'detached' });
+  assert.ok(Math.abs(await gridTop() - initialTop) < 1);
+  assert.ok(await focused.evaluate(tile => tile === document.activeElement));
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-inventory-id')), nextId);
+});
+
+test('keyboard users can expose every pack to assistive technology and return to windowed inventory', async t => {
+  const { page } = await shopPage(t);
+  await openPackInventory(page, 300);
+  const grid = page.locator('.inventory-section .inventory');
+  const show = page.getByRole('button', { name: 'Show all 300 items', exact: true });
+  const hide = page.getByRole('button', { name: 'Show fewer items', exact: true });
+  await show.press('Space');
+  assert.ok(await hide.evaluate(button => button instanceof HTMLButtonElement && button === document.activeElement));
+  assert.equal(await hide.getAttribute('aria-expanded'), 'true');
+  assert.equal(await hide.getAttribute('aria-controls'), await grid.evaluate(element => element.id));
+  assert.equal((await grid.ariaSnapshot()).match(/button "Pack \d+"/g)?.length, 300);
+  await page.keyboard.press('Tab');
+  assert.ok(await grid.getByRole('button', { name: 'Pack 1', exact: true }).evaluate(pack => pack === document.activeElement));
+  const middle = grid.getByRole('button', { name: 'Pack 151', exact: true });
+  await middle.press('Space');
+  assert.equal(await middle.getAttribute('aria-pressed'), 'true');
+  await hide.press('Enter');
+  assert.equal(await show.getAttribute('aria-expanded'), 'false');
+  assert.ok(await show.evaluate(button => button === document.activeElement));
+  assert.ok(await grid.getByRole('button').count() < 80);
+  assert.equal(await middle.getAttribute('aria-pressed'), 'true');
+});
+
+async function visiblePack(page: Page, position = 0) {
+  const id = await page.waitForFunction(index => {
+    const headerBottom = document.querySelector('header.top--fixed')!.getBoundingClientRect().bottom;
+    return Array.from(document.querySelectorAll<HTMLElement>('.inventory-section [data-inventory-id]')).filter(element => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return top > headerBottom && bottom < innerHeight - 100;
+    })[index]?.dataset.inventoryId;
+  }, position);
+  return page.locator(`[data-inventory-id="${await id.jsonValue()}"]`);
+}
+
+async function middlePack(page: Page, grid: Locator) {
+  await grid.evaluate(grid => {
+    const { top, height } = grid.getBoundingClientRect();
+    window.scrollBy(0, top + height / 2);
+  });
+  return visiblePack(page);
+}
+
 for (const mobile of [false, true]) {
+  test(`keyboard navigation from a scrolled inventory opens the product at the top on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    await openPackInventory(page, 300, '/');
+    const grid = page.locator('.inventory-section .inventory');
+    await grid.locator('[data-inventory-id]').first().waitFor();
+    const link = page.locator('.drops-panel__tile[href="/card_nft_2"]');
+    await link.focus();
+    await middlePack(page, grid);
+    assert.ok(await link.evaluate(tile => tile === document.activeElement));
+    await page.keyboard.press('Enter');
+    await page.locator('.mint-panel__drop-name').filter({ hasText: 'Card NFT 2' }).waitFor();
+    const top = await page.evaluate(() => new Promise<number>(resolve => requestAnimationFrame(() => resolve(window.scrollY))));
+    assert.equal(top, 0);
+  });
+
+  test(`inventory refresh keeps an unfocused pack in place after prepends on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    const items = await openPackInventory(page, 300);
+    const grid = page.locator('.inventory-section .inventory');
+    await grid.locator('[data-inventory-id]').first().waitFor();
+    const pack = await middlePack(page, grid);
+    const top = () => pack.evaluate(tile => tile.getBoundingClientRect().top);
+    const before = await top();
+    assert.equal(await grid.locator(':focus').count(), 0);
+    items.unshift(...packInventory(360).slice(300));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await grid.locator('[data-inventory-id="pack-300"]').waitFor();
+    assert.ok(Math.abs(await top() - before) <= 1);
+  });
+
+  test(`inventory refresh keeps second-row focus when the grid starts behind the fixed header on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    const items = await openPackInventory(page, 300);
+    const grid = page.locator('.inventory-section .inventory');
+    await grid.evaluate(element => element.scrollIntoView({ block: 'start' }));
+    const pack = await visiblePack(page);
+    await pack.focus();
+    assert.equal(await grid.evaluate(element => element.getBoundingClientRect().top), 0);
+    const top = () => pack.evaluate(tile => tile.getBoundingClientRect().top);
+    const before = await top();
+    items.unshift(...packInventory(360).slice(300));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await grid.locator('[data-inventory-id="pack-300"]').waitFor();
+    assert.ok(await pack.evaluate(tile => tile === document.activeElement));
+    assert.ok(Math.abs(await top() - before) <= 1);
+  });
+
+  test(`inventory refresh ignores focus behind the fixed header when a pack moves to the end on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    const items = await openPackInventory(page, 300);
+    const grid = page.locator('.inventory-section .inventory');
+    const moved = await middlePack(page, grid);
+    await moved.focus();
+    const headerBottom = await page.locator('header.top--fixed').evaluate(header => header.getBoundingClientRect().bottom);
+    await moved.evaluate((tile, edge) => window.scrollBy(0, tile.getBoundingClientRect().bottom - edge / 2), headerBottom);
+    const bottom = await moved.evaluate(tile => tile.getBoundingClientRect().bottom);
+    assert.ok(bottom > 0 && bottom < headerBottom);
+    assert.ok(await moved.evaluate(tile => tile === document.activeElement));
+    const neighbor = await visiblePack(page, 1);
+    const top = () => neighbor.evaluate(tile => tile.getBoundingClientRect().top);
+    const before = await top();
+    const id = await moved.getAttribute('data-inventory-id');
+    items.push(...items.splice(items.findIndex(item => item.id === id), 1));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await grid.locator(`[data-inventory-id="${id}"]:last-child`).waitFor();
+    assert.equal(await neighbor.count(), 1);
+    assert.ok(Math.abs(await top() - before) <= 1);
+  });
+
+  for (const focused of [false, true]) {
+    test(`inventory refresh keeps the ${focused ? 'focused' : 'unfocused'} neighbor in view when a pack moves to the end on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+      const { page } = await shopPage(t, mobile);
+      const items = await openPackInventory(page, 300);
+      const grid = page.locator('.inventory-section .inventory');
+      await grid.locator('[data-inventory-id]').first().waitFor();
+      const moved = await middlePack(page, grid);
+      await moved.evaluate(tile => window.scrollBy(0, tile.getBoundingClientRect().top - 72));
+      const id = await moved.getAttribute('data-inventory-id');
+      const index = items.findIndex(item => item.id === id);
+      const columns = await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length);
+      const neighbor = grid.locator(`[data-inventory-id="${items[index + (focused ? columns : 1)].id}"]`);
+      if (focused) {
+        await moved.focus();
+        for (let i = 0; i < columns; i++) await page.keyboard.press('Tab');
+      }
+      const top = () => neighbor.evaluate(tile => tile.getBoundingClientRect().top);
+      const before = await top();
+      assert.equal(await neighbor.evaluate(tile => tile === document.activeElement), focused);
+      items.push(...items.splice(index, 1));
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await grid.locator(`[data-inventory-id="${id}"]:last-child`).waitFor();
+      assert.equal(await neighbor.count(), 1);
+      assert.ok(Math.abs(await top() - before) <= 1);
+      assert.equal(await neighbor.evaluate(tile => tile === document.activeElement), focused);
+    });
+  }
+
+  test(`large inventory preserves scroll height and selection on ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const { page } = await shopPage(t, mobile);
+    await openPackInventory(page, 300);
+    const grid = page.locator('.inventory-section .inventory');
+    const tiles = grid.locator('[data-inventory-id]');
+    await tiles.first().waitFor();
+    const height = await grid.evaluate(grid => {
+      const style = getComputedStyle(grid);
+      const widths = style.gridTemplateColumns.split(' ').map(parseFloat);
+      const gap = parseFloat(style.rowGap);
+      return Math.ceil(300 / widths.length) * (Math.max(...widths) + gap) - gap;
+    });
+    assert.ok(Math.abs(await grid.evaluate(grid => grid.getBoundingClientRect().height) - height) < 1);
+    assert.ok(await tiles.count() < 80);
+    const tile = await middlePack(page, grid);
+    if (mobile) await tile.tap();
+    else await tile.click();
+    await page.locator('.selection-panel--inventory').waitFor();
+    await grid.evaluate(grid => grid.scrollIntoView({ block: 'end' }));
+    await visiblePack(page);
+    assert.ok(await tiles.count() < 80);
+    assert.equal(await tile.getAttribute('aria-pressed'), 'true');
+    assert.ok(Math.abs(await grid.evaluate(grid => grid.getBoundingClientRect().height) - height) < 1);
+  });
+
   test(`Solana inventory keeps one selection bar across product navigation on ${mobile ? 'mobile' : 'desktop'}`, async t => {
     const { page } = await shopPage(t, mobile);
-    const wallet = '36VASLSKLFD2KokjXG7V28veZvXEsyHRKefLonPaAKzv';
-    await page.route(origin + '/api/profile/state', route => route.fulfill({ json: {
-      responseMode: 'profile-state', sessionWallet: wallet, profile: { status: 'ready', value: { wallet } },
-      shipments: { status: 'ready', value: [] }, nextCursor: null,
-    } }));
-    const items = Array.from({ length: 6 }, (_, i) => ({
-      id: 'pack-' + i, dropId: 'card_nft_2', name: 'Pack ' + (i + 1), boxId: String(i + 1), kind: 'box',
-    }));
-    await page.route('https://api.mons.shop/inventory', route => route.fulfill({ json: { ok: true, items } }));
-    await page.route('https://api.mons.shop/pending-open-boxes', route => route.fulfill({ json: { ok: true, items: [] } }));
-    await page.goto(origin + '/card_nft_2');
+    const items = await openPackInventory(page, 6);
     const bar = page.locator('.selection-panel--inventory');
     const activate = (tile: Locator) => mobile ? tile.tap() : tile.click();
     const pack = (id: string) => page.locator(`[data-inventory-id="${id}"]`);

@@ -186,14 +186,16 @@ export default function Ethereum111kPage({
         onQuantityChange={setQuantity} onMint={() => { model.clearError(); (relicMode ? relicAction.claim : mintAction.mint)(); }} />
     </div>
     <section className="app-section inventory-section" aria-label="Combined inventory">
-      <div className="app-section__head">
-        <div className="app-section__title">Inventory</div>
-        {previewItems && <span className="muted small" role="status">Loading more…</span>}
-      </div>
-      {inventoryFailed && <div className="muted small" role="status">
-        Couldn’t load inventory. <button type="button" className="link small" onClick={() => { void inventoryQuery.refetch({ cancelRefetch: false }); }}>Retry</button>
-      </div>}
       <InventoryGrid items={inventory.items} selected={selected} onToggle={select} busyItemIds={inventory.busyItemIds}
+        scrollScope={solana.scrollScope}
+        header={{
+          title: 'Inventory',
+          actions: previewItems && <span className="muted small" role="status">Loading more…</span>,
+          notice: inventoryFailed && <div className="muted small" role="status">
+            Couldn’t load inventory. <button type="button" className="link small" onClick={() => { void inventoryQuery.refetch({ cancelRefetch: false }); }}>Retry</button>
+          </div>,
+        }}
+        revealSourceId={presentation.overlay?.items[0]?.id ?? solana.revealSourceId}
         pendingRevealIds={solana.pendingRevealIds} onReveal={solana.onReveal}
         canRevealItem={item => !isEthereumInventoryView(item) && solana.canOpenBoxesForDropId(item.dropId)}
         onViewItem={view} revealLoadingId={solana.revealLoading} revealDisabled={externalBusy || suspended} figureMediaMode="image"

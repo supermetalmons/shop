@@ -38,6 +38,7 @@ export default function App({ route, suspended = false, headerActionsHost }: App
   const xLink = <ShopHeaderXLink interactive />;
 
   const productInventory = {
+    scrollScope: route.shopPath,
     inventoryItems: inventory.inventoryItems,
     inventoryInitialResponseReady: inventory.inventoryInitialResponseReady,
     inventoryEmptyStateVisibility: inventory.inventoryEmptyStateVisibility,
@@ -50,6 +51,7 @@ export default function App({ route, suspended = false, headerActionsHost }: App
       if (item) void handlers.openPendingReveal(item, rect);
     },
     revealLoading: reveal.revealLoading,
+    revealSourceId: reveal.revealOverlay?.id,
     revealDisabled: walletActionBusy || Boolean(reveal.revealLoading || reveal.startOpenLoading || reveal.revealOverlay),
   };
   const deliveryOrders = isDmxSalePage
@@ -116,8 +118,10 @@ export default function App({ route, suspended = false, headerActionsHost }: App
       {!isDmxSalePage && shipmentContent}
       {(!isDmxSalePage || inventory.receiptItems.length > 0) && (
         <ShopReceiptsSection
+          scrollScope={route.shopPath}
           onEnterCode={() => { if (!blockViewerModeAction()) modals.openClaim(); }}
           receiptsContentVisible={shipments.receiptsContentVisible}
+          revealSourceId={reveal.revealOverlay?.id}
           receiptItems={inventory.receiptItems} selected={selection.selected}
           toggleSelected={productInventory.toggleSelected} openReceiptImageViewer={reveal.openReceiptImageViewer}
         />

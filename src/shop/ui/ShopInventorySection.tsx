@@ -2,6 +2,7 @@ import { InventoryGrid } from '../../components/InventoryGrid';
 import type { InventoryItem } from '../../types';
 
 type ShopInventorySectionProps = {
+  scrollScope?: string;
   inventoryItems: InventoryItem[];
   displayOnlyIds?: ReadonlySet<string>;
   selected: Set<string>;
@@ -10,6 +11,7 @@ type ShopInventorySectionProps = {
   canOpenBoxesForDropId: (dropId?: string) => boolean;
   onReveal: (id: string, rect: DOMRect) => void;
   revealLoading: string | null;
+  revealSourceId?: string;
   revealDisabled: boolean;
   inventoryEmptyStateVisibility: 'visible' | 'hidden';
 };
@@ -17,6 +19,7 @@ type ShopInventorySectionProps = {
 export type ShopProductInventory = ShopInventorySectionProps & { inventoryInitialResponseReady: boolean };
 
 export function ShopInventorySection({
+  scrollScope,
   inventoryItems,
   displayOnlyIds,
   selected,
@@ -25,14 +28,14 @@ export function ShopInventorySection({
   canOpenBoxesForDropId,
   onReveal,
   revealLoading,
+  revealSourceId,
   revealDisabled,
   inventoryEmptyStateVisibility,
 }: ShopInventorySectionProps) {
   return (<section className="app-section inventory-section">
-    <div className="app-section__head">
-      <div className="app-section__title">Inventory</div>
-    </div>
     <InventoryGrid
+      scrollScope={scrollScope}
+      header={{ title: 'Inventory' }}
       items={inventoryItems}
       selected={selected}
       displayOnlyIds={displayOnlyIds}
@@ -41,6 +44,7 @@ export function ShopInventorySection({
       canRevealItem={(item) => canOpenBoxesForDropId(item.dropId)}
       onReveal={onReveal}
       revealLoadingId={revealLoading}
+      revealSourceId={revealSourceId}
       revealDisabled={revealDisabled}
       emptyStateVisibility={inventoryEmptyStateVisibility}
     />
