@@ -21,6 +21,7 @@ const files = {
   '111k-catalog-v17': replayInputs,
   '111k-catalog-v18': [...replayInputs, 'manifest.json.gz'],
   '111k-mainnet-duplicate-correction-2026-11-19': ['definition.json', 'duplicate-painting-groups.csv.gz'],
+  '111k-mainnet-v1': ['deployment-closed.json'],
   '111k-mainnet-v1/rare-crate-2026-11-12': ['116666.json', 'journal.json'],
   '111k-relic-images-2026-11-11': ['preflight.json'],
   '111k-relic-names-2026-11-11': ['verification.json'],

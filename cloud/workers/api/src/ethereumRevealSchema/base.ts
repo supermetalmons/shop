@@ -4,6 +4,8 @@ import { REVEAL_ENRICHMENT_SCHEMA } from './enrichment.js';
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), deployment_json TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS reveal_migrations (name TEXT PRIMARY KEY)`,
+  `CREATE TABLE IF NOT EXISTS reveal_recovery_migration (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT NOT NULL,
+    cursor TEXT NOT NULL DEFAULT '',row_key TEXT,offset INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS pools (category TEXT PRIMARY KEY CHECK(category IN ('egg','painting','video','3d','animated','html')),
     total INTEGER NOT NULL, seeded INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 0,
     CHECK(available >= 0 AND available <= seeded AND seeded <= total))`,
@@ -72,7 +74,16 @@ const SCHEMA = [
 
 export function initializeRevealBaseSchemaV1(sql: RevealSql, transaction: <T>(action: () => T) => T): void {
   transaction(() => {
+    const existing = sql.exec(`SELECT 1 FROM sqlite_schema WHERE type='table'
+      AND name IN ('settings','transactions','reveal_recovery_migration') LIMIT 1`).toArray().length;
     for (const statement of SCHEMA) sql.exec(statement);
+    if (!existing) {
+      sql.exec("INSERT INTO reveal_recovery_migration(id,phase) VALUES(1,'ready')");
+      sql.exec("INSERT INTO reveal_migrations(name) VALUES('reveal-recovery-lifecycle-v1')");
+    } else if (!sql.exec(`SELECT 1 FROM reveal_recovery_migration WHERE id=1 AND phase='ready'
+      AND EXISTS(SELECT 1 FROM reveal_migrations WHERE name='reveal-recovery-lifecycle-v1')`).toArray().length) {
+      throw new Error('Reveal recovery upgrade incomplete. Finish it with a migration-capable Worker.');
+    }
     const columns = new Set(sql.exec<{ name: string }>('PRAGMA table_info(transactions)').toArray().map(row => row.name));
     for (const [name, definition] of [['tracking_generation', 'INTEGER NOT NULL DEFAULT 0'],
       ['receipt_seen', 'INTEGER NOT NULL DEFAULT 0'], ['failure_json', 'TEXT'], ['incarnation', "TEXT NOT NULL DEFAULT ''"],

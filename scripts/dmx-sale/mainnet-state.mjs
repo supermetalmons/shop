@@ -8,7 +8,7 @@ import {mainnet} from 'viem/chains';
 import deployments from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
 import {DMX_MAINNET_CLAIM_FENCE_IDS} from '../../shared/ethereum/dmxMainnetClaimFence.ts';
 import {loadD1Credentials} from '../shared/d1MaintenanceRunner.ts';
-import {root} from './controller-build.mjs';
+import {root} from './deployment.mjs';
 
 export {root};
 export const collection = deployments.collection.contractAddress;

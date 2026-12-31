@@ -123,7 +123,7 @@ to an existing Chromium executable.
 
 Keep tests that invoke Foundry in `tests/ethereum/`. Routine tests can run without
 Foundry. Both `npm run test:ethereum` and `npm run check:all` run the integration
-suites after the Solidity checks. To run the local deployment, DMX binding, Tarot
+suites after the Solidity checks. To run the local deployment, Tarot
 credential rebinding, and receipt redemption tests independently, put `forge`,
 `anvil`, and `cast` on your `PATH`. Install Solidity 0.8.38 locally because Forge
 builds offline. From the repository root, install the [contract dependencies](onchain/ethereum/README.md#check)

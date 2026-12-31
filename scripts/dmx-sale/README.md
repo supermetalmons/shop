@@ -4,7 +4,7 @@ See [V3 operations](./V3.md) for ETH tier edits and verification of the complete
 [design document](./V3_PLAN.md) explains the inventory and recovery rules.
 
 For the Sepolia V2 controller and walletless Stripe purchases, use the
-[replacement runbook](./REPLACEMENT.md) and
+[Sepolia operations guide](./REPLACEMENT.md) and
 [current release evidence](../../releases/dmx-sale-sepolia-v2/README.md).
 The replacement preserves the existing collection and original physical-card
 claim links. Paid allocations reactivate only their assigned links after finality.
@@ -38,7 +38,7 @@ proceeds remain in place. Use the V2 runbook for current operations.
 Keep the public sale reservation list when retiring the v3 collection. The API signing fence pins the original collection address and checks that list against its recorded digest.
 
 Keep the original private journal at `.operations/dmx-sale-sepolia-v1/`.
-The [V2 replacement](./REPLACEMENT.md) checks its credential baseline,
+The [V2 verifier](./REPLACEMENT.md#verify-the-completed-handoff) checks its credential baseline,
 including paid activations. Inspect collection issuance with
 `npm run dmx-sale:preflight`. Use `npm run dmx-sale:credentials -- check`
 to verify the credential set and `npm run dmx-sale:credentials -- readiness`

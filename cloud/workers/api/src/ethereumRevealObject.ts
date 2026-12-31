@@ -73,7 +73,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
   private readonly scans = new Map<string, { claim: RevealScanClaim; promise: Promise<void> }>();
   private readonly overflow = new Map<string, Promise<boolean>>();
   private readonly receiptWaiters = new Map<string, Set<() => void>>();
-  private migrationRun: Promise<void> | null = null;
   private publicationRun: Promise<void> | null = null;
   private ownerEnrichmentRun: Promise<void> | null = null;
   private readonly enrichmentLanes = new Set<Promise<void>>();
@@ -501,7 +500,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
         if (!tasks.length) {
           tasks.push(...[...this.scans.values(), ...this.receipts.values()].map(value => value.promise));
           tasks.push(...this.overflow.values());
-          if (this.migrationRun) tasks.push(this.migrationRun);
         }
         if (!tasks.length || !await this.withinBudget(Promise.race(tasks), deadline)) break;
       }
@@ -678,7 +676,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
   private async verifyAtCapacity(deployment: EthereumRevealDeployment, hash: string, deadline: number): Promise<boolean> {
     let work = this.overflow.get(hash);
     if (!work) {
-      if (!this.store.migrationReady() || Date.now() >= deadline) return false;
+      if (Date.now() >= deadline) return false;
       const claim = this.store.claimOverflow(hash, Date.now(), deadline);
       if (!claim) return false;
       work = (async () => {
@@ -777,19 +775,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
 
   private async startBackground(deployment: EthereumRevealDeployment, preferredHash?: string, tokenIds?: string[]): Promise<void> {
     if (!await this.canContinue(deployment)) return;
-    if (!this.store.migrationReady()) {
-      if (!this.migrationRun) {
-        this.migrationRun = Promise.resolve().then(async () => {
-          if (!await this.canContinue(deployment)) return;
-          this.store.migrateChunk(Date.now(), 128);
-          await this.arm();
-        }).finally(async () => {
-          this.migrationRun = null;
-          if (await this.canContinue(deployment).catch(() => false) && this.store.migrationReady()) this.pump(deployment, preferredHash, tokenIds);
-        });
-        this.ctx.waitUntil(this.migrationRun);
-      }
-    } else this.pump(deployment, preferredHash, tokenIds);
+    this.pump(deployment, preferredHash, tokenIds);
     this.ctx.waitUntil(this.runPublications(deployment));
     this.ctx.waitUntil(this.runOwnerEnrichment(deployment));
   }
@@ -830,7 +816,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
   }
 
   private pump(deployment: EthereumRevealDeployment, preferredHash?: string, tokenIds?: string[]): void {
-    if (this.retiring || !this.store.migrationReady()) return;
+    if (this.retiring) return;
     for (let dispatched = 0; dispatched < 64; dispatched++) {
       const dispatch = this.store.dispatchState(Date.now());
       if (dispatch.inFlight >= dispatch.limit || dispatch.pauseUntilMs > Date.now()) break;
@@ -1183,7 +1169,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
         const tasks: Promise<unknown>[] = [...this.receipts.values(), ...this.scans.values()].map(entry => entry.promise);
         tasks.push(...this.overflow.values());
         if (this.alarmUpdate) tasks.push(this.alarmUpdate);
-        if (this.migrationRun) tasks.push(this.migrationRun);
         if (this.publicationRun) tasks.push(this.publicationRun);
         if (this.ownerEnrichmentRun) tasks.push(this.ownerEnrichmentRun);
         tasks.push(...this.enrichmentLanes);

@@ -321,7 +321,7 @@ function fundingFixture(journal = memoryJournal(), nonce = 20) {
       status: '0x1', from: address, to: recipient, gasUsed: '0x5208', effectiveGasPrice: '0x' + BigInt(sent.step.gasPrice).toString(16)} : null,
   };
   const options = {client, journal, profile: {address: recipient}, fundingAdmin: address,
-    replacementPrepared: () => false,
+    nonceReserved: () => false,
     sign: async step => {
       ++signCount;
       return account.signTransaction({type: 'legacy', chainId: 11155111, nonce: step.nonce, to: step.to,
@@ -362,7 +362,7 @@ test('resuming a funding predecessor uses its original signed bytes under a late
   const signed = fixture.journal.record('funding-signed');
   const purchase = memoryJournal(), release = memoryJournal();
   purchase.save('purchase', {chainId:11155111, admin, nonce:signed.step.nonce + 1, block:80, blockHash:'0x'+(80).toString(16).padStart(64,'0')});
-  const options = {...fixture.options, replacementPrepared: (nonce, resumingSigned) =>
+  const options = {...fixture.options, nonceReserved: (nonce, resumingSigned) =>
     releaseReservesNonce(fixture.options.client, nonce, {release, purchase, resumingSigned})};
   assert.equal((await fundAllocator(options)).pendingFinality, true);
   fixture.finalize();
@@ -374,16 +374,16 @@ test('resuming a funding predecessor uses its original signed bytes under a late
 test('a finalized prefunded operator needs no administrator transaction', async () => {
   const fixture = fundingFixture();
   fixture.prefunded();
-  fixture.options.replacementPrepared = () => true;
+  fixture.options.nonceReserved = () => true;
   assert.equal((await fundAllocator(fixture.options)).alreadyFunded, true);
   assert.equal((await fundAllocator(fixture.options)).funded, true);
   assert.deepEqual(fixture.counts(), {signCount: 0, broadcastCount: 0});
 });
 
-test('new funding is refused after replacement nonces are frozen', async () => {
+test('new funding is refused when the administrator nonce is reserved', async () => {
   const fixture = fundingFixture();
-  fixture.options.replacementPrepared = () => true;
-  await assert.rejects(fundAllocator(fixture.options), /before freezing replacement/);
+  fixture.options.nonceReserved = () => true;
+  await assert.rejects(fundAllocator(fixture.options), /nonce is reserved/);
   assert.equal(fixture.journal.has('funding-signed'), false);
   assert.deepEqual(fixture.counts(), {signCount: 0, broadcastCount: 0});
 });
@@ -572,7 +572,7 @@ test('an intervening deposit reduces the unsigned amount without losing the orig
 for (const [finalized, latest] of [[100n, 80n], [80n, 102n]]) {
   test(`one view at target defers funding without occupying the sender nonce (finalized=${finalized}, latest=${latest})`, async () => {
     const fixture = movingBalanceFixture(finalized, latest);
-    fixture.options.replacementPrepared = () => true;
+    fixture.options.nonceReserved = () => true;
     const result = await fundAllocator(fixture.options);
     assert.equal(result.funded, false);
     assert.equal(result.pendingFinality, true);
@@ -582,7 +582,7 @@ for (const [finalized, latest] of [[100n, 80n], [80n, 102n]]) {
     assert.deepEqual(fixture.counts(), {signCount: 0, broadcastCount: 0});
     fixture.balances.finalized = 90n;
     fixture.balances.latest = 91n;
-    fixture.options.replacementPrepared = () => false;
+    fixture.options.nonceReserved = () => false;
     await fundAllocator(fixture.options);
     assert.equal(fixture.journal.record('funding-signed').step.value, '9');
   });

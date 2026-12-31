@@ -6,9 +6,8 @@ import { verifyTarotMedia } from './media.ts';
 import { assertExistingTarotCredentialPin, assertTarotDeploymentActive, createTarotClaimLinks, loadTarotClaimLinks,
   privateDirectory, provisionTarotCredentials, readTarotCredentials, recordVerifiedTarotCredentials } from './claimLinks.ts';
 import { rebindTarotCredentials } from './rebind.ts';
-import { bindMainnetCredentials, createMainnetClaimLinks, loadMainnetBindingRelease, loadMainnetClaimLinks, mainnetBindingConfiguration,
-  mainnetBindingRpc, mainnetCredentialFingerprint,
-  stageMainnetCredentials, verifyMainnetCredentials } from './mainnetClaims.ts';
+import binding from '../../releases/dmx-mainnet-v1/credential-binding.json' with { type: 'json' };
+import { restoreMainnetClaimCsv } from './mainnetClaims.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { dmxMetadataManifestSha256, generateDmxMetadata, readDmxMetadataManifest } from './metadata.ts';
 import { publishDmxMetadata, updateDmxMetadata, verifyDmxMetadata } from './metadataPublication.ts';
@@ -17,15 +16,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export async function runTarotOperations(argv: string[]) {
   const { values, positionals, tokens } = parseArgs({ args: argv, allowPositionals: true, tokens: true,
-    options: { directory: { type: 'string' }, contract: { type: 'string' }, 'deployment-block': { type: 'string' },
-      'deployment-transaction': { type: 'string' }, 'source-directory': { type: 'string' }, 'source-pin': { type: 'string' }, 'target-pin': { type: 'string' },
+    options: { directory: { type: 'string' }, contract: { type: 'string' },
+      'source-directory': { type: 'string' }, 'source-pin': { type: 'string' }, 'target-pin': { type: 'string' },
       'deployment-directory': { type: 'string' }, 'previous-manifest': { type: 'string' } } });
   const options = tokens.filter(token => token.kind === 'option').map(token => token.name);
   const command = positionals[0];
   if (positionals.length !== 1 || new Set(options).size !== options.length ||
     !['verify-media', 'links', 'rebind', 'provision', 'verify-codes', 'metadata-generate', 'metadata-publish', 'metadata-update', 'metadata-verify',
-      'mainnet-links', 'mainnet-provision', 'mainnet-verify', 'mainnet-bind'].includes(command)) {
-    throw new Error('Use verify-media|metadata-generate|metadata-publish|metadata-update|metadata-verify|links|rebind|provision|verify-codes|mainnet-links|mainnet-provision|mainnet-verify|mainnet-bind [--directory PATH] [--previous-manifest PATH for metadata-update] [--contract ADDRESS for links or mainnet-bind] [--source-directory PATH --source-pin PATH --deployment-directory PATH for rebind] [--deployment-block BLOCK --deployment-transaction HASH --deployment-directory PATH for mainnet-bind].');
+      'mainnet-links'].includes(command)) {
+    throw new Error('Use verify-media|metadata-generate|metadata-publish|metadata-update|metadata-verify|links|rebind|provision|verify-codes|mainnet-links [--directory PATH] [--previous-manifest PATH for metadata-update] [--contract ADDRESS for links] [--source-directory PATH --source-pin PATH --deployment-directory PATH for rebind].');
   }
   if (values['target-pin'] !== undefined && (!values['target-pin'].trim() || !['rebind', 'provision', 'verify-codes'].includes(command))) {
     throw new Error('--target-pin is only allowed for rebind, provision and verify-codes.');
@@ -59,12 +58,10 @@ export async function runTarotOperations(argv: string[]) {
   if (command === 'rebind' && !values['deployment-directory']?.trim()) {
     throw new Error('rebind requires --source-directory, --source-pin, and --deployment-directory.');
   }
-  if (!['rebind', 'mainnet-bind'].includes(command) && values['deployment-directory'] !== undefined) {
-    throw new Error('--deployment-directory is only allowed for rebind or mainnet-bind.');
+  if (command !== 'rebind' && values['deployment-directory'] !== undefined) {
+    throw new Error('--deployment-directory is only allowed for rebind.');
   }
-  if (command !== 'links' && command !== 'mainnet-bind' && values.contract !== undefined) throw new Error('--contract is only allowed for links or mainnet-bind.');
-  if (command !== 'mainnet-bind' && values['deployment-block'] !== undefined) throw new Error('--deployment-block is only allowed for mainnet-bind.');
-  if (command !== 'mainnet-bind' && values['deployment-transaction'] !== undefined) throw new Error('--deployment-transaction is only allowed for mainnet-bind.');
+  if (command !== 'links' && values.contract !== undefined) throw new Error('--contract is only allowed for links.');
   if (command === 'verify-media') {
     if (options.length) throw new Error('verify-media does not accept credential options.');
     return verifyTarotMedia();
@@ -75,39 +72,13 @@ export async function runTarotOperations(argv: string[]) {
       sourcePin: resolve(root, values['source-pin']!), targetPin, deploymentDirectory: resolve(root, values['deployment-directory']!),
       directory: resolve(root, values.directory || '.operations/dmx-sepolia-v3') }, createD1MaintenanceRunner('ops'));
   }
-  if (command.startsWith('mainnet-')) {
-    const binding = command === 'mainnet-bind'
-      ? mainnetBindingConfiguration(values.contract, values['deployment-block'], values['deployment-transaction']) : null;
-    if (binding && !values['deployment-directory']?.trim()) {
-      throw new Error('Mainnet binding requires --deployment-directory for the approved frozen collection release.');
-    }
-    const deploymentDirectory = binding ? resolve(root, values['deployment-directory']!) : null;
-    const rpc = binding ? mainnetBindingRpc() : null;
-    if (!binding && values.contract !== undefined) throw new Error('Mainnet staging must not bind a contract.');
+  if (command === 'mainnet-links') {
     const directory = resolve(root, values.directory || '.operations/dmx-mainnet-v1');
-    privateDirectory(directory, root);
-    const locks = [resolve(directory, 'claim-links.lock'),
-      ...(deploymentDirectory ? [resolve(deploymentDirectory, 'operation.lock')] : [])].sort();
-    const locked = async <T>(index: number, work: () => Promise<T>): Promise<T> => index === locks.length
-      ? work() : withMetadataLock(locks[index], () => locked(index + 1, work));
-    return locked(0, async () => {
-      const release = deploymentDirectory ? await loadMainnetBindingRelease(deploymentDirectory) : null;
-      const manifest = command === 'mainnet-links'
-        ? createMainnetClaimLinks(directory, root) : loadMainnetClaimLinks(directory, root);
-      const fingerprint = mainnetCredentialFingerprint(manifest);
-      const files = { privateManifest: resolve(directory, 'claim-links.private.json'),
-        csv: resolve(directory, 'claim-links.private.csv') };
-      if (command === 'mainnet-links') return { operation: command, chainId: 1, batchId: manifest.batchId,
-        credentialCount: manifest.links.length, credentialSetSha256: fingerprint,
-        status: 'local', contractAddress: null, verified: false, ...files };
-      loadD1Credentials(root);
-      const database = createD1MaintenanceRunner('ops');
-      const verified = binding && rpc && release ? await bindMainnetCredentials(manifest, database, binding, release, rpc)
-        : command === 'mainnet-provision' ? stageMainnetCredentials(manifest, database) : verifyMainnetCredentials(manifest, database);
-      if (mainnetCredentialFingerprint(loadMainnetClaimLinks(directory, root)) !== fingerprint) {
-        throw new Error('Private mainnet files changed during provisioning.');
-      }
-      return { operation: command, ...verified, ...files };
+    privateDirectory(directory, root, 'existing');
+    return withMetadataLock(resolve(directory, 'claim-links.lock'), async () => {
+      const manifest = restoreMainnetClaimCsv(directory, root, binding.credentialSetSha256);
+      return { operation: command, chainId: 1, credentialCount: manifest.links.length,
+        credentialSetSha256: binding.credentialSetSha256, csv: resolve(directory, 'claim-links.private.csv') };
     });
   }
   const directory = resolve(root, values.directory || '.operations/dmx-sepolia-v3');

@@ -114,11 +114,13 @@ test('the signing challenge commits to the exact NFT, recipient, network, wallet
 });
 
 test('wallet inventory continues through empty pages after a user transfers all items on a page', async t => {
-  const pages: unknown[] = [{ wallet, collection, assets: [], nextCursor: 17 }, { wallet, collection, assets: [card, receipt], nextCursor: null }];
+  const cursor = { collection, tokenId: 5 };
+  const pages: unknown[] = [{ wallet, collection, assets: [], nextCursor: cursor }, { wallet, collection, assets: [card, receipt], nextCursor: null }];
   const post = t.mock.method(globalThis, 'fetch', async () => Response.json(pages.shift()));
   const result = await passkeyApi.inventory(wallet, new AbortController().signal);
   assert.deepEqual(result.assets, [card, receipt]);
-  assert.deepEqual(JSON.parse((post.mock.calls[1].arguments as unknown as [string, RequestInit])[1].body as string), { cursor: 17 });
+  assert.deepEqual(JSON.parse((post.mock.calls[1].arguments as unknown as [string, RequestInit])[1].body as string),
+    { allCollections: true, expectedWallet: wallet.address, cursor });
 });
 
 for (const cancel of [false, true]) test(`inventory keeps the same wallet and cursor during a rate-limit pause (cancel=${cancel})`, async t => {
@@ -212,16 +214,10 @@ test('a transfer requiring sponsor intervention remains trackable', async t => {
   assert.ok(!view.queryByRole('button', { name: 'Retry submission' }));
 });
 
-test('wallet can read a legacy API response and an unscoped fallback cannot delete a ticket', async t => {
-  const unsupported = () => Response.json({ error: { code: 'invalid-argument' } }, { status: 400 });
-  const remaining = [unsupported(), Response.json({ wallet, collection, assets: [{ kind: 'card', tokenId: 6 }], nextCursor: null }),
-    unsupported(), Response.json({ error: { code: 'not-found', details: { kind: 'passkey-transfer-not-found' } } }, { status: 404 })];
-  const post = t.mock.method(globalThis, 'fetch', async () => remaining.shift()!);
-  const signal = new AbortController().signal;
-  const held = await passkeyApi.inventory(wallet, signal);
-  assert.deepEqual(held.assets, [card]);
-  assert.deepEqual(JSON.parse((post.mock.calls[1].arguments as unknown as [string, RequestInit])[1].body as string), {});
-  await assert.rejects(passkeyApi.status(challengeId, wallet, signal), { status: 404, kind: undefined });
+test('an invalid cursor cannot switch inventory to a single collection', async t => {
+  const post = t.mock.method(globalThis, 'fetch', async () => Response.json({ wallet, collection, assets: [], nextCursor: 17 }));
+  await assert.rejects(passkeyApi.inventory(wallet, new AbortController().signal), /verify the wallet response/);
+  assert.equal(post.mock.callCount(), 1);
 });
 
 test('an explicitly identified historical holding remains available while there is no current collection', async t => {
@@ -878,17 +874,24 @@ test('an existing passkey provisions its mainnet wallet only after an explicit a
   assert.ok(view.getByText('Ethereum Mainnet'));
 });
 
-test('mainnet wallet requests never retry against the legacy Sepolia API contract', async t => {
-  const mainnet={...wallet,chainId:1 as const};
-  const post=t.mock.method(globalThis,'fetch',async()=>Response.json({error:{code:'invalid-argument',message:'Unsupported version'}},{status:400}));
-  const signal=new AbortController().signal;
-  for(const call of [()=>passkeyApi.inventory(mainnet,signal),()=>passkeyApi.status(challengeId,mainnet,signal),
-    ()=>passkeyApi.submit(challengeId,{} as AuthenticationResponseJSON,mainnet,signal)]) {
+for (const chainId of [1, 11155111] as const) test(`wallet requests on chain ${chainId} keep their scope after a 400`, async t => {
+  const holder = { ...wallet, chainId };
+  const post = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { code: 'invalid-argument', message: 'Invalid request' },
+  }, { status: 400 }));
+  const signal = new AbortController().signal;
+  for (const call of [
+    () => passkeyApi.inventory(holder, signal),
+    () => passkeyApi.status(challengeId, holder, signal),
+    () => passkeyApi.submit(challengeId, {} as AuthenticationResponseJSON, holder, signal),
+  ]) {
     post.mock.resetCalls();
-    await assert.rejects(call(),/Unsupported version/);
-    assert.equal(post.mock.callCount(),1);
-    const [,init]=post.mock.calls[0].arguments as unknown as [string,RequestInit];
-    assert.equal(JSON.parse(String(init.body)).chainId,1);
+    await assert.rejects(call(), /Invalid request/);
+    assert.equal(post.mock.callCount(), 1);
+    const [, init] = post.mock.calls[0].arguments as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.expectedWallet, holder.address);
+    assert.equal(body.chainId ?? 11155111, chainId);
   }
 });
 

@@ -72,7 +72,6 @@ test('native mainnet enrichment retries across restart and preserves large trait
         async seed() {
           this.configure(deployment);
           while (!this.store.initializeChunk()) {}
-          while (!this.store.migrationReady()) this.store.migrateChunk(Date.now());
           const sql = this.ctx.storage.sql;
           this.ctx.storage.transactionSync(() => {
             sql.exec("INSERT INTO crates(crate_token_id) VALUES('111112')");

@@ -10,7 +10,7 @@ import {privateDirectory} from '../tarot/claimLinks.ts';
 import {frozenMainnetRelease, acceptedV2SourceSha256, mainnetReleaseCall} from './mainnet-release.mjs';
 import {mainnetDirectory, mainnetProvider, root, sameBlock} from './mainnet-state.mjs';
 import {mainnetCreationGasCap, readAttempts, validateMainnetRaw, verifyMainnetAttempt} from './mainnet-transactions.mjs';
-import {replacementJournal} from './replacement.mjs';
+import {replacementJournal} from './adminNonce.mjs';
 
 const sourcifyBase = 'https://sourcify.dev/server/v2';
 const etherscanBase = 'https://api.etherscan.io/v2/api';

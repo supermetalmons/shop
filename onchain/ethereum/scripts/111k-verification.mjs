@@ -193,6 +193,9 @@ async function canonicalAction(context, action, rpc, head) {
   assert.equal(BigInt(transaction.value), BigInt(entry.valueWei));
   assert.equal(BigInt(transaction.nonce), BigInt(entry.nonce));
   if (chainId === 1) {
+    assert.equal(address(receipt.from), address(context.manifest.deployer), 'Mainnet receipt sender changed');
+    assert.equal(receipt.to, null, 'Mainnet deployment receipt must record contract creation');
+    assert.equal(BigInt(transaction.type), 0n, 'Mainnet deployment must be a legacy transaction');
     assert.equal(BigInt(transaction.nonce), BigInt(context.manifest.nonce), 'Mainnet deployment nonce changed');
     for (const [field, stored] of [['gas', 'gasLimit'], ['gasPrice', 'gasPrice']]) {
       assert.equal(BigInt(transaction[field]), BigInt(context.manifest[stored]), `Mainnet deployment ${stored} changed`);
@@ -257,15 +260,29 @@ export async function verify111kCollectionURI(artifact, call) {
   return uri;
 }
 
-export async function verify111kDeployment(context, rpc, stage = 'closed') {
+export async function reconcile111kMainnetReceipt(context, rpc) {
+  assert.equal(verificationChainId(context.manifest), 1);
+  validateMainnetVerification(context.manifest, context.journal);
+  assert.equal(BigInt(await rpc('eth_chainId')), 1n, 'Verification RPC chain mismatch');
+  const head = await rpc('eth_getBlockByNumber', ['latest', false]);
+  return canonicalAction(context, 'deploy', rpc, head);
+}
+
+export async function verify111kDeployment(context, rpc, stage = 'closed', historical) {
   assert.ok(STAGES.includes(stage), 'Unknown verification stage');
   const { manifest } = context;
   const chainId = verificationChainId(manifest);
   validateMainnetVerification(manifest, context.journal);
   if (chainId === 1) assert.equal(stage, 'closed', 'Mainnet verification supports the closed stage only');
   assert.equal(BigInt(await rpc('eth_chainId')), BigInt(chainId), 'Verification RPC chain mismatch');
-  const snapshot = await rpc('eth_getBlockByNumber', ['latest', false]);
+  if (historical) assert.equal(chainId, 1, 'Only mainnet has a fixed historical snapshot');
+  const tag = historical ? '0x' + historical.snapshotBlock.toString(16) : 'latest';
+  const snapshot = await rpc('eth_getBlockByNumber', [tag, false]);
   assert.ok(snapshot && /^0x[0-9a-f]{64}$/i.test(snapshot.hash), 'Invalid verification block');
+  if (historical) {
+    assert.equal(snapshot.number, tag);
+    assert.equal(snapshot.hash, historical.snapshotBlockHash, 'Historical verification block changed');
+  }
   const actions = {};
   for (const action of STAGE_ACTIONS.slice(0, STAGES.indexOf(stage) + 1)) actions[action] = await canonicalAction(context, action, rpc, snapshot);
   const reservation = relicReservation(manifest);

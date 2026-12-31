@@ -10,7 +10,7 @@ import { DMX_GUEST_SESSION_PATH } from '../../shared/ethereum/dmxGuest.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { writeOwnershipFile } from '../shared/ownershipFile.ts';
 import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
-import { replacementJournal } from './replacement.mjs';
+import { replacementJournal } from './adminNonce.mjs';
 import { frozenInventoryCheck, replacementAddress } from './replacementSupport.mjs';
 import { admin, collection, digest, ids, provider, root } from './sepolia.mjs';
 

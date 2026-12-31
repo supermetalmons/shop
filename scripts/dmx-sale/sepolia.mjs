@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { createPublicClient, http, keccak256, parseAbi } from 'viem';
 import { sepolia } from 'viem/chains';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
-export const root = fileURLToPath(new URL('../../', import.meta.url));
+export { root } from './deployment.mjs';
 const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 export const release = readJson('../../releases/dmx-sepolia-v3/collection-deployment.json');
 export const collection = release.contractAddress;

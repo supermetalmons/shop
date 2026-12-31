@@ -12,20 +12,6 @@ export function replacementFees(step, priceWei, otherFeeWei) {
   return {...step, gasPrice: priceWei.toString(), maximumFeeWei: maximumFee.toString()};
 }
 
-export async function appendReplacement(name, attempts, replacement, otherFeeWei, journal, signPending) {
-  const existing = attempts.find(attempt => attempt.replaces === replacement.hash);
-  if (existing) {
-    assert.equal(existing.step.gasPrice, replacement.price.toString(), 'This attempt already has a different journaled replacement');
-    assert.equal(existing.hash, attempts.at(-1).hash, 'That replacement was superseded; inspect the latest signed attempt');
-    return;
-  }
-  const last = attempts.at(-1);
-  assert.equal(last.hash, replacement.hash, 'Supply the hash of the most recent signed attempt');
-  const step = replacementFees(last.step, replacement.price, otherFeeWei);
-  const candidate = await signPending(step);
-  if (candidate) journal.save(name + '-signed-' + attempts.length, {...candidate, replaces: last.hash});
-}
-
 function series(base, journal) {
   const values = [];
   for (let version = 0; ; version++) {

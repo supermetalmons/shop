@@ -78,13 +78,8 @@ async function postRequest({ path, method }: PostRoute, body: unknown, requestSi
 }
 
 export const tarotApi = {
-  async status(request: TarotStatusRequest, signal?: AbortSignal) {
-    try { return await post(tarotRoutes.status, request, signal); }
-    catch (error) {
-      if (!(error instanceof TarotApiError) || error.status !== 400 || !request.background && !request.includeFinalized) throw error;
-      const { background: _background, includeFinalized: _includeFinalized, ...legacyRequest } = request;
-      return post(tarotRoutes.status, legacyRequest, signal);
-    }
+  status(request: TarotStatusRequest, signal?: AbortSignal) {
+    return post(tarotRoutes.status, request, signal);
   },
   claim(request: TarotClaimRequest, signal?: AbortSignal) {
     return post(tarotRoutes.claim, request, signal);

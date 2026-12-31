@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createOpsTestDatabase } from '../test/d1TestDatabase.ts';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
@@ -11,13 +11,11 @@ import { dmxRedemptionReceiptTokenId, encodeDmxMintTo, encodeDmxMintToAuthorized
 import { dmxMintDigest, dmxRedemptionDigest, tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.ts';
 import { TAROT_API_PATHS, encodeTarotClaimTo, tarotChainId, tarotCodeHashInput, tarotReceiptTokenId,
   type TarotConfirmResponse, type TarotPrepareResponse, type TarotStatus } from '../../../../shared/ethereum/tarot.ts';
-import { bindMainnetCredentials, loadMainnetBindingRelease, stageMainnetCredentials,
-  type MainnetClaimLinks } from '../../../../scripts/tarot/mainnetClaims.ts';
+import { mainnetCredentialFingerprint, mainnetCredentials, type MainnetClaimLinks } from '../../../../scripts/tarot/mainnetClaims.ts';
 import { buildDmxCollectionMetadata, buildDmxMetadata, dmxMetadataBody,
   DMX_COLLECTION_METADATA_URI, DMX_METADATA_BASE_URI } from '../../../../scripts/tarot/metadata.ts';
 import { handleTarotRequest, type TarotEnvironment } from '../src/tarot.ts';
 import { d1Database } from '../test/commerceD1Harness.ts';
-import { writeTarotMainnetReleaseFixture } from './tarotReleaseFixture.ts';
 import { startAnvil } from './anvil.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -54,7 +52,6 @@ async function metadataFetch(uri: string): Promise<Response> {
 const build = spawnSync('forge', ['build', '--offline'], { cwd: project, stdio: 'inherit' });
 if (build.status !== 0) throw new Error('Contract compilation failed');
 const db = createOpsTestDatabase();
-let releaseDirectory: string | undefined;
 type Receipt = { status: string; contractAddress: string | null; blockNumber: string; blockHash: string; transactionHash: string };
 async function send(from: string, transaction: { data: string; to?: string; value?: string }): Promise<Receipt> {
   const gas = await rpc<string>('eth_estimateGas', [{ from, ...transaction }]);
@@ -129,8 +126,11 @@ try {
   if (manifest) {
     await api(TAROT_API_PATHS.status, request(1), 503);
     await api(TAROT_API_PATHS.prepare, { ...request(1), wallet }, 503);
-    const database = { query: (sql: string) => db.prepare(sql).all(), executeCommand: (sql: string) => db.exec(sql) };
-    assert.equal(stageMainnetCredentials(manifest, database).status, 'staged');
+    const { batchId, createdAtMs } = manifest;
+    db.prepare(`INSERT INTO dmx_mainnet_claim_batches VALUES (?,1,'dmx-mainnet-v1','staged',NULL,777,?,?,?,NULL)`)
+      .run(batchId, mainnetCredentialFingerprint(manifest), createdAtMs, createdAtMs);
+    const staging = db.prepare('INSERT INTO dmx_mainnet_claim_codes VALUES (?,?,?,?,NULL)');
+    for (const { tokenId, codeHash } of mainnetCredentials(manifest)) staging.run(batchId, tokenId, codeHash, createdAtMs);
     env.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS = contractAddress;
     env.ETHEREUM_TAROT_MAINNET_DEPLOYMENT_BLOCK = String(deploymentBlock);
     env.ETHEREUM_TAROT_MAINNET_ENABLED = 'true';
@@ -139,17 +139,13 @@ try {
     await api(TAROT_API_PATHS.prepare, { ...request(1), wallet }, 503);
     assert.equal(apiRpcRequests, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM dmx_mainnet_bound_claim_codes').get()?.count, 0);
-    await mkdir(resolve(root, '.cache'), { recursive: true });
-    releaseDirectory = await mkdtemp(resolve(root, '.cache/dmx-e2e-release-'));
-    await writeTarotMainnetReleaseFixture(releaseDirectory, project,
-      { ...deployment, contractAddress },
-      { ...rendererDeployment, contractAddress: rendererDeployment.contractAddress }, admin, ethereumSignerAddress(key), rpc);
-    const approvedRelease = await loadMainnetBindingRelease(releaseDirectory);
-    const bound = await bindMainnetCredentials(manifest, database,
-      { contractAddress, deploymentBlock, transactionHash: deployment.transactionHash }, approvedRelease, rpc);
-    assert.equal(bound.status, 'bound');
-    assert.equal(bound.credentialCount, 777);
-    assert.equal(bound.contractAddress, contractAddress);
+    const bound = db.prepare('INSERT INTO dmx_mainnet_bound_claim_codes VALUES (?,1,?,?,?,?,NULL)');
+    for (const { tokenId, code } of manifest.links) {
+      const hash = createHash('sha256').update(tarotCodeHashInput({ chainId: 1, contractAddress, tokenId, code })).digest('hex');
+      bound.run(batchId, contractAddress, tokenId, hash, createdAtMs);
+    }
+    db.prepare("UPDATE dmx_mainnet_claim_batches SET status='bound', contract_address=?, bound_at_ms=? WHERE batch_id=?")
+      .run(contractAddress, createdAtMs, batchId);
     assert.equal((await api<TarotStatus>(TAROT_API_PATHS.status, { tokenId: 1, code: codeFor(1) })).config.chainId, 1);
   }
   const rendererArtifact = JSON.parse(await readFile(resolve(project, 'out/DMXOffchainRenderer.sol/DMXOffchainRenderer.json'), 'utf8')) as { bytecode: { object: string } };
@@ -350,7 +346,6 @@ try {
 } finally {
   try {
     db.close();
-    if (releaseDirectory) await rm(releaseDirectory, { recursive: true, force: true });
   } finally {
     await stop();
   }

@@ -4,9 +4,9 @@ import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } from '../../../src/ethereum/confirmedInventory.ts';
 import { encodeCall } from '../../../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../shared/ethereum/protocol.ts';
-import { ETHEREUM_DROP_OPERATION_TTL, migrateEthereumDropOperation, readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from '../../../src/ethereum/dropOperations.ts';
+import { ETHEREUM_DROP_OPERATION_TTL, readEthereumDropBusy, readEthereumDropOperations, runEthereumDropRequest, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from '../../../src/ethereum/dropOperations.ts';
 import { ethereumSubmittedNonceConsumed } from '../../../src/ethereum/recovery.ts';
-import { forgetEthereumRevealJob, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob, runEthereumOperation, writeEthereumStorage } from '../../../src/ethereum/state.ts';
+import { runEthereumOperation } from '../../../src/ethereum/state.ts';
 
 let dom: ReturnType<typeof setupFrontendDom>['dom'];
 beforeEach(() => { ({ dom } = setupFrontendDom()); });
@@ -17,10 +17,6 @@ const scope = `11155111:${contract}:${owner}`;
 const hash = `0x${'a'.repeat(64)}`;
 const operation = (id = 'first', submittedAt = Date.now()): EthereumDropOperation => ({ id, scope, submittedAt, action: 'mint', kind: 'crate', quantity: 2,
   discountedQuantity: 0, sourceTokenIds: [], hash, intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.mintCrates, ['uint256'], [2]), value: '0x0' } });
-const legacyUnpack = (sourceTokenIds: string[], submittedAt = Date.now()) => ({ scope, action: 'unbox' as const, hash, submittedAt,
-  intent: { to: contract, value: '0x0', data: sourceTokenIds.length === 1
-    ? encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], sourceTokenIds)
-    : encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]'], [sourceTokenIds]) } });
 
 function installSubmissionLocks() {
   const held = new Set<string>();
@@ -228,108 +224,6 @@ test('a newer cross-tab value supersedes a failed local write and notifies subsc
   assert.equal(readEthereumDropOperations(scope)[0].quantity, 4);
   unsubscribe();
 });
-
-test('legacy unpack migration preserves sources and age, discards provisional nonces, and leaves delivery records alone', () => {
-  const submittedAt = Date.now() - 1000;
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', submittedAt, hash, nonce: '0x3', intent: {
-    to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]'], [['111112', '111113']]), value: '0x0',
-  } });
-  migrateEthereumDropOperation(scope);
-  const [migrated] = readEthereumDropOperations(scope);
-  assert.deepEqual(migrated.sourceTokenIds, ['111112', '111113']);
-  assert.equal(migrated.submittedAt, submittedAt);
-  assert.equal(migrated.nonce, undefined);
-  assert.equal(readEthereumPending(scope), null);
-  migrateEthereumDropOperation(scope);
-  assert.equal(readEthereumDropOperations(scope).length, 1);
-  writeEthereumStorage(`${scope}:pending`, { ...operation(), action: 'delivery', orderId: 123 });
-  migrateEthereumDropOperation(scope);
-  assert.equal(readEthereumPending(scope)?.action, 'delivery');
-});
-
-for (const version of ['legacy', 'v2']) for (const ids of [['111112'], ['111112', '111113']]) {
-  test(`migration preserves the ${version} reveal generation and scopes ${ids.length === 1 ? 'a single crate' : 'a batch of crates'} before clearing the legacy intent`, () => {
-    const pending = legacyUnpack(ids, Date.now() - 1000);
-    const jobSubmittedAt = pending.submittedAt - 500;
-    if (version === 'legacy') writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: jobSubmittedAt }]);
-    else rememberEthereumRevealJob(scope, hash, jobSubmittedAt);
-    const [original] = readEthereumRevealJobs(scope);
-    writeEthereumStorage(`${scope}:pending`, pending);
-    migrateEthereumDropOperation(scope);
-    const expected = [{ ...original, crateTokenIds: ids }];
-    assert.deepEqual(readEthereumRevealJobs(scope), expected);
-    assert.equal(readEthereumPending(scope), null);
-    assert.deepEqual(readEthereumDropOperations(scope)[0].sourceTokenIds, ids);
-    writeEthereumStorage(`${scope}:pending`, pending);
-    migrateEthereumDropOperation(scope);
-    migrateEthereumDropOperation(scope);
-    assert.deepEqual(readEthereumRevealJobs(scope), expected);
-    assert.equal(readEthereumDropOperations(scope).length, 1);
-  });
-}
-
-for (const version of ['legacy', 'v2']) test(`migration preserves ${version} crate IDs while closure markers are unreadable`, t => {
-  const pending = legacyUnpack(['111112', '111113']);
-  if (version === 'legacy') writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: pending.submittedAt }]);
-  else rememberEthereumRevealJob(scope, hash, pending.submittedAt);
-  const [original] = readEthereumRevealJobs(scope);
-  writeEthereumStorage(`${scope}:pending`, pending);
-  const getItem = window.Storage.prototype.getItem;
-  const blocked = t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
-    if (key.startsWith(`ethereum111k:${scope}:reveal-closed:v2:${hash}:`)) throw new Error('Storage unavailable');
-    return getItem.call(this, key);
-  });
-  migrateEthereumDropOperation(scope);
-  assert.equal(readEthereumPending(scope), null);
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
-  blocked.mock.restore();
-  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112', '111113'] }]);
-});
-
-test('a failed reveal read cannot overwrite a peer’s migrated transaction hash', t => {
-  const pending = legacyUnpack(['111112']);
-  rememberEthereumRevealJob(scope, hash, pending.submittedAt);
-  writeEthereumStorage(`${scope}:pending`, pending);
-  const getItem = window.Storage.prototype.getItem;
-  let interleaved = false;
-  t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
-    if (!interleaved && key === `ethereum111k:${scope}:reveal-job:v2:${hash}`) {
-      interleaved = true;
-      migrateEthereumDropOperation(scope);
-      throw new Error('Storage unavailable');
-    }
-    return getItem.call(this, key);
-  });
-  migrateEthereumDropOperation(scope);
-  assert.ok(interleaved);
-  assert.equal(readEthereumPending(scope), null);
-  migrateEthereumDropOperation(scope);
-  assert.deepEqual(readEthereumDropOperations(scope).map(item => item.hash), [hash]);
-});
-
-test('migration preserves the source IDs of an already scoped reveal job', () => {
-  const originalIntent = legacyUnpack(['111114'], Date.now() - 2000);
-  rememberEthereumRevealJob(scope, hash, originalIntent.submittedAt, originalIntent);
-  const original = readEthereumRevealJobs(scope);
-  writeEthereumStorage(`${scope}:pending`, legacyUnpack(['111112', '111113'], Date.now() - 1000));
-  migrateEthereumDropOperation(scope);
-  assert.deepEqual(readEthereumRevealJobs(scope), original);
-});
-
-for (const state of ['missing', 'canceled', 'completed', 'expired']) {
-  test(`migration leaves ${state} reveal tracking unchanged`, () => {
-    const submittedAt = Date.now() - (state === 'expired' ? ETHEREUM_DROP_OPERATION_TTL + 1 : 1000);
-    if (state !== 'missing') rememberEthereumRevealJob(scope, hash, submittedAt);
-    const [original] = readEthereumRevealJobs(scope);
-    if (state === 'canceled' || state === 'completed') forgetEthereumRevealJob(scope, hash, original.trackingId, state === 'completed');
-    const jobs = readEthereumRevealJobs(scope);
-    writeEthereumStorage(`${scope}:pending`, legacyUnpack(['111112'], submittedAt));
-    migrateEthereumDropOperation(scope);
-    assert.deepEqual(readEthereumRevealJobs(scope), jobs);
-    assert.equal(readEthereumPending(scope), null);
-    assert.equal(readEthereumDropOperations(scope).length, state === 'expired' ? 0 : 1);
-  });
-}
 
 test('wallet submission mutex rejects overlap and releases independently of tracked receipts', async () => {
   let release!: () => void;

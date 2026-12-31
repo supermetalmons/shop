@@ -1,6 +1,5 @@
-import * as nft from '../../shared/ethereum/nft111k.generated';
 import type { EthereumContainerKind } from '../../shared/ethereum/protocol';
-import { migrateEthereumRevealJob, readEthereumTransaction, writeEthereumStorage, type EthereumSubmission } from './state';
+import type { EthereumSubmission } from './state';
 
 import {
   flushRecoveryUpdates, queueRecoveryUpdate, readRecoveryValue, recoveryLifetime, recoveryRecords, saveRecoveryValue, wasRecoveryValueReplaced,
@@ -21,7 +20,6 @@ export type EthereumDropOperation = Omit<EthereumSubmission, 'action'> & {
 const scopePrefix = (scope: string) => `drop-operation:v1:${scope}:`;
 const eventName = 'ethereum111k-drop-operations';
 const requests = new WeakMap<Window, Map<string, string>>();
-const unverified = new WeakMap<Window, Map<string, EthereumDropOperation>>();
 const storageKey = (scope: string, id: string) => `${scopePrefix(scope)}${id}`;
 
 function valid(value: unknown, scope: string): value is EthereumDropOperation {
@@ -42,17 +40,7 @@ function valid(value: unknown, scope: string): value is EthereumDropOperation {
 export function readEthereumDropOperations(scope: string, now = Date.now(), includeExpired = false, onReadError?: () => void): EthereumDropOperation[] {
   if (typeof window === 'undefined') return [];
   const result: EthereumDropOperation[] = [];
-  let incomplete = false;
-  const records = recoveryRecords(scopePrefix(scope), () => { incomplete = true; });
-  if (incomplete) onReadError?.();
-  for (const [key, operation] of unverified.get(window) ?? []) {
-    if (operation.submittedAt + ETHEREUM_DROP_OPERATION_TTL <= now) unverified.get(window)?.delete(key);
-    else if (operation.scope === scope) {
-      if (!incomplete && records.has(key)) unverified.get(window)?.delete(key);
-      else if (!records.get(key)) records.set(key, { ...operation, hash: undefined });
-    }
-  }
-  for (const [key, value] of records) {
+  for (const [key, value] of recoveryRecords(scopePrefix(scope), onReadError)) {
     if (valid(value, scope) && storageKey(scope, value.id) === key &&
       (includeExpired || value.submittedAt + ETHEREUM_DROP_OPERATION_TTL > now)) result.push(value);
   }
@@ -130,58 +118,4 @@ export async function runEthereumDropRequest<T>(scope: string, label: string, ac
     active.delete(scope);
     notify();
   }
-}
-
-export function migrateEthereumDropOperation(scope: string, onReadError?: () => void): void {
-  let failed = false;
-  const transaction = readEthereumTransaction(scope, () => { failed = true; });
-  if (!transaction) { if (failed) onReadError?.(); return; }
-  const { hash: savedHash, awaitingHash, ...legacy } = transaction;
-  if (!['mint', 'relic-claim', 'unbox'].includes(legacy.action) || !legacy.intent) return;
-  const methods = [
-    [nft.mintCrates, 'mint', 'crate'],
-    [nft.mintCratesDiscounted, 'mint', 'crate'],
-    [nft.mintWarehouses, 'mint', 'warehouse'],
-    [nft.claimRelic, 'relic-claim', 'relic'],
-    [nft.unboxCrate, 'unbox', 'crate'],
-    [nft.unboxCrates, 'unbox', 'crate'],
-    [nft.unboxWarehouse, 'unbox', 'warehouse'],
-    [nft.unboxRelic, 'unbox', 'relic'],
-  ] as const;
-  const { data } = legacy.intent;
-  const match = methods.find(([method, action]) => action === legacy.action && data.startsWith(method.selector));
-  if (!match) return;
-  const [method, action, kind] = match;
-  try {
-    const args = method.decodeInput(data);
-    if (!args) return;
-    const [argument] = args;
-    const sourceTokenIds = action === 'unbox' ? (Array.isArray(argument) ? argument : [argument]).map(String) : [];
-    const hash = awaitingHash ? undefined : savedHash;
-    const id = `legacy-${hash?.slice(2) ?? legacy.submittedAt}`;
-    const operation: EthereumDropOperation = { ...legacy, id, action, kind, hash,
-      quantity: action === 'mint' ? Number(argument) : sourceTokenIds.length || 1, sourceTokenIds,
-      discountedQuantity: method === nft.mintCratesDiscounted ? Number(argument) : 0,
-      ...(action === 'relic-claim' ? { relicId: Number(argument) } : {}),
-      ...(!hash || !legacy.transactionSender ? { nonce: undefined } : {}),
-    };
-    if (valid(operation, scope) && operation.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now()) {
-      const retryReveal = hash && operation.action === 'unbox' && operation.kind === 'crate' &&
-        !migrateEthereumRevealJob(scope, hash, operation);
-      const key = storageKey(scope, id);
-      const records = recoveryRecords(key, () => { failed = true; });
-      if (failed) {
-        let cached = unverified.get(window);
-        if (!cached) unverified.set(window, cached = new Map());
-        cached.set(key, operation);
-        onReadError?.();
-        return;
-      }
-      const existing = records.get(key);
-      // A retired record still has a key. Retrying reveal metadata must not revive it.
-      if (!records.has(key) || hash && valid(existing, scope) && !existing.hash) writeEthereumDropOperation(scope, id, operation);
-      if (retryReveal) { onReadError?.(); return; }
-    }
-    writeEthereumStorage(`${scope}:pending`, null);
-  } catch {}
 }

@@ -123,7 +123,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
       if (failed.size && observedJobs.current.scope === scope) {
         for (const previous of observedJobs.current.jobs) {
           const hash = previous.transactionHash;
-          if (!failed.has(hash) && !(previous.trackingId === 'legacy' && failed.has(undefined))) continue;
+          if (!failed.has(hash) && !failed.has(undefined)) continue;
           if (previous.submittedAt + ETHEREUM_DROP_OPERATION_TTL <= now || jobs.some(job => job.transactionHash === hash)) continue;
           live.push(previous);
           paused.add(hash);

@@ -10,7 +10,7 @@ import {readMainnetAllocatorProfile} from './mainnet-allocator.mjs';
 import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {admin, collection, reservedIds, root, sameBlock} from './mainnet-state.mjs';
 import {mainnetFeeQuote} from './mainnet-transactions.mjs';
-import {replacementJournal} from './replacement.mjs';
+import {replacementJournal} from './adminNonce.mjs';
 
 export const pin = activationPin('mainnet');
 export const claimRelayer = '0xbf9ffdaa802c2863d2961f84a039615d71da3791';

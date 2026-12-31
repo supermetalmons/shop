@@ -3,11 +3,11 @@ import { resolve } from 'node:path';
 import { decodeEventLog, encodeFunctionData, keccak256, parseAbi, parseTransaction, recoverTransactionAddress,
   toHex, zeroHash } from 'viem';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { abandonNativePurchase, nativePurchaseDraft, withAdminNonceLock } from './adminNonce.mjs';
+import { abandonNativePurchase, nativePurchaseDraft, replacementJournal, withAdminNonceLock } from './adminNonce.mjs';
 import { privateDirectory } from '../tarot/claimLinks.ts';
 import { boundedFees, perTxCap, transactionGasCap } from './deployment.mjs';
 import { canonicalAttempt, waitForWinner } from './releaseRecovery.mjs';
-import { replacementDirectory, replacementJournal, ReplacementRelease } from './replacement.mjs';
+import { replacementDirectory, ReplacementRelease } from './replacement.mjs';
 import { replacementAddress } from './replacementSupport.mjs';
 import { digest, provider, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { signSepoliaAdmin } from './signing.mjs';

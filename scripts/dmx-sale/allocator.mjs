@@ -320,7 +320,7 @@ async function settleFundingRound(client, journal, name, adminAddress) {
 
 export async function fundAllocator({client, journal, profile, targetBalanceWei = defaultTarget, fundingAdmin = admin,
   sign = signSepoliaAdmin, wait = waitForWinner, directory = allocatorDirectory, otherJournal,
-  replacementPrepared = async (nonce, resumingSigned) => {
+  nonceReserved = async (nonce, resumingSigned) => {
     await requireSettledRedemptions(client, resumingSigned ? nonce : Infinity);
     return releaseReservesNonce(client, nonce, {resumingSigned});
   }}) {
@@ -366,7 +366,7 @@ export async function fundAllocator({client, journal, profile, targetBalanceWei 
     }
     const nonces = await Promise.all(['latest', 'pending'].map(blockTag => client.getTransactionCount({address: fundingAdmin, blockTag})));
     assert.equal(nonces[0], nonces[1], 'Resolve pending administrator transactions before funding');
-    assert.ok(!await replacementPrepared(nonces[0]), 'Fund before freezing replacement or native purchase nonces, or wait for finality');
+    assert.ok(!await nonceReserved(nonces[0]), 'Administrator nonce is reserved by the replacement or native purchase');
     const amounts = fundingAmounts(target, balances);
     const estimate = await client.estimateGas({account: fundingAdmin, to: profile.address, data: '0x', value: BigInt(amounts.value)});
     const fees = boundedFees(estimate, await client.getGasPrice());
@@ -386,7 +386,7 @@ export async function fundAllocator({client, journal, profile, targetBalanceWei 
   assert.ok(!journal.has(name + '-complete') || journal.has(name + '-signed'), 'Funding journal is missing its signed transaction');
   const check = async () => {
     assert.equal(await client.getChainId(), 11155111);
-    assert.ok(!await replacementPrepared(plan.nonce, journal.has(name + '-signed')), 'Administrator nonce is reserved by the replacement or native purchase');
+    assert.ok(!await nonceReserved(plan.nonce, journal.has(name + '-signed')), 'Administrator nonce is reserved by the replacement or native purchase');
     const code = await client.getCode({address: plan.recipient});
     assert.ok(!code || code === '0x', 'The allocator account gained executable code');
     assert.ok(await client.getBalance({address: fundingAdmin, blockTag: 'latest'}) >= BigInt(plan.value) + BigInt(plan.fees.maximumFeeWei), 'Insufficient administrator funding balance');

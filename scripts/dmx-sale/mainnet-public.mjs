@@ -11,7 +11,7 @@ import {fundMainnetAllocator} from './mainnet-allocator.mjs';
 import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {admin, digest, mainnetProvider, reservedIds, root, safeMainnetFailure, sameBlock, unitPriceWei} from './mainnet-state.mjs';
 import {readAttempts, validateMainnetRaw, verifyMainnetAttempt} from './mainnet-transactions.mjs';
-import {replacementJournal} from './replacement.mjs';
+import {replacementJournal} from './adminNonce.mjs';
 import {allocator, checkPayerIdentities, claimRelayer, feeCommitments, openData, pin,
   proposedCap, publicDirectory, quoteRefill, readSaleState, saleAbi} from './mainnet-public-quote.mjs';
 

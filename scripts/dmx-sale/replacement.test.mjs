@@ -21,7 +21,7 @@ const standardInput = {language: 'Solidity'};
 const fixtureSource = () => ({version: 2, chainId: 11155111, collection, admin,
   oldController: oldRelease.controller, oldRuntimeHash: oldRelease.runtimeHash, reservedIdsHash: idsHash,
   allocator, startNonce: 20, artifactHash: digest(artifact), compilerInputHash: digest(standardInput),
-  observedPriceWei: '123', redemptionsPaused: false});
+  observedPriceWei: '123', redemptionsPaused: true});
 
 test('Glamsterdam deployment total gas may exceed the execution cap without changing monetary limits or V1 defaults', async () => {
   const estimate = 20_171_456n;
@@ -42,27 +42,13 @@ test('Glamsterdam deployment total gas may exceed the execution cap without chan
   await validateReplacementRaw(raw, source, 'deploy', step, call);
 });
 
-test('default live discovery supplies the required storefront Origin', async t => {
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://api.mons.shop/ethereum/dmx-sale/config');
-    assert.equal(new Headers(options.headers).get('Origin'), 'https://mons.shop');
-    assert.equal(options.redirect, 'error');
-    return Response.json({chainId: 11155111, collectionAddress: collection, controllerAddress: oldRelease.controller});
-  });
-  const runner = new ReplacementRelease({client: {}, journal: {}});
-  assert.equal((await runner.fetchConfig()).controllerAddress, oldRelease.controller);
-});
-
 function journal(initial = {}) {
   const records = structuredClone(initial);
   return {records, files: () => Object.keys(records).map(name => name + '.json'), has: name => Object.hasOwn(records, name),
-    record: name => structuredClone(records[name]), save: (name, value) => {
-      if (Object.hasOwn(records, name)) assert.deepEqual(records[name], value);
-      else records[name] = structuredClone(value);
-    }};
+    record: name => structuredClone(records[name])};
 }
 
-test('replacement source pins the live predecessor and keeps allocator separate from administration', () => {
+test('replacement source pins the original predecessor and keeps allocator separate from administration', () => {
   const source = fixtureSource();
   const pin = {collection, admin, oldController: oldRelease.controller, runtimeHash: oldRelease.runtimeHash, idsHash};
   replacementSourceCheck(source, pin);
@@ -170,107 +156,19 @@ test('replacement proof requires its saved transaction, nonce and actual paid ga
   }
 });
 
-function preparedRunner() {
-  const store = journal();
-  let blockHash = hash('1');
-  const client = {getChainId: async () => 11155111, getBlockNumber: async () => 103n,
-    getBlock: async ({blockNumber, blockTag} = {}) => ({number: blockNumber ?? (blockTag === 'finalized' ? 90n : 100n),
-      hash: blockHash, timestamp: 2000n}), getTransactionCount: async () => 20};
-  const runner = new ReplacementRelease({client, journal: store, sign: () => assert.fail('read-only operation signed'),
-    readBuild: () => ({artifact, standardInput}), readCredentials: () => ({integrity: 'a'.repeat(64), controls: 'b'.repeat(64), activated: 0, activatedIds: []}),
-    fetchConfig: async () => ({chainId: 11155111, collectionAddress: collection, controllerAddress: oldRelease.controller})});
-  runner.collectionState = async block => ({owner: oldRelease.controller, pendingOwner: zeroAddress,
-    signer: release.quoteSigner, mintingPaused: false, redemptionsPaused: false, issuedIds: [],
-    block: Number(block.number), blockHash: block.hash});
-  runner.oldState = async () => ({remaining: ids.length, priceWei: '123', open: true, balanceWei: '0', tokenBalance: 0});
-  return {runner, store, client, changeHash: value => { blockHash = value; }};
-}
-
-test('preparation freezes observed price and resumes original identity without rediscovering the live route', async () => {
-  const {runner, store} = preparedRunner();
-  const prepared = await runner.prepare(allocator);
-  assert.equal(prepared.priceWei, '123');
-  assert.equal(store.records.source.observedPriceWei, '123');
-  const before = structuredClone(store.records);
-  runner.fetchConfig = () => assert.fail('resume must not replace identity');
-  await runner.prepare(allocator);
-  assert.deepEqual(store.records, before);
-  await assert.rejects(runner.prepare('0x' + '2'.repeat(40)), /original allocation operator/);
+test('historical verification requires a complete deployment journal', async () => {
+  const runner = new ReplacementRelease({journal: journal({'close-signed': {}})});
+  await assert.rejects(runner.verify(), /complete signed Sepolia V2 release/);
 });
 
-test('preparation rejects an unexpected live controller without writing a source journal', async () => {
-  const {runner, store} = preparedRunner();
-  runner.fetchConfig = async () => ({chainId: 11155111, collectionAddress: collection, controllerAddress: allocator});
-  await assert.rejects(runner.prepare(allocator), /pinned predecessor/);
-  assert.equal(store.has('source'), false);
-});
-
-test('preparation refuses the NFC relayer before freezing any replacement files', async () => {
-  const {runner, store} = preparedRunner();
-  await assert.rejects(runner.prepare(DMX_SEPOLIA_SALE_RELAYER), /NFC claim relayer/);
-  assert.deepEqual(store.files(), []);
-});
-
-test('credential activation cannot start before opening and never excuses changed original credentials', async () => {
-  const {runner, store} = preparedRunner();
-  await runner.prepare(allocator);
-  const source = store.record('source');
-  runner.readCredentials = () => ({integrity: source.credentialIntegrity, controls: source.credentialControls,
-    activated: 1, activatedIds: [ids[0]]});
-  await assert.rejects(runner.checkCredentials(source), /before replacement opening/);
-  await runner.checkCredentials(source, true);
-  runner.readCredentials = () => ({integrity: 'changed', controls: source.credentialControls, activated: 1, activatedIds: [ids[0]]});
-  await assert.rejects(runner.checkCredentials(source, true), /identity changed/);
-});
-
-test('snapshot cannot expose a pool until the close transaction is finalized', async () => {
-  const {runner, store, client} = preparedRunner();
-  await runner.prepare(allocator);
-  runner.validateJournal = async () => ({source: store.record('source'), names: ['close']});
-  store.save('close-signed', {hash: hash('2'), step: {nonce: 20, to: oldRelease.controller, gasPrice: '1000', gasLimit: '100000'}});
-  client.request = async () => ({transactionHash: hash('2'), blockNumber: '0x64', blockHash: hash('1'), status: '0x1',
-    from: admin, to: oldRelease.controller, gasUsed: '0x5208', effectiveGasPrice: '0x3e8'});
-  await assert.rejects(runner.snapshot(), /no successful canonical receipt/);
-  assert.equal(store.has('inventory'), false);
-});
-
-test('snapshot verifies the original close and rejects orphaned frozen inventory', async () => {
-  const {runner, store, client, changeHash} = preparedRunner();
-  await runner.prepare(allocator);
-  runner.validateJournal = async () => ({source: store.record('source'), names: ['close']});
-  store.save('close-signed', {hash: hash('2'), step: {nonce: 20, to: oldRelease.controller, gasPrice: '1000', gasLimit: '100000'}});
-  client.request = async () => ({transactionHash: hash('2'), blockNumber: '0x50', blockHash: hash('1'), status: '0x1',
-    from: admin, to: oldRelease.controller, gasUsed: '0x5208', effectiveGasPrice: '0x3e8'});
-  runner.oldState = async () => ({remaining: ids.length, priceWei: '123', open: false, balanceWei: '0', tokenBalance: 0});
-  const result = await runner.snapshot();
-  assert.equal(result.snapshotFinalized, true);
-  assert.equal(result.initialCount, ids.length);
-  assert.equal(JSON.stringify(result).includes('issuedIds'), false);
-  assert.equal(JSON.stringify(result).includes('"ids"'), false);
-  await runner.checkSnapshot(runner.inventory());
-  changeHash(hash('4'));
-  await assert.rejects(runner.checkSnapshot(runner.inventory()), /reorganized/);
-});
-
-test('frozen snapshot rejects altered issuance or receipt custody even with a canonical block hash', async () => {
-  const {runner, store} = preparedRunner();
-  await runner.prepare(allocator);
-  runner.canonicalProof = async () => ({hash: hash('2')});
-  const inventory = {chainId: 11155111, collection, oldController: oldRelease.controller, block: 80, blockHash: hash('1'),
-    closeHash: hash('2'), ids: ids.slice(1), issuedIds: [ids[0]], idsHash: digest(ids.slice(1)), priceWei: '123',
-    oldBalanceWei: '0', oldTokenBalance: 0, oldReceiptIds: []};
-  runner.oldState = async () => ({remaining: ids.length - 1, priceWei: '123', open: false, balanceWei: '0', tokenBalance: 0});
-  await assert.rejects(runner.checkSnapshot(inventory), /Frozen issuance/);
-});
-
-function chainStageRunner({signedThrough = 'open', minedThrough = signedThrough} = {}) {
+function chainStageRunner() {
   const source = fixtureSource();
   const controller = replacementAddress(source);
-  const names = replacementSteps.slice(0, replacementSteps.indexOf(signedThrough) + 1);
+  const names = replacementSteps;
   const blockHash = number => '0x' + Number(number).toString(16).padStart(64, '0');
   const heights = [75, 81, 82, 83, 84, 90];
   const changedHashes = new Map();
-  let head = 103n;
+  const head = 103n;
   let custodyChange = {block: Infinity, balanceWei: '0', tokenBalance: 0, receiptOwner: allocator};
   const inventory = {chainId: 11155111, collection, oldController: source.oldController,
     block: 80, blockHash: blockHash(80), closeHash: hash('1'),
@@ -279,7 +177,7 @@ function chainStageRunner({signedThrough = 'open', minedThrough = signedThrough}
   const attempts = Object.fromEntries(names.map((name, i) => [name, {hash: hash(String(i + 1)), raw: `0x0${i + 1}`,
     step: {nonce: source.startNonce + i, to: replacementCall(name, source, inventory, artifact).to,
       gasPrice: '1000', gasLimit: '100000', maximumFeeWei: '100000000'}}]));
-  const receipts = new Map(replacementSteps.slice(0, replacementSteps.indexOf(minedThrough) + 1).map((name, i) => [name, {
+  const receipts = new Map(names.map((name, i) => [name, {
     transactionHash: attempts[name].hash, blockNumber: '0x' + heights[i].toString(16), blockHash: blockHash(heights[i]),
     status: '0x1', from: admin, to: attempts[name].step.to, gasUsed: '0x5208', effectiveGasPrice: '0x3e8',
     ...(name === 'deploy' ? {contractAddress: controller} : {}),
@@ -287,7 +185,6 @@ function chainStageRunner({signedThrough = 'open', minedThrough = signedThrough}
   const store = journal({source, inventory, 'controller-artifact': artifact, 'compiler-input': standardInput,
     ...Object.fromEntries(names.map(name => [name + '-signed', attempts[name]]))});
   const mined = (name, number) => receipts.has(name) && BigInt(receipts.get(name).blockNumber) <= number;
-  const broadcasts = [];
   const client = {
     getChainId: async () => 11155111,
     getBlockNumber: async () => head,
@@ -296,7 +193,6 @@ function chainStageRunner({signedThrough = 'open', minedThrough = signedThrough}
       return {number, hash: changedHashes.get(Number(number)) ?? blockHash(number), timestamp: 2000n};
     },
     getCode: async () => '0x00',
-    getTransactionCount: async () => source.startNonce + receipts.size,
     multicall: async ({blockNumber, contracts}) => {
       if (contracts[0]?.functionName === 'ownerOf') return contracts.map(() =>
         Number(blockNumber) >= custodyChange.block ? custodyChange.receiptOwner : source.oldController);
@@ -307,49 +203,53 @@ function chainStageRunner({signedThrough = 'open', minedThrough = signedThrough}
     request: async ({method, params}) => {
       const name = names.find(value => attempts[value].hash === params[0]);
       assert.ok(name, 'Unknown test transaction');
-      if (method === 'eth_getTransactionReceipt') return receipts.get(name) ?? null;
-      assert.equal(method, 'eth_getTransactionByHash');
-      return receipts.has(name) ? {hash: attempts[name].hash, blockHash: receipts.get(name).blockHash,
-        blockNumber: receipts.get(name).blockNumber} : null;
-    },
-    sendRawTransaction: async ({serializedTransaction}) => {
-      const name = names.find(value => attempts[value].raw === serializedTransaction);
-      assert.ok(name && !receipts.has(name));
-      broadcasts.push(serializedTransaction);
-      const number = head + 1n;
-      receipts.set(name, {transactionHash: attempts[name].hash, blockNumber: '0x' + number.toString(16),
-        blockHash: blockHash(number), status: '0x1', from: admin, to: attempts[name].step.to,
-        gasUsed: '0x5208', effectiveGasPrice: '0x3e8'});
-      head = number + 3n;
-      return attempts[name].hash;
+      assert.equal(method, 'eth_getTransactionReceipt');
+      return receipts.get(name) ?? null;
     },
   };
-  const runner = new ReplacementRelease({client, journal: store, sign: () => assert.fail('Saved transaction was signed again')});
+  const runner = new ReplacementRelease({client, journal: store,
+    readCredentials: () => ({integrity: source.credentialIntegrity, controls: source.credentialControls, activated: 0, activatedIds: []})});
   const loaded = {source, inventory, artifact, names};
   runner.validateJournal = async () => loaded;
-  runner.checkCredentials = async () => ({activated: 0, activatedIds: []});
-  runner.collectionState = async block => ({signer: release.quoteSigner, mintingPaused: false, redemptionsPaused: false,
+  runner.collectionState = async block => ({signer: release.quoteSigner, mintingPaused: false, redemptionsPaused: source.redemptionsPaused,
     owner: mined('accept', block.number) ? controller : source.oldController,
     pendingOwner: mined('nominate', block.number) && !mined('accept', block.number) ? controller : zeroAddress,
     issuedIds: inventory.issuedIds});
   runner.oldState = async block => ({open: false, remaining: inventory.ids.length, priceWei: '123',
     balanceWei: Number(block.number) >= custodyChange.block ? custodyChange.balanceWei : inventory.oldBalanceWei,
     tokenBalance: Number(block.number) >= custodyChange.block ? custodyChange.tokenBalance : inventory.oldTokenBalance});
-  return {runner, client, store, loaded, broadcasts, attempts,
+  return {runner, store, inventory,
     changeCustody: (block, patch = {}) => {custodyChange = {...custodyChange, block, ...patch};},
     orphan: name => {changedHashes.set(Number(BigInt(receipts.get(name).blockNumber)), hash('f'));}};
 }
 
-test('handoff resumes a saved unsent acceptance without mistaking its signature for completion', async () => {
-  const state = chainStageRunner({signedThrough: 'accept', minedThrough: 'nominate'});
-  assert.equal((await state.runner.runStep('nominate')).step, 'nominate');
-  assert.deepEqual(state.broadcasts, []);
-  assert.equal((await state.runner.runStep('accept')).step, 'accept');
-  assert.deepEqual(state.broadcasts, [state.attempts.accept.raw]);
-  assert.equal(state.store.record('accept-verified').hash, state.attempts.accept.hash);
-  await state.runner.runStep('nominate');
-  await state.runner.runStep('accept');
-  assert.deepEqual(state.broadcasts, [state.attempts.accept.raw]);
+test('the historical snapshot must retain canonical issuance and custody', async () => {
+  const stale = chainStageRunner();
+  stale.inventory.blockHash = hash('f');
+  await assert.rejects(stale.runner.verify(), /Frozen inventory was reorganized/);
+  const changed = chainStageRunner();
+  const original = changed.runner.collectionState;
+  changed.runner.collectionState = async block => ({...await original(block), issuedIds: []});
+  await assert.rejects(changed.runner.verify(), /Frozen issuance/);
+  const released = chainStageRunner();
+  released.changeCustody(80, {balanceWei: '100', tokenBalance: 1});
+  await assert.rejects(released.runner.verify(), /Frozen receipt custody/);
+});
+
+test('current credentials must match the release and all activations must have paid allocations', async () => {
+  const state = chainStageRunner();
+  const credentials = await state.runner.readCredentials();
+  state.runner.readCredentials = () => ({...credentials, integrity: 'changed'});
+  await assert.rejects(state.runner.verify(), /identity changed/);
+  state.runner.readCredentials = () => ({...credentials, activated: 1, activatedIds: [ids[1]]});
+  await assert.rejects(state.runner.verify(), /no matching controller allocation/);
+});
+
+test('redemption activation after the snapshot preserves historical verification', async () => {
+  const state = chainStageRunner();
+  const original = state.runner.collectionState;
+  state.runner.collectionState = async block => ({...await original(block), redemptionsPaused: block.number <= 90n});
+  assert.equal((await state.runner.verify()).complete, true);
 });
 
 test('later custody changes preserve the immutable cutover proof and report current holdings', async () => {
@@ -365,7 +265,6 @@ test('later custody changes preserve the immutable cutover proof and report curr
   assert.equal(result.currentOldReceipts, 0);
   assert.equal(result.currentOldProceedsWei, '0');
   assert.deepEqual(state.store.records, before);
-  assert.deepEqual(state.broadcasts, []);
 });
 
 test('cutover custody still rejects withdrawals or released receipts at the opening block', async () => {
@@ -377,17 +276,9 @@ test('cutover custody still rejects withdrawals or released receipts at the open
   await assert.rejects(release.runner.verify(), /receipt custody changed before cutover/);
 });
 
-test('an unmined opening signature cannot relax pre-cutover custody checks', async () => {
-  const state = chainStageRunner({signedThrough: 'open', minedThrough: 'allocator'});
-  state.changeCustody(95);
-  await assert.rejects(state.runner.runStep('allocator'), /proceeds were withdrawn before cutover/);
-  assert.deepEqual(state.broadcasts, []);
-});
-
 test('an orphaned opening cannot authorize later custody changes', async () => {
   const state = chainStageRunner();
   state.changeCustody(91);
   state.orphan('open');
   await assert.rejects(state.runner.verify(), /open has no successful canonical receipt/);
-  assert.deepEqual(state.broadcasts, []);
 });

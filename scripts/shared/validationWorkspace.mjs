@@ -14,7 +14,8 @@ export async function withValidationWorkspace(root, kind, action) {
       'scripts/shared/cloudflareCli.ts', 'scripts/shared/d1Query.mjs', 'scripts/shared/operatorParent.cjs',
       'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json', 'cloud/workers/api/release.env',
       'scripts/ops/cli.wrangler.jsonc',
-      'scripts/tarot/metadata.ts', 'scripts/tarot/metadata', 'releases/dmx-sale-sepolia-v1/deployment.json'];
+      'scripts/tarot/metadata.ts', 'scripts/tarot/metadata', 'releases/dmx-sale-sepolia-v1/deployment.json',
+      'releases/111k-mainnet-v1/deployment-closed.json'];
     const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...scopes],
       { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
     for (const name of new Set(files)) {

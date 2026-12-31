@@ -29,7 +29,7 @@
     "tarot:ops": "node --import tsx scripts/tarot/cli.ts",
     "dmx-sale:preflight": "node scripts/dmx-sale/preflight.mjs",
     "dmx-sale:credentials": "node scripts/dmx-sale/credentials.mjs",
-    "dmx-sale:replace": "node scripts/dmx-sale/replacement.mjs",
+    "dmx-sale:sepolia-verify": "node scripts/dmx-sale/replacement.mjs verify",
     "dmx-sale:allocator": "node scripts/dmx-sale/allocator.mjs",
     "dmx-sale:mainnet-public": "node --import tsx scripts/dmx-sale/mainnet-public.mjs",
     "dmx-sale:storefront": "node --import tsx scripts/dmx-sale/storefront.mjs",

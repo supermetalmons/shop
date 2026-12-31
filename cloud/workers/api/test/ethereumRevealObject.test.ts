@@ -189,7 +189,6 @@ function fixture(t: TestContext, catalogVersion = deployment.catalogVersion, reg
   const store = catalogVersion === registered.catalogVersion ? object.store : new EthereumRevealStore(sql, context.storage.transactionSync);
   store.configure(registered);
   while (!store.initializeChunk()) {}
-  while (!store.migrationReady()) store.migrateChunk(Date.now(), 128);
   if (standard) seededDatabase ??= database.serialize();
   const state = { head: 1000, minted: 0, receipts: new Map<string, Receipt | Promise<Receipt | null>>(),
     transactions: new Map<string, Record<string, unknown>>(), failedReceipts: new Set<string>(),
@@ -1367,7 +1366,7 @@ for (const stage of ['registry', 'getAlarm', 'setAlarm', 'kickoff'] as const) te
     purgeRetired(request: unknown): Promise<{ purged: true; storageEmpty: true; alarmCleared: true }>;
     pump(): void;
   };
-  object.configuredStore = { identity: () => active, nextWake: () => Date.now() + 1000, migrationReady: () => true } as unknown as EthereumRevealStore;
+  object.configuredStore = { identity: () => active, nextWake: () => Date.now() + 1000 } as unknown as EthereumRevealStore;
   t.mock.method(object, 'pump', () => { dispatches++; });
   t.mock.method(object, 'runPublications', async () => {});
   const foreground = object.startForeground(active, Date.now() + 30);

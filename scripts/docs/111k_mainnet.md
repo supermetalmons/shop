@@ -12,11 +12,26 @@ The [mainnet release record](../../releases/111k-mainnet-v1/README.md) documents
 
 Additional mainnet collections require a new globally unique deployment ID and a fresh `111k/<deploymentId>/` metadata prefix. Follow [metadata publication](111k_metadata.md#generate-and-publish), the [contract deployment guide](../../onchain/ethereum/README.md), and [reveal registration](111k_reveal_ops.md#operator-setup). Mainnet transactions and activation require explicit instructions.
 
-## Existing transaction recovery
+## Historical deployment verification
 
-Preserve the original private release directory and encrypted keystore. Existing frozen release trees retain their original locations and bound paths; store new evidence according to the [local artifact policy](local_artifacts.md). An uncertain broadcast must be reconciled against its saved signed transaction; do not prepare a second deployment or replace its nonce, constructor settings, or metadata evidence. The `nft111k:mainnet` runner retains read-only verification and reconciliation of an already broadcast transaction after registration. Preparation, new signing, and first broadcast reject a registered deployment ID or metadata root.
+Preserve the [original deployment evidence](../../releases/111k-mainnet-v1/deployment-closed.json),
+private release directory, journal and encrypted keystore. The original
+`mainnet-v1` runner now only reads deployment records and Ethereum mainnet.
+It requires no signing credentials. From the repository root, set
+`ETHEREUM_111K_RPC_URL` to an HTTPS Ethereum mainnet RPC and `release` to
+the absolute path of the original private directory (mode `0700`).
 
-The original closed-state verification checks the initial zero-issuance configuration. Subsequent issuance and owner configuration are recorded separately; use the applicable current operation's verification for live state. Private signed payloads, passwords, RPC credentials, and publication recovery snapshots stay outside public release artifacts.
+```sh
+npm --prefix onchain/ethereum run nft111k:mainnet -- reconcile --directory "$release"
+npm --prefix onchain/ethereum run nft111k:mainnet -- verify --directory "$release"
+```
+
+`reconcile` checks the original signed transaction against its canonical receipt.
+`verify` requires an archive RPC and checks the initial closed, zero-issuance
+state at the recorded block 26,387,188. Later minting and administration leave
+that snapshot unchanged. Use the [scoped APIs](111k_mainnet_vvv.md) for current
+state. Keep signed payloads, passwords, RPC credentials and recovery snapshots
+outside public release artifacts.
 
 ## Completed root bootstrap
 

@@ -55,7 +55,7 @@ The [Sepolia V2 release](../../releases/dmx-sale-sepolia-v2/README.md) adds wall
 Stripe test checkout and physical shipping orders. Paid allocation removes cards
 from public supply without minting them. After allocation finality, the original
 physical-card links are reactivated for those IDs. No replacement credentials are
-created or exposed online. See the [replacement runbook](../dmx-sale/REPLACEMENT.md)
+created or exposed online. See the [Sepolia operations guide](../dmx-sale/REPLACEMENT.md)
 for the resumable payment, allocation, and claim verification flow.
 
 Mainnet uses the [V3 pricing workflow](../dmx-sale/V3.md#edit-discounts) for
@@ -153,39 +153,28 @@ without moving old balances when new configurations are registered.
 
 ## NFC links
 
-### Prelaunch mainnet credentials
+### Mainnet credentials
 
-The current mainnet batch is already bound and active. The staging commands
-below describe prelaunch setup. After an in-place renderer update, use the
-activation verification and read-only credential checks; do not repeat
-`mainnet-bind`, which intentionally requires the original renderer and reviewed
-source revision. `mainnet-verify` only accepts a staged, unbound batch. Do not
-generate replacement credentials.
+The [original 777 credentials](../../releases/dmx-mainnet-v1/credential-binding.json)
+are bound to the mainnet collection. Preserve the existing OPS batch, staging
+hashes, bound claim rows, sale restrictions and paid activations. The API checks
+contract-scoped hashes in `dmx_mainnet_bound_claim_codes`. A renderer or sale
+controller change leaves the collection and NFC links in place.
 
-Mainnet links can be prepared before a contract address is known. Apply OPS
-migration `0015_dmx_mainnet_claim_staging.sql`, then use:
+To check the existing CSV or restore a missing one from the original private
+manifest, run the following command from the repository root.
 
 ```sh
 npm run tarot:ops -- mainnet-links
-npm run tarot:ops -- mainnet-provision
-npm run tarot:ops -- mainnet-verify
 ```
 
-The default private directory is `.operations/dmx-mainnet-v1/` (mode `0700`).
-It contains `claim-links.private.json` and `claim-links.private.csv`, both mode
-`0600`, ignored and untracked by Git. The CSV has 777 full links, one per line,
-without a header or extra columns: `https://mons.shop/nfc?code=<UUID>&tokenId=<1..777>`.
-Keep the canonical manifest and CSV for later contract binding. Generation
-resumes an existing manifest without changing codes and can restore a missing
-CSV; a CSV without its original manifest must be recovered, not overwritten.
-
-Only batch metadata and SHA-256 staging hashes go into
-`dmx_mainnet_claim_batches` and `dmx_mainnet_claim_codes` in OPS D1. The hashes
-bind the batch, mainnet chain ID, token ID, and credential. Provisioning resumes
-matching partial writes and rejects conflicts or revoked credentials. A batch
-is marked `staged` only after all 777 rows match the private manifest, with its
-contract binding still null. Claim authorization never accepts staging hashes.
-The existing Sepolia credential table and release pin remain separate.
+The command requires `.operations/dmx-mainnet-v1/` (mode `0700`) or another
+private `--directory` under `.operations/`. Its `claim-links.private.json` must
+match the published credential fingerprint. The command writes a missing
+`claim-links.private.csv` with 777 links in token order, one per line. It
+rejects conflicting files and never generates codes or writes to OPS. Keep
+both files ignored, untracked and mode `0600`. If the manifest is missing,
+recover the original from private storage.
 
 Release browser-bundle scans require the private mainnet manifest whenever
 mainnet is configured, including while claims are disabled. The manifest must
@@ -195,43 +184,13 @@ for a non-default path.
 Only generic diagnostics are emitted. Do not add actual credentials, CSVs, or
 private manifests to source files, tests, logs, release evidence, or public media.
 
-At a separately authorized mainnet launch, apply OPS migration
-`0016_dmx_mainnet_bound_claim_codes.sql`, then bind the retained batch:
-
-```sh
-npm run tarot:ops -- mainnet-bind --contract <verified-mainnet-contract> --deployment-block <creation-block> --deployment-transaction <creation-transaction-hash> --deployment-directory <approved-private-collection-release>
-```
-
-This uses `ETHEREUM_TAROT_MAINNET_RPC_URL` when supplied, otherwise the public
-Ethereum RPC. Only HTTPS and read-only RPC methods are allowed. Binding requires
-the approved frozen collection release, including its verified renderer evidence.
-It validates the manifest, source and artifact hashes, deployment report, and
-chain-1 identity before writing credentials. Binding builds `TarotCards` and its
-renderer from the current checkout in a temporary directory and compares the
-deployed bytecode with those trusted builds. It also verifies successful direct
-creation transactions and receipts against canonical deployment blocks, exact
-trusted creation bytecode, and the approved deployer and constructor arguments.
-This proves initialization of signing constants that vary in deployed bytecode.
-Factory deployments are not accepted. Use the reviewed source revision and compiler
-settings that were deployed. No credentials are bound if these checks fail.
-Binding also checks chain 1, canonical confirmations, the DMX identity and
-signing domain. The current owner, quote signer, and renderer must match the
-approved release, with no pending ownership transfer. A correct-code deployment
-with different roles is rejected. The credential and deployment operation locks
-are held together during binding. It derives contract-scoped
-hashes into `dmx_mainnet_bound_claim_codes`, verifies all 777, then marks the batch
-`bound` with that address. Partial writes remain inactive; retrying the same
-binding verifies or resumes it. A different address or conflicting credential
-set is rejected. The private CSV/manifest and original URLs stay unchanged.
-
 Configure `ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS`,
 `ETHEREUM_TAROT_MAINNET_DEPLOYMENT_BLOCK`, and the independent
 `ETHEREUM_TAROT_MAINNET_SIGNER_SECRET` for the verified deployment before setting
 `ETHEREUM_TAROT_MAINNET_ENABLED=true`. The production release configuration
 requires this secret even while claims are temporarily disabled; there is no
 fallback to the Sepolia key. API access also requires
-the matching bound batch. None of these launch actions is performed by preparing
-the application source or by staging commands.
+the matching bound batch.
 
 ### Network selection and prelaunch scans
 
@@ -1049,8 +1008,8 @@ Renderer and collection have separate manifests and journals.
 The compact-storage source revision changes collection creation and runtime
 bytecode. Rebuild and prepare a fresh collection release for that revision;
 retain historical deployment sources, artifacts, manifests, and signed journals
-unchanged. Mainnet credential binding checks the approved release against the
-current local build as well as the deployed code.
+unchanged. The existing mainnet credentials remain bound to the original
+collection regardless of local compiler or renderer changes.
 Source verification supports `TarotCards`, `DMXWebpRenderer`, and
 `DMXOffchainRenderer` and requires release version 2 with an explicit
 `contractName`; older manifests are rejected before requests.
@@ -1089,9 +1048,8 @@ buffered maximum fee in `maximumFeeWei`. Both renderer and collection evidence
 must belong to chain 1. Source verification derives the chain from the frozen
 manifest and supports both mainnet and Sepolia.
 
-Review the collection manifest before signing and retain that exact release for
-`mainnet-bind --deployment-directory`. Binding, API configuration, and enabling
-mainnet claims are separate launch steps; preparing releases does not perform them.
+Preserve the original collection and renderer manifests as deployment evidence.
+The [mainnet credentials](#mainnet-credentials) remain bound to the original collection.
 
 All four deployment commands exclusively own `operation.lock` inside the
 release directory, including `verify`, which only reads the chain but records
@@ -1126,7 +1084,8 @@ Run the Tarot contract/deployment tests, frontend/API/runtime tests, and
 claims, recipient mints, multi-generation redemptions, and fee withdrawals.
 They also check receipt provenance, renderer swaps, and pause recovery. The
 mainnet variant uses a local chain with ID 1 and a synthetic 777-code batch to
-exercise staging, verified binding, signing, and initial-claim confirmation.
+check that unbound credentials cannot authorize a claim and that bound links
+support signing and initial-claim confirmation.
 On public Sepolia use signed preparation and `eth_call`/gas estimation only;
 do not consume one of the 777 initial pairs during release acceptance.
 

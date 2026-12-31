@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { maxUint256 } from 'viem';
 import { deploymentGas } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
-import { transactionGasCap } from './controller-build.mjs';
-export { transactionGasCap };
+
+export const root = fileURLToPath(new URL('../../', import.meta.url));
+export const transactionGasCap = 16_777_216n;
 export const perTxCap = 5_000_000_000_000_000n;
 export const totalCap = 10_000_000_000_000_000n;
 

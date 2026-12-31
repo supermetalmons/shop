@@ -11,8 +11,7 @@ import sepoliaController from '../../releases/dmx-sale-sepolia-v2/verification.j
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
-import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
-import {root} from '../dmx-sale/controller-build.mjs';
+import {boundedFees, perTxCap, root} from '../dmx-sale/deployment.mjs';
 import {mainnetSaleRelease} from '../dmx-sale/mainnet-controller.mjs';
 import {mainnetFeeQuote, mainnetFeesWithinBudget} from '../dmx-sale/mainnet-transactions.mjs';
 import {canonicalAttempt, waitForWinner} from '../dmx-sale/releaseRecovery.mjs';

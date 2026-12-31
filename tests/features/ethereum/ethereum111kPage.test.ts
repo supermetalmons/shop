@@ -26,7 +26,7 @@ const { ethereumRevealApi } = await import('../../../src/ethereum/revealApi.ts')
 const { checkoutApi } = await import('../../../src/checkout/api.ts');
 const { checkoutReservesItems, rememberCheckoutReservation } = await import('../../../src/ethereum/checkoutReservations.ts');
 const { ethereumDiscounts, EMPTY_ETHEREUM_DISCOUNT_ROOT } = await import('../../../src/ethereum/discounts.ts');
-const { ethereumInventoryScope, writeEthereumStorage } = await import('../../../src/ethereum/state.ts');
+const { ethereumInventoryScope } = await import('../../../src/ethereum/state.ts');
 const { readEthereumDropOperations, writeEthereumDropOperation } = await import('../../../src/ethereum/dropOperations.ts');
 dom.window.close();
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -1398,7 +1398,8 @@ test('restoring a confirmed unpack updates inventory without presenting a reveal
   const hash = `0x${'ef'.repeat(32)}`;
   const warehouse = { ...item('116667', 'warehouse'), name: 'Warehouse #1' };
   const scope = ethereumInventoryScope(config, owner)!;
-  writeEthereumStorage(`${scope}:pending`, { scope, hash, action: 'unbox', submittedAt: Date.now(),
+  writeEthereumDropOperation(scope, 'opening', {
+    scope, id: 'opening', hash, action: 'unbox', kind: 'warehouse', quantity: 1, sourceTokenIds: [warehouse.tokenId], discountedQuantity: 0, submittedAt: Date.now(),
     intent: { to: contract, value: '0x0', data: encodeCall(ETHEREUM_FUNCTIONS.unboxWarehouse, ['uint256'], [warehouse.tokenId]) } });
   t.mock.method(ethereumApi, 'confirm', async () => ({ status: 'confirmed', confirmations: 1, items: [item()], burnedTokenIds: [warehouse.tokenId] }));
   const view = page();
@@ -1489,7 +1490,8 @@ for (const mode of ['closed', 'recovered'] as const) test(`${mode} unpack failur
   const scope = ethereumInventoryScope(config, owner)!;
   const confirmation = deferred<Awaited<ReturnType<typeof ethereumApi.confirm>>>();
   const request = t.mock.method(ethereumApi, 'confirm', () => confirmation.promise);
-  if (mode === 'recovered') writeEthereumStorage(`${scope}:pending`, { scope, hash, action: 'unbox', submittedAt: Date.now(),
+  if (mode === 'recovered') writeEthereumDropOperation(scope, 'opening', {
+    scope, id: 'opening', hash, action: 'unbox', kind: 'crate', quantity: 1, sourceTokenIds: ['111112'], discountedQuantity: 0, submittedAt: Date.now(),
     intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } });
   const toasts: string[] = [];
   const view = page({ wallet: unpackWallet(hash), showToast: message => toasts.push(message) });

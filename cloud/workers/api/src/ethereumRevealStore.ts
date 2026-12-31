@@ -299,8 +299,6 @@ export class EthereumRevealStore {
       ...(observation ? { observedBlock: { number: observation.blockNumber, hash: observation.blockHash } } : {}) };
   }
 
-  migrationReady(): boolean { return this.recovery.migrationReady(); }
-  migrateChunk(now: number, limit = 128) { return this.recovery.migrateChunk(now, limit); }
   knownTransaction(hash: string): boolean { return this.recovery.knownTransaction(hash); }
   knownTokens(ids: string[], now: number): boolean { return this.recovery.knownTokens(ids, now); }
   recoveringTokenIds(ids: string[]): string[] { return this.recovery.recoveringTokenIds(ids); }

@@ -905,29 +905,26 @@ test('reopening a resolved unscoped watch requires capacity again', t => {
   assert.equal(rows(`SELECT resolved FROM receipt_work WHERE hash='${hash}'`)[0].resolved, 0);
 });
 
-test('unmigrated legacy watches count toward opaque capacity without evicting accepted work', t => {
+test('reopening a ready ledger preserves pending watches and their admission capacity', t => {
   const now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
-  const { database, reopen } = fixture(t);
-  database.prepare(`WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<?)
-    INSERT INTO transactions(hash,from_block,requested_all,created_at_ms,last_requested_at_ms)
-    SELECT printf('0x%064x',id),100,1,?,? FROM ids`).run(REVEAL_TRANSIENT_TRANSACTION_LIMIT, now, now);
-  database.exec('DELETE FROM reveal_recovery_migration');
+  const { database, reopen, rows, queries, resetQueries } = fixture(t);
+  const existing = observation(1).transactionHash;
+  fillOpaqueWatches(database, now);
+  database.prepare('UPDATE receipt_work SET legacy_pending=1 WHERE hash=?').run(existing);
   const store = reopen();
-  const existing = observation(1).transactionHash, rejected = observation(20_001).transactionHash;
-  assert.equal(store.migrationReady(), false);
-  assert.equal(store.admitTransaction(rejected, 100, now), 'capacity');
-  assert.equal(store.transactionJob(rejected), undefined);
-  assert.equal(store.opaqueCount(), REVEAL_TRANSIENT_TRANSACTION_LIMIT);
+  assert.equal(rows('SELECT phase FROM reveal_recovery_migration')[0].phase, 'ready');
+  assert.equal(rows('SELECT COUNT(*) AS count FROM receipt_work WHERE legacy_pending=1')[0].count, 1);
+  resetQueries();
+  assert.equal(store.admitTransaction(observation(20_001).transactionHash, 100, now), 'capacity');
   assert.equal(store.admitTransaction(existing, 100, now), 'accepted');
   assert.equal(store.opaqueCount(), REVEAL_TRANSIENT_TRANSACTION_LIMIT);
-  store.migrateChunk(now, 128);
-  assert.equal(store.opaqueCount(), REVEAL_TRANSIENT_TRANSACTION_LIMIT);
-  assert.equal(reopen().admitTransaction(rejected, 100, now), 'capacity');
-  while (!store.migrationReady()) store.migrateChunk(now, 128);
-  assert.equal(store.opaqueCount(), REVEAL_TRANSIENT_TRANSACTION_LIMIT);
-  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM transactions').get()!.count, REVEAL_TRANSIENT_TRANSACTION_LIMIT);
-  assert.equal(store.admitTransaction(rejected, 100, now), 'capacity');
+  const claim = store.claimReceipt(now, 'active', existing);
+  assert.ok(claim);
+  assert.equal(store.completeReceipt(deployment, claim, confirmed(1), now), true);
+  assert.equal(store.opaqueCount(), REVEAL_TRANSIENT_TRANSACTION_LIMIT - 1);
+  assert.equal(store.transactionResponse(deployment, existing).status, 'revealed');
+  assert.ok(!queries().some(query => query.includes('reveal_recovery_migration')));
 });
 
 test('receipt claims are exclusive and requests cannot bypass the per-hash cooldown', t => {
@@ -1296,104 +1293,23 @@ test('publication ordering remains numeric and covered by its index', t => {
   assert.doesNotMatch(plan, /TEMP B-TREE/);
 });
 
-function prepareLegacyLedger(t: TestContext, prototype: boolean) {
-  const state = fixture(t);
-  const { database, store } = state;
-  store.freeze(deployment, observation(9_999), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], 1);
-  store.reserve([crateId(499)]);
-  store.publicationComplete('1');
-  store.publicationFailed('2', 2, 0);
-  const original = observation(1).transactionHash;
-  database.prepare(`INSERT INTO transactions(hash,crates_json,tokens_json,from_block,requested_all,created_at_ms,last_requested_at_ms,receipt_seen)
-    VALUES(?,?,?,?,1,1,1,1)`).run(original, JSON.stringify(Array.from({ length: 260 }, (_, index) => crateId(index + 1))),
-    JSON.stringify([{ tokenId: '21', crateTokenId: crateId(261) }]), 800);
-  database.prepare(`INSERT INTO transactions(hash,status,from_block,requested_all,created_at_ms,last_requested_at_ms,receipt_seen,failure_json)
-    VALUES(?,'reverted',100,1,1,1,1,?)`).run(observation(2).transactionHash,
-    JSON.stringify({ status: 'reverted', observation: observation(2), confirmations: 1 }));
-  database.prepare(`INSERT INTO transactions(hash,from_block,requested_all,created_at_ms,last_requested_at_ms)
-    VALUES(?,100,1,1,1)`).run(observation(3).transactionHash);
-  const candidate = database.prepare(`INSERT INTO replacement_candidates(original_hash,transaction_hash,crate_token_id,checked_at_ms,verified_at_ms,discovered_at_ms)
-    VALUES(?,?,?,11,12,13)`);
-  for (let index = 0; index < 80; index++) candidate.run(original, observation(2_000 + index).transactionHash, crateId(1_000 + index));
-  database.prepare(`INSERT INTO replacement_chunks(original_hash,chunk_index,crate_ids_json,from_block,ranges_json,generation,completed)
-    VALUES(?,0,?,900,'[]',3,0)`).run(original, JSON.stringify(Array.from({ length: 130 }, (_, index) => crateId(2_000 + index))));
-  database.prepare(`INSERT INTO recovery_jobs(id,token_ids_json,ranges_json,next_check_ms,attempts)
-    VALUES('old-token-job','["4001","4002"]','[{"fromBlock":100,"toBlock":500}]',20,2)`).run();
-  database.prepare(`INSERT INTO token_recovery(token_id,job_id,status,checked_at_ms) VALUES(?,'old-token-job','recovering',20)`).run('4001');
-  database.prepare(`INSERT INTO token_recovery(token_id,job_id,status,checked_at_ms) VALUES(?,'old-token-job','recovering',20)`).run('4002');
-  database.prepare(`INSERT INTO provenance(token_id,transaction_hash,block_number,block_hash) VALUES('4001',?,500,?)`)
-    .run(observation(4_001).transactionHash, observation(4_001, 500).blockHash);
-  if (prototype) database.prepare('INSERT INTO crate_recovery_trackers(crate_token_id,transaction_hash) VALUES(?,?)').run(crateId(1), original);
-  database.exec(`DROP INDEX token_scan_wake;
-    DROP TABLE receipt_claim_crates;
-    DROP TABLE receipt_claim_tokens;
-    DROP TABLE receipt_token_interest;
-    DROP TABLE crate_candidates;
-    DROP TABLE receipt_work;
-    DROP TABLE crate_recovery_jobs;
-    DROP TABLE reveal_recovery_migration`);
-  for (const column of ['active_until_ms', 'claim_id', 'lease_until_ms', 'generation', 'claimed_generation', 'served_ms']) {
-    database.exec(`ALTER TABLE recovery_jobs DROP COLUMN ${column}`);
-  }
-  if (!prototype) database.exec('DROP TABLE crate_recovery_trackers; ALTER TABLE replacement_candidates DROP COLUMN discovered_at_ms');
-  return state;
-}
-
-for (const prototype of [false, true]) test(`${prototype ? 'prototype' : 'HEAD'} migration is association-bounded and restartable without changing frozen, private or publication records`, t => {
-  const now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const { rows, reopen, database } = prepareLegacyLedger(t, prototype);
-  const preservedTables = ['settings', 'pools', 'free_slots', 'crates', 'assignments', 'observations', 'publication',
-    'replacement_candidates', 'replacement_chunks', 'token_recovery', 'provenance'];
-  const before = preservedTables.map(table => createHash('sha256').update(JSON.stringify(rows(`SELECT * FROM ${table} ORDER BY rowid`))).digest('hex'));
-  const history = rows('SELECT * FROM transactions ORDER BY hash');
-  const tokenJobs = rows('SELECT id,token_ids_json,ranges_json,next_check_ms,attempts FROM recovery_jobs ORDER BY id');
-  let store = reopen();
-  assert.equal(store.migrationReady(), false);
-  assert.equal(store.claimReceipt(now, 'background'), null);
-  assert.equal(store.claimScan(now, 'background'), null);
-  assert.equal(store.frozen(ids(1)).length, 20);
-  let chunks = 0;
-  while (!store.migrationReady()) {
-    const associations = Number(rows('SELECT COUNT(*) AS count FROM crate_candidates')[0].count);
-    const progress = store.migrateChunk(now, 128);
-    assert.ok(progress.processed <= 128);
-    assert.ok(Number(rows('SELECT COUNT(*) AS count FROM crate_candidates')[0].count) - associations <= 128);
-    assert.ok(++chunks < 100);
-    const cursor = rows('SELECT * FROM reveal_recovery_migration');
-    store = reopen();
-    assert.deepEqual(rows('SELECT * FROM reveal_recovery_migration'), cursor);
-  }
-  assert.ok(chunks > 3);
-  assert.equal(rows('SELECT COUNT(*) AS count FROM crate_recovery_jobs')[0].count, 473);
-  const original = observation(1).transactionHash;
-  assert.equal(rows(`SELECT COUNT(*) AS count FROM crate_candidates WHERE hash='${original}'`)[0].count, 471);
-  for (const candidate of [observation(2_000).transactionHash, observation(2_079).transactionHash]) {
-    assert.equal(rows(`SELECT COUNT(*) AS count FROM crate_candidates WHERE hash='${candidate}'`)[0].count, 1);
-  }
-  assert.equal(rows("SELECT COUNT(*) AS count FROM receipt_token_interest WHERE token_id='4001'")[0].count, 1);
-  assert.equal(rows(`SELECT observed FROM receipt_work WHERE hash='${observation(2).transactionHash}'`)[0].observed, 1);
-  assert.equal(rows(`SELECT observed FROM receipt_work WHERE hash='${observation(3).transactionHash}'`)[0].observed, 0);
-  assert.deepEqual(preservedTables.map(table => createHash('sha256').update(JSON.stringify(rows(`SELECT * FROM ${table} ORDER BY rowid`))).digest('hex')), before);
-  for (const row of history) assert.deepEqual(rows(`SELECT * FROM transactions WHERE hash='${row.hash}'`)[0], row);
-  assert.deepEqual(rows('SELECT id,token_ids_json,ranges_json,next_check_ms,attempts FROM recovery_jobs ORDER BY id'), tokenJobs);
-  const migrated = rows('SELECT * FROM crate_candidates ORDER BY crate_token_id,hash');
-  assert.deepEqual(reopen().migrateChunk(now, 128), { ready: true, processed: 0 });
-  assert.deepEqual(rows('SELECT * FROM crate_candidates ORDER BY crate_token_id,hash'), migrated);
-  conservation(database, 20);
-});
-
-test('migration rolls back its associations and cursor together on a storage failure', t => {
-  const { database, rows, reopen } = prepareLegacyLedger(t, true);
-  const store = reopen();
-  const before = rows('SELECT * FROM reveal_recovery_migration');
-  database.exec(`CREATE TRIGGER reject_migration_candidate BEFORE INSERT ON crate_candidates
-    BEGIN SELECT RAISE(ABORT,'Migration storage unavailable'); END`);
-  assert.throws(() => store.migrateChunk(1_000_000, 128), /Migration storage unavailable/);
-  assert.deepEqual(rows('SELECT * FROM reveal_recovery_migration'), before);
-  assert.equal(rows('SELECT COUNT(*) AS count FROM crate_candidates')[0].count, 0);
-  database.exec('DROP TRIGGER reject_migration_candidate');
-  assert.equal(store.migrateChunk(1_000_000, 128).processed, 128);
+for (const [condition, change] of [
+  ['missing recovery ledger', 'DROP TABLE reveal_recovery_migration'],
+  ['missing recovery phase', 'DELETE FROM reveal_recovery_migration'],
+  ['partial migration', "UPDATE reveal_recovery_migration SET phase='transactions'"],
+  ['partial repair', "UPDATE reveal_recovery_migration SET phase='repair-watches'"],
+  ['missing lifecycle marker', "DELETE FROM reveal_migrations WHERE name='reveal-recovery-lifecycle-v1'"],
+]) test(`opening a ledger with ${condition} refuses to change existing work`, t => {
+  const { database, store, rows, reopen } = fixture(t);
+  store.admitTransaction(observation(1).transactionHash, 100, 1_000_000);
+  store.reserve([crateId(0)]);
+  database.exec(change);
+  const snapshot = () => ['receipt_work', 'transactions', 'assignments', 'reveal_migrations',
+    ...(rows("SELECT 1 FROM sqlite_schema WHERE name='reveal_recovery_migration'").length ? ['reveal_recovery_migration'] : [])]
+    .map(table => rows(`SELECT * FROM ${table} ORDER BY rowid`));
+  const before = snapshot();
+  assert.throws(reopen, /Reveal recovery upgrade incomplete/);
+  assert.deepEqual(snapshot(), before);
 });
 
 for (const outcome of ['pending', 'confirmed'] as const) test(`same-tick unscoped ${outcome} evidence cannot replace a newer crate watcher`, t => {
@@ -2029,131 +1945,27 @@ test('token provenance preserves an existing full transaction reservation at cap
   assert.equal(restored.admitTransaction(observation(20_000).transactionHash, 100, now), 'accepted');
 });
 
-test('legacy provenance import preserves an admitted unresolved reservation', t => {
-  const now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const { database, rows, reopen } = fixture(t);
-  const observed = observation(1, 500);
-  database.prepare('INSERT INTO transactions(hash,from_block,requested_all,created_at_ms,last_requested_at_ms) VALUES(?,100,1,?,?)')
-    .run(observed.transactionHash, now, now);
-  database.exec("INSERT INTO recovery_jobs(id,token_ids_json,ranges_json) VALUES('legacy-token','[\"1\"]','[{\"fromBlock\":100}]')");
-  database.exec("INSERT INTO token_recovery(token_id,job_id,status) VALUES('1','legacy-token','recovering')");
-  database.prepare("INSERT INTO provenance(token_id,transaction_hash,block_number,block_hash) VALUES('1',?,500,?)")
-    .run(observed.transactionHash, observed.blockHash);
-  database.exec('DELETE FROM reveal_recovery_migration');
-  let store = reopen();
-  assert.equal(store.opaqueCount(), 1);
-  while (!store.migrationReady()) {
-    store.migrateChunk(now, 2);
-    assert.equal(store.opaqueCount(), 1);
-    store = reopen();
-  }
-  assert.equal(rows('SELECT opaque FROM receipt_work')[0].opaque, 1);
-  assert.equal(rows('SELECT COUNT(*) AS count FROM crate_candidates')[0].count, 0);
-  assert.equal(store.admitTransaction(observed.transactionHash, 100, now), 'accepted');
-});
-
-test('migrated orphan reservations wake only for discovery after backoff', t => {
+test('restored orphan reservations wake only for discovery after backoff', t => {
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   const { database, store, rows, reopen } = fixture(t);
   store.reserve([crateId(0)]);
-  database.exec('DELETE FROM reveal_recovery_migration');
-  const migrated = reopen();
-  while (!migrated.migrationReady()) migrated.migrateChunk(now, 128);
+  database.prepare('INSERT INTO crate_recovery_jobs(crate_token_id,from_block,scan_due_ms) VALUES(?,100,?)').run(crateId(0), now);
+  const restored = reopen();
   assert.equal(rows('SELECT COUNT(*) AS count FROM crate_candidates')[0].count, 0);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const scan = migrated.claimScan(now, 'background');
+    const scan = restored.claimScan(now, 'background');
     assert.ok(scan);
-    migrated.completeCrateScan(scan, crateScan(scan, undefined, 500), now);
+    restored.completeCrateScan(scan, crateScan(scan, undefined, 500), now);
     const job = rows('SELECT receipt_due_ms,scan_due_ms FROM crate_recovery_jobs')[0];
     assert.equal(job.receipt_due_ms, Number.MAX_SAFE_INTEGER);
-    assert.equal(migrated.nextWake(now), Number(job.scan_due_ms));
-    assert.equal(migrated.claimReceipt(now + 250, 'background'), null);
-    assert.equal(migrated.claimScan(now + 250, 'background'), null);
+    assert.equal(restored.nextWake(now), Number(job.scan_due_ms));
+    assert.equal(restored.claimReceipt(now + 250, 'background'), null);
+    assert.equal(restored.claimScan(now + 250, 'background'), null);
     if (attempt === 7) assert.equal(Number(job.scan_due_ms) - now, 300_000);
     now = Number(job.scan_due_ms);
   }
-  assert.equal(migrated.summary().reserved, 20);
-});
-
-test('deployed lifecycle repair is bounded and restartable while preserving admitted work and immutable state', t => {
-  const now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const { database, store, rows, reopen } = fixture(t);
-  fillOpaqueWatches(database, now);
-  store.freeze(deployment, observation(90_000), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], now);
-  store.reserve([crateId(1)]);
-  for (const index of [20_000, 20_001]) {
-    const hash = observation(index).transactionHash;
-    database.prepare('INSERT INTO transactions(hash,from_block,requested_all,created_at_ms,last_requested_at_ms) VALUES(?,100,1,?,?)').run(hash, now, now);
-    database.prepare('INSERT INTO receipt_work(hash,requested_all,observed,opaque,created_at_ms) VALUES(?,1,1,0,?)').run(hash, now);
-  }
-  database.prepare(`INSERT INTO crate_recovery_jobs(crate_token_id,from_block,ranges_json,receipt_due_ms,scan_due_ms,
-    scan_claim_id,scan_lease_until_ms,generation,scan_claim_generation) VALUES(?,100,'[{"fromBlock":100,"toBlock":500}]',0,?,'kept-scan',?,3,3)`)
-    .run(crateId(1), now + 300_000, now + 30_000);
-  database.exec("INSERT INTO recovery_jobs(id,token_ids_json,ranges_json) VALUES('live-token','[\"5001\"]','[{\"fromBlock\":100}]')");
-  database.exec("INSERT INTO token_recovery(token_id,job_id,status) VALUES('5001','live-token','recovering')");
-  database.prepare("INSERT INTO receipt_token_interest(hash,token_id) VALUES(?,'5001')").run(observation(20_000).transactionHash);
-  database.exec(`WITH RECURSIVE ids(id) AS (SELECT 4001 UNION ALL SELECT id+1 FROM ids WHERE id<4200)
-    INSERT INTO token_recovery(token_id,status,checked_at_ms) SELECT CAST(id AS TEXT),'unminted',1000000 FROM ids`);
-  database.prepare(`INSERT INTO receipt_token_interest(hash,token_id) SELECT ?,token_id FROM token_recovery WHERE status='unminted'`)
-    .run(observation(1).transactionHash);
-  for (const token of ['1', '6000']) database.prepare('INSERT INTO receipt_token_interest(hash,token_id) VALUES(?,?)').run(observation(1).transactionHash, token);
-  database.prepare("UPDATE receipt_work SET claim_id='kept-receipt',lease_until_ms=? WHERE hash=?").run(now + 30_000, observation(1).transactionHash);
-  database.prepare("INSERT INTO receipt_claim_tokens(hash,claim_id,token_id) VALUES(?,'kept-receipt','4001')").run(observation(1).transactionHash);
-  database.exec("DELETE FROM reveal_migrations WHERE name='reveal-recovery-lifecycle-v1'");
-  let restored = reopen();
-  assert.equal(restored.migrationReady(), false);
-  assert.equal(rows('SELECT phase FROM reveal_recovery_migration')[0].phase, 'repair-watches');
-  assert.equal(restored.opaqueCount(), 10_002);
-  assert.equal(restored.admitTransaction(observation(30_000).transactionHash, 100, now), 'capacity');
-  assert.equal(restored.admitTransaction(observation(20_000).transactionHash, 100, now), 'accepted');
-  assert.equal(restored.frozen(ids(1)).length, 20);
-  assert.equal(restored.claimPublications(now, 1).length, 1);
-  const preserved = ['settings', 'pools', 'free_slots', 'crates', 'assignments', 'observations', 'publication', 'transactions', 'token_recovery', 'recovery_jobs', 'receipt_claim_tokens'];
-  const before = preserved.map(table => createHash('sha256').update(JSON.stringify(rows(`SELECT * FROM ${table} ORDER BY rowid`))).digest('hex'));
-  const scanState = rows(`SELECT from_block,ranges_json,scan_due_ms,scan_claim_id,scan_lease_until_ms,generation,scan_claim_generation FROM crate_recovery_jobs WHERE crate_token_id='${crateId(1)}'`);
-  let batches = 0;
-  while (!restored.migrationReady()) {
-    assert.equal(restored.claimReceipt(now, 'active'), null);
-    const result = restored.migrateChunk(now, 128);
-    assert.ok(result.processed <= 128);
-    assert.ok(++batches < 100);
-    const cursor = rows('SELECT * FROM reveal_recovery_migration');
-    restored = reopen();
-    assert.deepEqual(rows('SELECT * FROM reveal_recovery_migration'), cursor);
-  }
-  assert.ok(batches > 2);
-  assert.deepEqual(preserved.map(table => createHash('sha256').update(JSON.stringify(rows(`SELECT * FROM ${table} ORDER BY rowid`))).digest('hex')), before);
-  assert.deepEqual(rows(`SELECT from_block,ranges_json,scan_due_ms,scan_claim_id,scan_lease_until_ms,generation,scan_claim_generation FROM crate_recovery_jobs WHERE crate_token_id='${crateId(1)}'`), scanState);
-  assert.equal(rows(`SELECT receipt_due_ms FROM crate_recovery_jobs WHERE crate_token_id='${crateId(1)}'`)[0].receipt_due_ms, Number.MAX_SAFE_INTEGER);
-  assert.equal(restored.opaqueCount(), 10_002);
-  assert.equal(rows(`SELECT opaque FROM receipt_work WHERE hash='${observation(20_001).transactionHash}'`)[0].opaque, 1);
-  assert.deepEqual(rows('SELECT token_id FROM receipt_token_interest').map(row => row.token_id), ['5001']);
-  assert.equal(rows(`SELECT claim_id FROM receipt_work WHERE hash='${observation(1).transactionHash}'`)[0].claim_id, 'kept-receipt');
-  assert.equal(rows("SELECT COUNT(*) AS count FROM reveal_migrations WHERE name='reveal-recovery-lifecycle-v1'")[0].count, 1);
-  assert.deepEqual(restored.migrateChunk(now, 128), { ready: true, processed: 0 });
-  assert.equal(restored.admitTransaction(observation(30_000).transactionHash, 100, now), 'capacity');
-  conservation(database, 20);
-});
-
-test('lifecycle repair rolls back its changes and cursor together after storage failure', t => {
-  const now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const { database, store, rows, reopen } = fixture(t);
-  store.admitTransaction(observation(1).transactionHash, 100, now);
-  database.exec("UPDATE receipt_work SET opaque=0; DELETE FROM reveal_migrations WHERE name='reveal-recovery-lifecycle-v1'");
-  const restored = reopen();
-  const before = rows('SELECT * FROM reveal_recovery_migration');
-  database.exec("CREATE TRIGGER reject_watch_repair BEFORE UPDATE OF opaque ON receipt_work BEGIN SELECT RAISE(ABORT,'Repair unavailable'); END");
-  assert.throws(() => restored.migrateChunk(now, 128), /Repair unavailable/);
-  assert.deepEqual(rows('SELECT * FROM reveal_recovery_migration'), before);
-  assert.equal(rows('SELECT opaque FROM receipt_work')[0].opaque, 0);
-  assert.equal(restored.opaqueCount(), 1);
-  database.exec('DROP TRIGGER reject_watch_repair');
-  while (!restored.migrationReady()) restored.migrateChunk(now, 128);
-  assert.equal(rows('SELECT opaque FROM receipt_work')[0].opaque, 1);
+  assert.equal(restored.summary().reserved, 20);
 });
 
 test('live token-only recovery waits for matching receipt IDs before admitting bundled pending crates', t => {

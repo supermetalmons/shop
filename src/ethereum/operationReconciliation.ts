@@ -7,7 +7,7 @@ import { ethereumApi, EthereumApiError } from './api';
 import { retainEthereumMetadata } from './catalogRevision';
 import { hasEthereumConfirmedInventory, readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } from './confirmedInventory';
 import {
-  ETHEREUM_DROP_OPERATION_TTL, hasStoredEthereumDropOperation, migrateEthereumDropOperation, readEthereumDropOperations,
+  ETHEREUM_DROP_OPERATION_TTL, hasStoredEthereumDropOperation, readEthereumDropOperations,
   createTransactionObservations, subscribeEthereumDropOperations, wasEthereumDropOperationReplaced,
   writeEthereumDropOperation, type EthereumDropOperation,
 } from './dropOperations';
@@ -188,9 +188,10 @@ export function createEthereumOperationReconciliation() {
     const check = async (operation: EthereumDropOperation) => {
       if (!exists(operation, true)) return;
       if (isEthereumCrateUnpack(operation)) {
-        const unpack = localOperations.get(localKey(scope, operation.id))?.unpack;
+        const key = localKey(scope, operation.id);
+        const unpack = localOperations.get(key)?.unpack;
         if (unpack !== 'revealed' && !isTrackingReveal(operation.hash)) {
-          const mode = operation.id.startsWith('legacy-') ? 'restore' : 'start';
+          const mode = initiated.has(key) ? 'start' : 'restore';
           if (rememberEthereumRevealJob(scope, operation.hash, operation.submittedAt, operation, mode) === 'closed') revealCompleted(scope, operation.hash);
         }
         if (unpack === 'confirmed') return;
@@ -266,12 +267,7 @@ export function createEthereumOperationReconciliation() {
       }
     };
     let observed = new Set<string>();
-    let migrated = false;
     const polling = watchRecovery(scope, subscribeEthereumDropOperations, keepPolling => {
-      if (!migrated) {
-        migrated = true;
-        migrateEthereumDropOperation(scope, () => { migrated = false; keepPolling(); });
-      }
       const stored = readEthereumDropOperations(scope, Date.now(), true, keepPolling);
       publishOperations(stored);
       if (!config.enabled) return;

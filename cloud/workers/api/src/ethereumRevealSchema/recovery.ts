@@ -1,14 +1,11 @@
 import type { RevealSql } from '../ethereumRevealStore.js';
 
-export const LIFECYCLE_REPAIR = 'reveal-recovery-lifecycle-v1';
 export const DIRECT_RECEIPT = 'resolved=0 AND (opaque=1 OR request_pending=1 OR has_token_interest=1)';
 export const RECEIPT_WAKE = 'MAX(next_check_ms,lease_until_ms,CASE WHEN attempts>0 THEN last_checked_ms+2000 ELSE 0 END)';
 export const CRATE_SCAN_WAKE = 'MAX(scan_due_ms,scan_lease_until_ms)';
 export const TOKEN_SCAN_WAKE = 'MAX(next_check_ms,lease_until_ms)';
 
 const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS reveal_recovery_migration (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT NOT NULL,
-    cursor TEXT NOT NULL DEFAULT '',row_key TEXT,offset INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS crate_recovery_jobs (crate_token_id TEXT PRIMARY KEY,mode TEXT NOT NULL DEFAULT 'recovering',
     observed_hash TEXT,active_until_ms INTEGER NOT NULL DEFAULT 0,receipt_due_ms INTEGER NOT NULL DEFAULT 9007199254740991,
     scan_due_ms INTEGER,receipt_served_ms INTEGER NOT NULL DEFAULT 0,scan_served_ms INTEGER NOT NULL DEFAULT 0,
@@ -85,13 +82,5 @@ export function initializeRevealRecoverySchemaV1(sql: RevealSql, transaction: <T
       if (!columns.has(name)) sql.exec(`ALTER TABLE recovery_jobs ADD COLUMN ${name} ${definition}`);
     }
     sql.exec(`CREATE INDEX IF NOT EXISTS token_scan_wake ON recovery_jobs(${TOKEN_SCAN_WAKE})`);
-    if (!sql.exec('SELECT id FROM reveal_recovery_migration WHERE id=1').toArray().length) {
-      const legacy = sql.exec(`SELECT 1 AS found WHERE EXISTS(SELECT 1 FROM transactions) OR EXISTS(SELECT 1 FROM crates)
-          OR EXISTS(SELECT 1 FROM recovery_jobs) OR EXISTS(SELECT 1 FROM replacement_candidates) OR EXISTS(SELECT 1 FROM observations)`).toArray().length;
-      sql.exec('INSERT INTO reveal_recovery_migration(id,phase) VALUES(1,?)', legacy ? 'transactions' : 'ready');
-      if (!legacy) sql.exec('INSERT OR IGNORE INTO reveal_migrations(name) VALUES(?)', LIFECYCLE_REPAIR);
-    } else if (!sql.exec('SELECT 1 FROM reveal_migrations WHERE name=?', LIFECYCLE_REPAIR).toArray().length) {
-      sql.exec("UPDATE reveal_recovery_migration SET phase='repair-watches',cursor='',row_key=NULL,offset=0 WHERE id=1 AND phase='ready'");
-    }
   });
 }

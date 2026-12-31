@@ -176,11 +176,11 @@ export function subscribeEthereumStorage(key: string, listener: (changedKey?: st
 }
 
 export function subscribeEthereumRevealJobs(scope: string, listener: () => void): () => void {
-  return subscribeEthereumStorage(`${scope}:reveals`, listener, [revealJobPrefix(scope), revealClosedPrefix(scope)], listener);
+  return subscribeEthereumStorage(revealClosedPrefix(scope), listener, [revealJobPrefix(scope), revealClosedPrefix(scope)], listener);
 }
 
 const REVEAL_HASH = /^0x[0-9a-f]{64}$/;
-const REVEAL_TRACKING_ID = /^(?:legacy|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+const REVEAL_TRACKING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const revealJobPrefix = (scope: string) => `${scope}:reveal-job:v2:`;
 const revealClosedPrefix = (scope: string) => `${scope}:reveal-closed:v2:`;
 const revealClosedKey = (scope: string, hash: string, trackingId: string) => `${revealClosedPrefix(scope)}${hash}:${trackingId}`;
@@ -200,25 +200,20 @@ export function ethereumStorageKeys(prefix: string, onReadError?: () => void): S
   return keys;
 }
 
-function revealJob(value: unknown, trackingId?: string): EthereumRevealJob | null {
+function revealJob(value: unknown): EthereumRevealJob | null {
   if (value === null || typeof value !== 'object' || !('transactionHash' in value) ||
     typeof value.transactionHash !== 'string' || !REVEAL_HASH.test(value.transactionHash) ||
     !('submittedAt' in value) || !Number.isSafeInteger(value.submittedAt) || Number(value.submittedAt) < 0) return null;
-  const id = trackingId ?? ('trackingId' in value ? value.trackingId : undefined);
+  const id = 'trackingId' in value ? value.trackingId : undefined;
   if (typeof id !== 'string' || !REVEAL_TRACKING_ID.test(id)) return null;
   const batch = 'crateTokenIds' in value && parseEthereumCrateBatch(value.crateTokenIds);
   return { transactionHash: value.transactionHash, submittedAt: Number(value.submittedAt), trackingId: id,
     ...(batch && { crateTokenIds: batch.tokenIds }) };
 }
 
-function legacyEthereumRevealJobs(scope: string, onReadError?: () => void): EthereumRevealJob[] {
-  const value = readEthereumStorage<unknown>(`${scope}:reveals`, onReadError);
-  return Array.isArray(value) ? value.flatMap(entry => { const job = revealJob(entry, 'legacy'); return job ? [job] : []; }) : [];
-}
-
 function currentEthereumRevealJob(scope: string, hash: string, onReadError?: () => void): EthereumRevealJob | null {
   const job = revealJob(readEthereumStorage(`${revealJobPrefix(scope)}${hash}`, onReadError));
-  return job?.transactionHash === hash ? job : legacyEthereumRevealJobs(scope, onReadError).find(value => value.transactionHash === hash) ?? null;
+  return job?.transactionHash === hash ? job : null;
 }
 
 function revealJobStatus(scope: string, job: EthereumRevealJob) {
@@ -231,14 +226,14 @@ function revealJobStatus(scope: string, job: EthereumRevealJob) {
   const completed = readEthereumStorage(completedKey, unavailable) === true;
   if (failed) {
     const fallback = storageFallbacks.get(window)?.get(revealJobPrefix(scope) + transactionHash);
-    const localOnly = trackingId !== 'legacy' && fallback?.baseline === null && revealJob(fallback.value)?.trackingId === trackingId;
+    const localOnly = fallback?.baseline === null && revealJob(fallback.value)?.trackingId === trackingId;
     const snapshots = storageSnapshots.get(window);
     if (!localOnly || snapshots?.get(canceledKey) === 'true' || snapshots?.get(completedKey) === 'true') return 'unknown';
   }
   return completed ? 'completed' : 'open';
 }
 
-function intendedRevealCrateIds(scope: string, hash: string, operation?: EthereumSubmission | null): string[] | null {
+function intendedRevealCrateIds(scope: string, hash: string, operation?: EthereumSubmission): string[] | null {
   return operation?.scope === scope && (!('hash' in operation) || typeof operation.hash === 'string' && operation.hash.toLowerCase() === hash) &&
     normalizeEthereumAddress(operation.intent?.to) === scope.split(':')[1] ? ethereumCrateUnpackIds(operation) : null;
 }
@@ -249,40 +244,25 @@ function attachRevealCrates(scope: string, job: EthereumRevealJob, operation?: E
   if (crateTokenIds) writeEthereumStorage(`${revealJobPrefix(scope)}${job.transactionHash}`, { ...job, crateTokenIds });
 }
 
-export function migrateEthereumRevealJob(scope: string, hash: string, operation: EthereumSubmission): boolean {
-  let failed = false;
-  const job = currentEthereumRevealJob(scope, hash, () => { failed = true; });
-  if (failed) return false;
-  if (job) attachRevealCrates(scope, job, operation);
-  return true;
-}
-
 export function readEthereumRevealJobs(scope: string, { onReadError, retainCompleted }: {
   onReadError?: (hash?: string) => void;
   retainCompleted?: (job: EthereumRevealJob) => EthereumRevealJob | undefined;
 } = {}): EthereumRevealJob[] {
-  const jobs = new Map(legacyEthereumRevealJobs(scope, onReadError).map(job => [job.transactionHash, job]));
+  const jobs: EthereumRevealJob[] = [];
   const prefix = revealJobPrefix(scope);
   for (const key of ethereumStorageKeys(prefix, onReadError)) {
     const hash = key.slice(prefix.length);
-    let failed = false;
-    const job = revealJob(readEthereumStorage(key, () => { failed = true; }));
-    if (job?.transactionHash === hash) jobs.set(hash, job);
-    else if (failed) {
-      jobs.delete(hash);
-      onReadError?.(hash);
+    const job = revealJob(readEthereumStorage(key, () => onReadError?.(hash)));
+    if (!job || job.transactionHash !== hash) continue;
+    const status = revealJobStatus(scope, job);
+    if (status === 'unknown') onReadError?.(hash);
+    if (status === 'open') jobs.push(job);
+    if (status === 'completed') {
+      const retained = retainCompleted?.(job);
+      if (retained) jobs.push(retained);
     }
   }
-  const pending = readEthereumPending(scope);
-  return [...jobs.values()].flatMap(job => {
-    const status = revealJobStatus(scope, job);
-    if (status === 'unknown') onReadError?.(job.transactionHash);
-    if (status === 'completed') return retainCompleted?.(job) ?? [];
-    if (status !== 'open') return [];
-    const crateTokenIds = !job.crateTokenIds ? intendedRevealCrateIds(scope, job.transactionHash, pending) : null;
-    return crateTokenIds ? { ...job, crateTokenIds } : job;
-  })
-    .sort((a, b) => a.submittedAt - b.submittedAt || a.transactionHash.localeCompare(b.transactionHash));
+  return jobs.sort((a, b) => a.submittedAt - b.submittedAt || a.transactionHash.localeCompare(b.transactionHash));
 }
 
 export function rememberEthereumRevealJob(scope: string, transactionHash: string, submittedAt = Date.now(),
@@ -305,8 +285,8 @@ export function forgetEthereumRevealJob(scope: string, transactionHash: string, 
   if (typeof window === 'undefined') return;
   const hash = transactionHash.toLowerCase();
   if (!REVEAL_HASH.test(hash)) return;
-  const trackingId = expectedTrackingId ?? currentEthereumRevealJob(scope, hash)?.trackingId ?? 'legacy';
-  if (!REVEAL_TRACKING_ID.test(trackingId)) return;
+  const trackingId = expectedTrackingId ?? currentEthereumRevealJob(scope, hash)?.trackingId;
+  if (!trackingId || !REVEAL_TRACKING_ID.test(trackingId)) return;
   const key = completed ? revealCompletedKey(scope, hash, trackingId) : revealClosedKey(scope, hash, trackingId);
   if (readEthereumStorage(key) !== true) persistEthereumStorage(key, true);
   notifyEthereumStorage(key);
@@ -315,7 +295,7 @@ export function forgetEthereumRevealJob(scope: string, transactionHash: string, 
 export function expireEthereumRevealJobs(scope: string, jobs: readonly EthereumRevealJob[]): void {
   if (!jobs.length || typeof window === 'undefined') return;
   for (const job of jobs) persistEthereumStorage(revealClosedKey(scope, job.transactionHash, job.trackingId), true);
-  notifyEthereumStorage(`${scope}:reveals`);
+  notifyEthereumStorage(revealClosedPrefix(scope));
 }
 
 function ethereumCrateUnpackIds(operation: EthereumSubmission): string[] | null {
@@ -334,10 +314,10 @@ function ethereumCrateUnpackIds(operation: EthereumSubmission): string[] | null 
 
 export function isEthereumCrateUnpack(operation: EthereumSubmission): boolean { return ethereumCrateUnpackIds(operation) !== null; }
 
-export function readEthereumTransaction(scope: string, onReadError?: () => void): (EthereumPendingTransaction & { awaitingHash?: boolean }) | null {
-  const value = readEthereumStorage<EthereumPendingTransaction & { awaitingHash?: boolean }>(`${scope}:pending`, onReadError);
+function readEthereumTransaction(scope: string): (EthereumPendingTransaction & { awaitingHash?: boolean }) | null {
+  const value = readEthereumStorage<EthereumPendingTransaction & { awaitingHash?: boolean }>(`${scope}:pending`);
   return value && value.scope === scope && /^0x[0-9a-fA-F]{64}$/.test(value.hash) &&
-    ['mint', 'relic-claim', 'unbox', 'delivery', 'claim', 'transfer', 'cancel'].includes(value.action) && Number.isFinite(value.submittedAt) &&
+    ['delivery', 'claim', 'transfer', 'cancel'].includes(value.action) && Number.isFinite(value.submittedAt) &&
     (value.nonce === undefined || /^0x[0-9a-fA-F]+$/.test(value.nonce)) &&
     (value.transactionSender === undefined || typeof value.transactionSender === 'string' && normalizeEthereumAddress(value.transactionSender) === value.transactionSender) &&
     (value.transactionCallHash === undefined || /^0x[0-9a-f]{64}$/.test(value.transactionCallHash)) &&

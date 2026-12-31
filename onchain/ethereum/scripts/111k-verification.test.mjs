@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { encode, decode } from '@metamask/abi-utils';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { expected111kRuntime, load111kVerification, verificationRpc, verify111kDeployment, verificationSourceRequests, sourceVerification } from './111k-verification.mjs';
+import { expected111kRuntime, load111kVerification, reconcile111kMainnetReceipt, verificationRpc, verify111kDeployment, verificationSourceRequests, sourceVerification } from './111k-verification.mjs';
 
 const address = value => '0x' + value.toString(16).padStart(40, '0');
 const hash = value => '0x' + value.toString(16).padStart(64, '0');
@@ -153,10 +153,10 @@ function fixture(stage, concurrent = false, preopeningPayout = false, options = 
           : index === 4 ? [{ address: manifest.contractAddress,
             topics: [topic('CrateUnboxed(uint256,address,uint256,uint256)'), hash(crateTokenId), hash(99)],
             data: encoded(['uint256', 'uint256'], [firstArtwork, 20]) }] : [];
-        return { status: '0x1', transactionHash: entry.hash, blockHash: hash(index + 1), blockNumber,
+        return { status: '0x1', from: manifest.deployer, to: index === 0 ? null : manifest.contractAddress, transactionHash: entry.hash, blockHash: hash(index + 1), blockNumber,
           contractAddress: index === 0 ? manifest.contractAddress : null, gasUsed: '0x5208', logs };
       }
-      return { hash: entry.hash, from: manifest.deployer, to: index === 0 ? null : manifest.contractAddress,
+      return { hash: entry.hash, type: '0x0', from: manifest.deployer, to: index === 0 ? null : manifest.contractAddress,
         input: entry.data, value: hex(entry.valueWei), nonce: hex(index), chainId: hex(chainId), blockHash: hash(index + 1), blockNumber,
         ...(chainId === 1 ? { gas: hex(manifest.gasLimit), gasPrice: hex(manifest.gasPrice) } : {}) };
     }
@@ -233,6 +233,37 @@ test('verifies mainnet as a closed zero-issuance deployment with clean metadata 
   assert.notEqual(context.runtime, expected111kRuntime(context.artifact, sepolia, context.compilerOutput));
   await assert.rejects(verify111kDeployment(context, (method, params) => method === 'eth_getCode'
     ? expected111kRuntime(context.artifact, sepolia, context.compilerOutput) : rpc(method, params)), /Runtime or constructor immutables/);
+});
+
+test('historical verification pins the launch block even after the live collection has changed', async () => {
+  const { context, rpc } = fixture('closed', false, false, { chainId: 1 });
+  const snapshot = { snapshotBlock: 10, snapshotBlockHash: hash(10) };
+  const historical = (method, params = []) => {
+    if (method === 'eth_getBlockByNumber') assert.notEqual(params[0], 'latest');
+    return rpc(method, params);
+  };
+  const report = await verify111kDeployment(context, historical, 'closed', snapshot);
+  assert.equal(report.snapshotBlockHash, snapshot.snapshotBlockHash);
+  assert.equal(report.snapshotBlock, snapshot.snapshotBlock);
+  await assert.rejects(verify111kDeployment(context, historical, 'closed', { ...snapshot, snapshotBlockHash: hash(11) }),
+    /Historical verification block changed/);
+});
+
+test('receipt reconciliation requires canonical mainnet deployment evidence without reading archive state', async () => {
+  const { context, rpc } = fixture('closed', false, false, { chainId: 1 });
+  const read = (method, params) => {
+    assert.ok(['eth_chainId', 'eth_getBlockByNumber', 'eth_getTransactionReceipt', 'eth_getTransactionByHash'].includes(method));
+    return rpc(method, params);
+  };
+  const proof = await reconcile111kMainnetReceipt(context, read);
+  assert.equal(proof.transactionHash, context.journal.actions.deploy.hash);
+  assert.equal(proof.confirmations, 10);
+  for (const mutation of [{ from: address(22) }, { to: address(99) }, { contractAddress: address(44) }, { blockHash: hash(3) }]) {
+    await assert.rejects(reconcile111kMainnetReceipt(context, async (method, params) => {
+      const result = await read(method, params);
+      return method === 'eth_getTransactionReceipt' ? { ...result, ...mutation } : result;
+    }));
+  }
 });
 
 test('mainnet rejects opening, reservation, QA stages, and extra journal actions before RPC reads', async () => {

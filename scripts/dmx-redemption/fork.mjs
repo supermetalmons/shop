@@ -11,7 +11,7 @@ import {startAnvil} from '../../cloud/workers/api/runtime-test/anvil.ts';
 import {ethereumSignerAddress, signDigest} from '../../shared/ethereum/crypto.ts';
 import {dmxRedemptionDigest} from '../../shared/ethereum/tarotCrypto.ts';
 import {dmxRedemptionReceiptTokenId, encodeDmxRedeem} from '../../shared/ethereum/dmx.ts';
-import {root} from '../dmx-sale/controller-build.mjs';
+import {root} from '../dmx-sale/deployment.mjs';
 import {dispatchForkRead, localForkRpc, forkReadsOnly} from './forkRpc.mjs';
 import {activationAbi, activationData, activeActivationPin, activationProvider, readActivationState} from './activation.mjs';
 

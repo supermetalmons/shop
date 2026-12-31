@@ -4,8 +4,8 @@ import test, { afterEach, beforeEach } from 'node:test';
 import { encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../../shared/ethereum/protocol.ts';
 import {
-  forgetEthereumRevealJob, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob,
-  subscribeEthereumRevealJobs, writeEthereumStorage, type EthereumPendingTransaction,
+  forgetEthereumRevealJob, readEthereumRevealJobs, rememberEthereumRevealJob,
+  subscribeEthereumRevealJobs, type EthereumPendingTransaction,
 } from '../../../../src/ethereum/state.ts';
 import { setupFrontendDom } from '../../../helpers/frontendDom.ts';
 
@@ -14,9 +14,7 @@ const owner = `0x${'11'.repeat(20)}`;
 const scope = `11155111:${contract}:${owner}`;
 const hashA = `0x${'aa'.repeat(32)}`;
 const hashB = `0x${'bb'.repeat(32)}`;
-const hashC = `0x${'cc'.repeat(32)}`;
 const recordKey = (hash: string, selectedScope = scope) => `ethereum111k:${selectedScope}:reveal-job:v2:${hash}`;
-const legacyKey = `ethereum111k:${scope}:reveals`;
 let environment: ReturnType<typeof setupFrontendDom>;
 
 beforeEach(() => { environment = setupFrontendDom(); });
@@ -65,26 +63,22 @@ test('malformed or unrelated intents cannot attribute a transaction to selected 
   assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
 });
 
-for (const legacy of [false, true]) test(`pending intent enriches a ${legacy ? 'legacy' : 'current'} job without changing its generation`, () => {
-  if (legacy) window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
-  else rememberEthereumRevealJob(scope, hashA, 1);
+test('an unpack intent enriches the saved job without changing its generation', () => {
+  rememberEthereumRevealJob(scope, hashA, 1);
   const original = readEthereumRevealJobs(scope)[0];
-  writeEthereumStorage(`${scope}:pending`, pending());
   const enriched = { ...original, crateTokenIds: ['111112'] };
-  assert.deepEqual(readEthereumRevealJobs(scope), [enriched]);
   rememberEthereumRevealJob(scope, hashA, 1, pending());
+  assert.deepEqual(readEthereumRevealJobs(scope), [enriched]);
   const conflicting = pending();
   conflicting.intent!.data = encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111113']);
-  writeEthereumStorage(`${scope}:pending`, conflicting);
   rememberEthereumRevealJob(scope, hashA, 99, conflicting);
   assert.deepEqual(readEthereumRevealJobs(scope), [enriched]);
   forgetEthereumRevealJob(scope, hashA, original.trackingId);
   assert.deepEqual(readEthereumRevealJobs(scope), []);
 });
 
-for (const legacy of [false, true]) test(`failed enrichment cannot bypass a ${legacy ? 'legacy' : 'current'} job's unreadable cancellation marker`, t => {
-  if (legacy) window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
-  else rememberEthereumRevealJob(scope, hashA, 1);
+test('failed enrichment cannot bypass an unreadable cancellation marker', t => {
+  rememberEthereumRevealJob(scope, hashA, 1);
   const [job] = readEthereumRevealJobs(scope);
   const writes = t.mock.method(window.Storage.prototype, 'setItem', () => { throw new Error('Quota exceeded'); });
   rememberEthereumRevealJob(scope, hashA, 1, pending());
@@ -98,16 +92,6 @@ for (const legacy of [false, true]) test(`failed enrichment cannot bypass a ${le
     return getItem.call(this, key);
   });
   assert.deepEqual(readEthereumRevealJobs(scope), []);
-});
-
-test('legacy uppercase pending hashes retain the intended crate scope', () => {
-  rememberEthereumRevealJob(scope, hashA, 1);
-  const operation = { ...pending(), hash: `0x${hashA.slice(2).toUpperCase()}` };
-  writeEthereumStorage(`${scope}:pending`, operation);
-  assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
-  rememberEthereumRevealJob(scope, hashA, 1, operation);
-  writeEthereumStorage(`${scope}:pending`, null);
-  assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
 });
 
 test('closing a generation during scope enrichment cannot reopen it', t => {
@@ -132,51 +116,24 @@ for (const [outer, inner] of [['add', 'add'], ['add', 'close'], ['close', 'add']
   test(`interleaved ${outer} A and ${inner} B preserve both reveal decisions`, t => {
     if (outer === 'close') rememberEthereumRevealJob(scope, hashA, 1);
     if (inner === 'close') rememberEthereumRevealJob(scope, hashB, 2);
-    writeEthereumStorage(`${scope}:pending`, pending(hashB));
     const prototype = Object.getPrototypeOf(window.localStorage) as Storage;
     const setItem = prototype.setItem;
-    const removeItem = prototype.removeItem;
     let interleaved = false;
     const interleave = () => {
       if (interleaved) return;
       interleaved = true;
       if (inner === 'add') rememberEthereumRevealJob(scope, hashB, 2);
-      else {
-        writeEthereumStorage(`${scope}:pending`, null);
-        forgetEthereumRevealJob(scope, hashB);
-      }
+      else forgetEthereumRevealJob(scope, hashB);
     };
     mockMethod(t, prototype, 'setItem', function(key: string, value: string) { interleave(); setItem.call(this, key, value); });
-    mockMethod(t, prototype, 'removeItem', function(key: string) { interleave(); removeItem.call(this, key); });
     if (outer === 'add') rememberEthereumRevealJob(scope, hashA, 1);
     else forgetEthereumRevealJob(scope, hashA);
     assert.ok(interleaved);
     assert.deepEqual(readEthereumRevealJobs(scope).map(job => job.transactionHash), [
       ...(outer === 'add' ? [hashA] : []), ...(inner === 'add' ? [hashB] : []),
     ]);
-    if (inner === 'close') assert.equal(readEthereumPending(scope), null);
   });
 }
-
-test('legacy reveal arrays remain read-only and stale legacy writes cannot reopen a closed job', t => {
-  const legacy = JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }, { transactionHash: hashB, submittedAt: 2 },
-    { transactionHash: hashB, submittedAt: 2 }, null, {}, { transactionHash: hashC, submittedAt: -1 }]);
-  window.localStorage.setItem(legacyKey, legacy);
-  const storagePrototype: Storage = Object.getPrototypeOf(window.localStorage);
-  const writes = t.mock.method(storagePrototype, 'setItem');
-  assert.deepEqual(readEthereumRevealJobs(scope), [
-    { transactionHash: hashA, submittedAt: 1, trackingId: 'legacy' },
-    { transactionHash: hashB, submittedAt: 2, trackingId: 'legacy' },
-  ]);
-  rememberEthereumRevealJob(scope, hashB, 99);
-  assert.equal(writes.mock.callCount(), 0);
-  forgetEthereumRevealJob(scope, hashA, 'legacy');
-  assert.equal(window.localStorage.getItem(legacyKey), legacy);
-  window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 },
-    { transactionHash: hashB, submittedAt: 2 }, { transactionHash: hashC, submittedAt: 3 }]));
-  assert.deepEqual(readEthereumRevealJobs(scope).map(job => job.transactionHash), [hashB, hashC]);
-  assert.ok(writes.mock.calls.slice(0, -1).every(call => call.arguments[0] !== legacyKey));
-});
 
 test('explicitly returning to a closed hash creates a generation immune to earlier completion', () => {
   rememberEthereumRevealJob(scope, hashA, 1);
@@ -193,32 +150,6 @@ test('explicitly returning to a closed hash creates a generation immune to earli
   assert.equal(reopened.submittedAt, 3);
   assert.equal(window.localStorage.getItem(`ethereum111k:${scope}:reveal-closed:v2:${hashA}:${first.trackingId}`), 'true');
   assert.ok(window.localStorage.getItem(recordKey(hashA))?.includes(reopened.trackingId));
-});
-
-test('reading a pending unpack scopes only the matching open job', () => {
-  rememberEthereumRevealJob(scope, hashA, 1);
-  rememberEthereumRevealJob(scope, hashB, 2);
-  writeEthereumStorage(`${scope}:pending`, pending());
-  const [first, second] = readEthereumRevealJobs(scope);
-  assert.deepEqual(first.crateTokenIds, ['111112']);
-  assert.equal(second.crateTokenIds, undefined);
-  forgetEthereumRevealJob(scope, hashA, first.trackingId);
-  assert.deepEqual(readEthereumRevealJobs(scope), [second]);
-  writeEthereumStorage(`${scope}:pending`, pending(hashB));
-  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...second, crateTokenIds: ['111112'] }]);
-});
-
-test('legacy close markers survive reload and block stale reveal arrays', () => {
-  forgetEthereumRevealJob(scope, hashA, 'legacy');
-  const key = `ethereum111k:${scope}:reveal-closed:v2:${hashA}:legacy`;
-  const closed = window.localStorage.getItem(key)!;
-  environment.dom.window.close();
-  environment = setupFrontendDom();
-  window.localStorage.setItem(key, closed);
-  writeEthereumStorage(`${scope}:pending`, pending());
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
-  window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
 });
 
 for (const failure of ['blocked', 'full', 'silent'] as const) test(`${failure} storage preserves per-hash fallback jobs and closure`, () => {
@@ -240,24 +171,24 @@ for (const failure of ['blocked', 'full', 'silent'] as const) test(`${failure} s
   assert.deepEqual(readEthereumRevealJobs(scope), [replacement]);
 });
 
-test('per-hash subscriptions include same-tab writes, matching storage events, legacy changes and storage clear', () => {
+test('per-hash subscriptions include same-tab writes, matching storage events and storage clear', () => {
   let changes = 0;
   const unsubscribe = subscribeEthereumRevealJobs(scope, () => changes++);
   rememberEthereumRevealJob(scope, hashA, 1);
   assert.equal(changes, 1);
   const job = readEthereumRevealJobs(scope)[0];
-  for (const key of [recordKey(hashA), `ethereum111k:${scope}:reveal-closed:v2:${hashA}:${job.trackingId}`, legacyKey, null]) {
+  for (const key of [recordKey(hashA), `ethereum111k:${scope}:reveal-closed:v2:${hashA}:${job.trackingId}`, null]) {
     window.dispatchEvent(new window.StorageEvent('storage', { key, storageArea: window.localStorage }));
   }
-  assert.equal(changes, 5);
+  assert.equal(changes, 4);
   const otherScope = `31337:${contract}:${owner}`;
   rememberEthereumRevealJob(otherScope, hashA, 2);
   window.dispatchEvent(new window.StorageEvent('storage', { key: recordKey(hashA, otherScope), storageArea: window.localStorage }));
   window.dispatchEvent(new window.StorageEvent('storage', { key: recordKey(hashA), storageArea: window.sessionStorage }));
-  assert.equal(changes, 5);
+  assert.equal(changes, 4);
   forgetEthereumRevealJob(otherScope, hashA);
   assert.deepEqual(readEthereumRevealJobs(scope), [job]);
   unsubscribe();
   forgetEthereumRevealJob(scope, hashA);
-  assert.equal(changes, 5);
+  assert.equal(changes, 4);
 });

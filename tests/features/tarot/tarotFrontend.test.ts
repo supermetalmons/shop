@@ -750,20 +750,15 @@ test('legacy claimed status releases an unresolved wallet wait without reviving 
   assert.equal(f.confirm.mock.callCount(), 0);
 });
 
-test('status observation falls back to the legacy request shape after an API rollback', async () => {
+test('a rejected status observation does not retry without its background and finality flags', async () => {
   const bodies: TarotStatusRequest[] = [];
   mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as TarotStatusRequest;
-    bodies.push(body);
-    return body.background || body.includeFinalized
-      ? Response.json({ error: { code: 'invalid-argument' } }, { status: 400 })
-      : Response.json({ ...status(), config: { ...config, confirmationBlocks: 3 } });
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ error: { code: 'invalid-argument' } }, { status: 400 });
   });
-  const requestId = '00000000-0000-4000-8000-000000000002';
-  const response = await tarotApi.status({ ...request, requestId, background: true, includeFinalized: true });
-  assert.equal(response.config.confirmationBlocks, 3);
-  assert.equal(bodies.length, 2);
-  assert.deepEqual(bodies[1], { ...request, requestId });
+  const input = { ...request, requestId: '00000000-0000-4000-8000-000000000002', background: true, includeFinalized: true };
+  await assert.rejects(tarotApi.status(input), { status: 400 });
+  assert.deepEqual(bodies, [input]);
 });
 
 test('Tarot routing separates public artwork IDs from network-specific claim credentials', () => {

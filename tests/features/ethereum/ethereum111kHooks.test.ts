@@ -660,15 +660,19 @@ test('focus restores a missed peer operation and unmount stops its polling', asy
   assert.equal(tick.active(), 0);
 });
 
+function crateRevealResponse(hash: string, crateTokenId: string): EthereumRevealTransactionResponse {
+  return { chainId: config.chainId, contractAddress: contract,
+    dropId: config.dropId, deploymentId: 'test', status: 'revealed', retryAfterMs: 0, artworks: [{
+      tokenId: '1', crateTokenId, name: 'Painting', description: '', image: 'https://cdn.mons.shop/111k/paintings/1.png', category: 'painting',
+      attributes: [], aspectRatio: { width: 1, height: 1 }, observation: { transactionHash: hash, blockHash: hashFor(9), blockNumber: 1 },
+    }] };
+}
+
 async function foreignCompletedCrateReveal(t: TestContext, confirmed = true) {
   const tick = manualRecoveryTicks(t);
   const source = token();
   const hash = hashFor(1);
-  const response: EthereumRevealTransactionResponse = { chainId: config.chainId, contractAddress: contract,
-    dropId: config.dropId, deploymentId: 'test', status: 'revealed', retryAfterMs: 0, artworks: [{
-      tokenId: '1', crateTokenId: source.tokenId, name: 'Painting', description: '', image: 'https://cdn.mons.shop/111k/paintings/1.png', category: 'painting',
-      attributes: [], aspectRatio: { width: 1, height: 1 }, observation: { transactionHash: hash, blockHash: hashFor(9), blockNumber: 1 },
-    }] };
+  const response = crateRevealResponse(hash, source.tokenId);
   if (confirmed) confirmations.set(hash, { status: 'confirmed', confirmations: 1,
     items: [token('1', owner, 'artwork')], burnedTokenIds: [source.tokenId] });
   const gate = Promise.withResolvers<EthereumRevealTransactionResponse>();
@@ -855,22 +859,22 @@ test('restored operations reconcile silently and never expose a gallery-open sta
   assert.deepEqual(view.result.current.unpackResults, {});
 });
 
-test('legacy mint state migrates once without changing disabled checkout delivery state', async t => {
-  const legacy = savedOperation();
-  writeEthereumStorage(`${scope}:pending`, legacy);
-  const removals = t.mock.method(window.Storage.prototype, 'removeItem');
+test('retired browser formats do not revive drop activity or interfere with delivery records', async t => {
+  const old = savedOperation();
+  writeEthereumStorage(`${scope}:pending`, old);
+  writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: old.hash, submittedAt: old.submittedAt }]);
+  const receipts = t.mock.method(ethereumApi, 'confirm');
+  const requests = t.mock.method(ethereumRevealApi, 'transaction');
   const view = harness();
   await ready(view);
-  await waitFor(() => assert.equal(view.result.current.pendingMints.length, 1));
+  assert.deepEqual(view.result.current.pendingMints, []);
   assert.equal(readEthereumPending(scope), null);
-  assert.equal(removals.mock.calls.filter(call => call.arguments[0] === `ethereum111k:${scope}:pending`).length, 1);
-  assert.equal(readEthereumDropOperations(scope)[0].id, `legacy-${legacy.hash.slice(2)}`);
-  await act(async () => { view.unmount(); });
-  writeEthereumStorage(`${scope}:pending`, { ...legacy, action: 'delivery', orderId: 42 });
-  const next = harness();
-  await ready(next);
-  assert.equal(readEthereumPending(scope)?.action, 'delivery');
-  await mint(next, 'warehouse');
+  assert.deepEqual(readEthereumDropOperations(scope), []);
+  assert.deepEqual(readEthereumRevealJobs(scope), []);
+  assert.equal(receipts.mock.callCount(), 0);
+  assert.equal(requests.mock.callCount(), 0);
+  writeEthereumStorage(`${scope}:pending`, { ...old, action: 'delivery', orderId: 42 });
+  await mint(view, 'warehouse');
   assert.equal(readEthereumPending(scope)?.action, 'delivery');
 });
 
@@ -878,10 +882,10 @@ for (const [kind, method, tokenId] of [
   ['crate', ETHEREUM_FUNCTIONS.unboxCrate, '111112'],
   ['warehouse', ETHEREUM_FUNCTIONS.unboxWarehouse, '116667'],
   ['relic', ETHEREUM_FUNCTIONS.unboxRelic, '117172'],
-] as const) test(`migrating a pending ${kind} opening tracks only crate reveals after confirmation`, async t => {
+] as const) test(`restoring a pending ${kind} opening tracks only crate reveals after confirmation`, async t => {
   const hash = hashFor(1);
   const submittedAt = Date.now() - 1000;
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt,
+  writeEthereumDropOperation(scope, 'restored', { ...savedOperation(hash, submittedAt), action: 'unbox', kind, sourceTokenIds: [tokenId],
     intent: { to: contract, data: encodeCall(method, ['uint256'], [tokenId]), value: '0x0' } });
   confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [], burnedTokenIds: [tokenId] });
   const receipts = t.mock.method(ethereumApi, 'confirm');
@@ -901,57 +905,6 @@ for (const [kind, method, tokenId] of [
     assert.deepEqual(readEthereumRevealJobs(scope), []);
   }
   assert.equal(connected.sent.length, 0);
-});
-
-async function blockedRevealMigration(t: TestContext) {
-  const tick = manualRecoveryTicks(t);
-  const hash = hashFor(1);
-  const submittedAt = Date.now() - 1000;
-  rememberEthereumRevealJob(scope, hash, submittedAt);
-  const [original] = readEthereumRevealJobs(scope);
-  writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt }]);
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt,
-    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } });
-  const getItem = window.Storage.prototype.getItem;
-  const blocked = t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
-    if (key === `ethereum111k:${scope}:reveal-job:v2:${hash}`) throw new Error('Storage unavailable');
-    return getItem.call(this, key);
-  });
-  const connected = wallet();
-  const view = harness(connected);
-  await ready(view);
-  return { tick, hash, original, blocked, connected, view };
-}
-
-test('migration retries an unreadable current job without replacing it with a legacy copy', async t => {
-  const { tick, hash, original, blocked, connected, view } = await blockedRevealMigration(t);
-  assert.equal(readEthereumPending(scope)?.hash, hash);
-  assert.deepEqual(readEthereumDropOperations(scope).map(operation => operation.hash), [hash]);
-  assert.ok(view.result.current.pendingItemIds.has(token().id));
-  await act(async () => { assert.equal(await view.result.current.unbox(token()), null); });
-  assert.match(view.result.current.error!, /already opening/);
-  assert.equal(connected.sent.length, 0);
-  blocked.mock.restore();
-  await tick();
-  assert.equal(readEthereumPending(scope), null);
-  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112'] }]);
-  assert.deepEqual(readEthereumDropOperations(scope).map(operation => operation.hash), [hash]);
-});
-
-test('retrying reveal metadata after confirmation does not restore the retired transaction', async t => {
-  const { tick, hash, original, blocked, view } = await blockedRevealMigration(t);
-  const receipts = t.mock.method(ethereumApi, 'confirm');
-  confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
-  await tick();
-  assert.deepEqual(readEthereumExpected(scope), ['1']);
-  assert.deepEqual(readEthereumDropOperations(scope), []);
-  assert.equal(view.result.current.pendingItemIds.size, 0);
-  blocked.mock.restore();
-  await tick();
-  assert.equal(readEthereumPending(scope), null);
-  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112'] }]);
-  assert.deepEqual(readEthereumDropOperations(scope), []);
-  assert.equal(receipts.mock.callCount(), 1);
 });
 
 test('an unreadable retirement checkpoint guards the crate without restarting a canceled opening', async t => {
@@ -985,123 +938,13 @@ test('an unreadable retirement checkpoint guards the crate without restarting a 
   await act(async () => { assert.ok(await view.result.current.unbox(token())); });
 });
 
-test('a failed scan on a cold reload cannot revive a receipt awaiting reveal metadata', async t => {
-  const { tick, hash, original, blocked, view } = await blockedRevealMigration(t);
-  confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
-  await tick();
-  assert.deepEqual(readEthereumExpected(scope), ['1']);
-  assert.equal(readEthereumPending(scope)?.hash, hash);
-  view.unmount();
-  blocked.mock.restore();
-  const saved = Object.entries(window.localStorage);
-  dom.window.close();
-  ({ dom } = setupFrontendDom());
-  for (const [key, value] of saved) window.localStorage.setItem(key, value);
-  confirmations.clear();
-  const receipts = t.mock.method(ethereumApi, 'confirm');
-  const scan = t.mock.method(window.Storage.prototype, 'key', () => { throw new Error('Storage unavailable'); });
-  const restored = harness();
-  await ready(restored);
-  assert.equal(receipts.mock.callCount(), 0);
-  scan.mock.restore();
-  await tick();
-  assert.equal(receipts.mock.callCount(), 0);
-  assert.equal(readEthereumPending(scope), null);
-  assert.deepEqual(readEthereumDropOperations(scope), []);
-  assert.equal(restored.result.current.pendingItemIds.size, 0);
-  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112'] }]);
-});
-
-async function unscannableLegacyOpening(t: TestContext) {
-  const tick = manualRecoveryTicks(t);
-  const hash = hashFor(1);
-  const opening = { scope, action: 'unbox', hash, submittedAt: Date.now(),
-    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } };
-  writeEthereumStorage(`${scope}:pending`, opening);
-  const scan = t.mock.method(window.Storage.prototype, 'key', () => { throw new Error('Storage unavailable'); });
-  const receipts = t.mock.method(ethereumApi, 'confirm');
-  const connected = wallet();
-  const view = harness(connected);
-  await ready(view);
-  assert.ok(view.result.current.pendingItemIds.has(token().id));
-  return { tick, hash, opening, scan, receipts, connected, view };
-}
-
-test('an unreadable operation scan guards a legacy opening locally until it can be confirmed', async t => {
-  const { tick, hash, scan, receipts, connected, view } = await unscannableLegacyOpening(t);
-  await act(async () => { assert.equal(await view.result.current.unbox(token()), null); });
-  assert.equal(connected.sent.length, 0);
-  assert.equal(receipts.mock.callCount(), 0);
-  assert.equal(window.localStorage.getItem(`ethereum111k:drop-operation:v1:${scope}:legacy-${hash.slice(2)}`), null);
-  confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
-  scan.mock.restore();
-  await tick();
-  assert.equal(receipts.mock.callCount(), 1);
-  assert.deepEqual(readEthereumExpected(scope), ['1']);
-  assert.equal(readEthereumPending(scope), null);
-  assert.equal(view.result.current.pendingItemIds.size, 0);
-});
-
-for (const change of ['peer migration', 'storage clear', 'wallet switch']) test(`an unverified opening stays guarded across a ${change}`, async t => {
-  const { tick, hash, opening, connected, view, scan, receipts } = await unscannableLegacyOpening(t);
-  if (change === 'wallet switch') {
-    t.mock.getter(window, 'localStorage', () => { throw new Error('Storage unavailable'); });
-    view.rerender({ wallet: wallet(other), mintKind: 'crate' });
-    await ready(view);
-    assert.equal(view.result.current.pendingItemIds.size, 0);
-    view.rerender({ wallet: connected, mintKind: 'crate' });
-    await ready(view);
-  } else act(() => {
-    const id = `legacy-${hash.slice(2)}`;
-    const key = change === 'peer migration' ? `ethereum111k:drop-operation:v1:${scope}:${id}` : null;
-    if (key) {
-      window.localStorage.setItem(key, JSON.stringify({ ...opening, id, kind: 'crate', quantity: 1, discountedQuantity: 0, sourceTokenIds: ['111112'] }));
-      window.localStorage.removeItem(`ethereum111k:${scope}:pending`);
-    } else window.localStorage.clear();
-    window.dispatchEvent(new window.StorageEvent('storage', { key, storageArea: window.localStorage }));
-  });
-  await tick();
-  await act(async () => { assert.equal(await view.result.current.unbox(token()), null); });
-  assert.equal(connected.sent.length, 0);
-  assert.ok(view.result.current.pendingItemIds.has(token().id));
-  assert.equal(receipts.mock.callCount(), 0);
-  scan.mock.restore();
-  if (change === 'peer migration') {
-    confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
-    await tick();
-    assert.equal(receipts.mock.callCount(), 1);
-    assert.equal(view.result.current.pendingItemIds.size, 0);
-  } else if (change === 'storage clear') {
-    await tick();
-    assert.ok(view.result.current.pendingItemIds.has(token().id));
-    t.mock.method(Date, 'now', () => opening.submittedAt + ETHEREUM_DROP_OPERATION_TTL);
-    await tick();
-    assert.equal(view.result.current.pendingItemIds.size, 0);
-    assert.equal(receipts.mock.callCount(), 0);
-    assert.equal(tick.active(), 0);
-  }
-});
-
-test('clearing storage before the migration retry still blocks a duplicate opening', async t => {
-  const { tick, hash, blocked, connected, view } = await blockedRevealMigration(t);
-  blocked.mock.restore();
-  act(() => { window.localStorage.clear(); window.dispatchEvent(new window.StorageEvent('storage', { key: null })); });
-  await tick();
-  await act(async () => { assert.equal(await view.result.current.unbox(token()), null); });
-  assert.match(view.result.current.error!, /already opening/);
-  assert.equal(connected.sent.length, 0);
-  confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
-  await tick();
-  assert.deepEqual(readEthereumExpected(scope), ['1']);
-});
-
 test('a failed reveal read near expiry does not defer the original receipt until the next tick', async t => {
   const tick = manualRecoveryTicks(t);
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const hash = hashFor(1);
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt: now - ETHEREUM_DROP_OPERATION_TTL + 3_000,
-    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } });
+  const opening = { ...savedCrateOpening(), submittedAt: now - ETHEREUM_DROP_OPERATION_TTL + 3_000 };
+  writeEthereumDropOperation(scope, opening.id, opening);
   const assertFailed = failNextStorageRead(t, `ethereum111k:${scope}:reveal-job:v2:${hash}`);
   confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
   const view = harness();
@@ -1116,14 +959,14 @@ test('a failed reveal read near expiry does not defer the original receipt until
   assert.equal(tick.active(), 0);
 });
 
-for (const state of ['canceled', 'completed']) test(`migration confirms the receipt without reopening a ${state} reveal`, async t => {
+for (const state of ['canceled', 'completed']) test(`restoring a journal entry confirms the receipt without reopening a ${state} reveal`, async t => {
   const tick = manualRecoveryTicks(t);
   const hash = hashFor(1);
   const submittedAt = Date.now() - 1000;
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt,
-    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } });
-  writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt }]);
-  writeEthereumStorage(`${scope}:reveal-closed:v2:${hash}:legacy${state === 'completed' ? ':revealed' : ''}`, true);
+  const opening = { ...savedCrateOpening(), submittedAt };
+  writeEthereumDropOperation(scope, opening.id, opening);
+  rememberEthereumRevealJob(scope, hash, submittedAt, opening);
+  forgetEthereumRevealJob(scope, hash, undefined, state === 'completed');
   const requests = t.mock.method(ethereumRevealApi, 'transaction');
   const view = harness();
   await ready(view);
@@ -1136,15 +979,16 @@ for (const state of ['canceled', 'completed']) test(`migration confirms the rece
   assert.equal(tick.active(), 0);
 });
 
-for (const failedRead of [false, true]) test(`a migrated legacy reveal preserves its delayed receipt and inventory hints${failedRead ? ' after a marker read failure' : ' while indexing lags'}`, async t => {
+for (const failedRead of [false, true]) test(`a restored reveal preserves its delayed receipt and inventory hints${failedRead ? ' after a marker read failure' : ' while indexing lags'}`, async t => {
   const source = token();
   const minted = token('1', owner, 'artwork');
   const hash = hashFor(1);
   const submittedAt = Date.now() - 1000;
-  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt,
-    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], [source.tokenId]), value: '0x0' } });
-  writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt }]);
-  const assertFailed = failedRead ? failNextStorageRead(t, `ethereum111k:${scope}:reveal-closed:v2:${hash}:legacy`) : undefined;
+  const opening = { ...savedCrateOpening(), submittedAt };
+  writeEthereumDropOperation(scope, opening.id, opening);
+  rememberEthereumRevealJob(scope, hash, submittedAt, opening);
+  const [{ trackingId }] = readEthereumRevealJobs(scope);
+  const assertFailed = failedRead ? failNextStorageRead(t, `ethereum111k:${scope}:reveal-closed:v2:${hash}:${trackingId}`) : undefined;
   const receipt = Promise.withResolvers<EthereumTransactionConfirmResponse>();
   t.mock.method(ethereumApi, 'confirm', async () => receipt.promise);
   mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, _cursor, _signal, expected) => ({
@@ -2236,6 +2080,38 @@ test('a confirmed crate opening leaves matching transaction receipts in another 
   await waitFor(() => assert.deepEqual(readEthereumDropOperations(otherScope), []));
   assert.deepEqual(receipts.mock.calls.map(call => call.arguments[2]), [owner, other, other]);
   assert.equal(readEthereumRevealJobs(otherScope).length, 1);
+});
+
+test('the initiating tab recovers a peer-completed reveal after temporary storage errors', async t => {
+  const tick = manualRecoveryTicks(t);
+  const source = token();
+  const hash = hashFor(1);
+  const connected = wallet();
+  const first = harness(connected);
+  await ready(first);
+  confirmations.set(hash, { status: 'confirmed', confirmations: 1,
+    items: [token('1', owner, 'artwork')], burnedTokenIds: [source.tokenId] });
+  reveals.set(hash, crateRevealResponse(hash, source.tokenId));
+  const get = window.Storage.prototype.getItem;
+  const reads = t.mock.method(window.Storage.prototype, 'getItem', function(this: Storage, key: string) {
+    if (key.includes(':reveal-closed:')) throw new Error('Storage unavailable');
+    return get.call(this, key);
+  });
+  await act(async () => { assert.equal(await first.result.current.unbox(source), hash); });
+  await waitFor(() => assert.deepEqual(readEthereumExpected(scope), ['1']));
+  reads.mock.restore();
+
+  const second = harness();
+  await waitFor(() => assert.equal(second.result.current.unpackResults[hash]?.[0].name, 'Painting'));
+  assert.deepEqual(readEthereumRevealJobs(scope), []);
+  assert.equal(first.result.current.unpackResults[hash], undefined);
+  second.unmount();
+
+  await tick();
+  await waitFor(() => assert.equal(first.result.current.unpackResults[hash]?.[0].name, 'Painting'));
+  assert.deepEqual(first.result.current.unpackErrors, {});
+  assert.equal(connected.sent.length, 1);
+  assert.equal(tick.active(), 0);
 });
 
 test('a slower initiating observer receives its crate reveal after another observer completes the shared job', async t => {

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readCatalogOriginal } from '../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { runCheckoutGit } from '../../../scripts/shared/checkoutGit.ts';
-import { catalogArchiveFixtures, releaseInputs } from '../../../scripts/shared/workerReleaseInputs.ts';
+import { catalogArchiveFixtures, releaseInput, releaseInputs } from '../../../scripts/shared/workerReleaseInputs.ts';
 import { checkReleaseImports, snapshotReleaseSource } from '../../../scripts/shared/workerReleaseSource.mjs';
 
 function write(root: string, path: string, value = path) {
@@ -51,6 +51,7 @@ test('paired snapshots isolate release history while retaining catalog fixtures 
   runCheckoutGit(root, ['add', '-f', 'releases/111k-catalog-v7/batch.json', evidence[0]]);
   using snapshot = snapshotReleaseSource(root);
   for (const path of required) assert.equal(readFileSync(join(snapshot.path, path), 'utf8'), path);
+  assert.ok(existsSync(join(snapshot.path, releaseInput('111k-mainnet-v1', 'deployment-closed.json'))), '111K mainnet verifier input');
   for (const name of ['source.json.gz', 'manifest.json.gz']) {
     assert.ok(existsSync(join(snapshot.path, 'releases/111k-catalog-v18', name)), name);
   }

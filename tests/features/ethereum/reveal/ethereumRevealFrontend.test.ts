@@ -16,9 +16,9 @@ const { QueryClient, QueryClientProvider, focusManager, onlineManager } = await 
 const { ethereumRevealApi, EthereumRevealApiError } = await import('../../../../src/ethereum/revealApi.ts');
 const { parseEthereumInventoryItem } = await import('../../../../shared/api/ethereumItems.ts');
 const { useEthereumReveals } = await import('../../../../src/ethereum/useEthereumReveals.ts');
-const { migrateEthereumDropOperation } = await import('../../../../src/ethereum/dropOperations.ts');
+
 const { EthereumArtworkMedia } = await import('../../../../src/ethereum/EthereumArtworkMedia.tsx');
-const { ethereumInventoryScope, ethereumInventoryView, forgetEthereumRevealJob, readEthereumRevealJobs, rememberEthereumRevealJob, writeEthereumStorage } = await import('../../../../src/ethereum/state.ts');
+const { ethereumInventoryScope, ethereumInventoryView, forgetEthereumRevealJob, readEthereumRevealJobs, rememberEthereumRevealJob } = await import('../../../../src/ethereum/state.ts');
 environment.dom.window.close();
 
 const owner = `0x${'11'.repeat(20)}`;
@@ -629,11 +629,10 @@ test('an in-flight bundled reveal uses enriched crate scope without losing other
   assert.deepEqual(readEthereumRevealJobs(scope), []);
 });
 
-for (const legacy of [false, true]) test(`${legacy ? 'legacy' : 'current'} unscoped jobs cache revealed media without claiming the transaction gallery`, async t => {
+test('unscoped jobs cache revealed media without claiming the transaction gallery', async t => {
   mockPending(t);
   t.mock.method(ethereumRevealApi, 'transaction', async () => transactionResponse('revealed', [artwork()]));
-  if (legacy) writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: submissionTime + 1 }]);
-  else rememberEthereumRevealJob(scope, hash, submissionTime + 1);
+  rememberEthereumRevealJob(scope, hash, submissionTime + 1);
   let shown = 0;
   const view = harness({}, () => { shown++; });
   await waitFor(() => assert.deepEqual(readEthereumRevealJobs(scope), []));
@@ -657,9 +656,8 @@ test('enriching a saved job preserves its rate-limit cooldown and generation', a
   assert.equal(view.client.getQueryState(key)?.errorUpdatedAt, updatedAt);
 });
 
-test('a migrated legacy reveal can finish while another tab holds the checkout submission lock', async t => {
+test('a saved reveal can finish while another tab holds the checkout submission lock', async t => {
   mockPending(t);
-  writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: submissionTime + 1 }]);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const competing = navigator.locks.request(`ethereum111k-submission:${scope}`, {}, () => { entered.resolve(); return release.promise; });
@@ -668,8 +666,7 @@ test('a migrated legacy reveal can finish while another tab holds the checkout s
   t.mock.method(ethereumRevealApi, 'transaction', async () => transactionResponse('revealed', artworks));
   const shown: string[][] = [];
   try {
-    writeEthereumStorage(`${scope}:pending`, pending());
-    migrateEthereumDropOperation(scope);
+    rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending());
     harness({}, (_hash, values) => { shown.push(values.map(value => value.tokenId)); });
     await waitFor(() => assert.deepEqual(shown, [['1']]));
     assert.deepEqual(readEthereumRevealJobs(scope), []);
