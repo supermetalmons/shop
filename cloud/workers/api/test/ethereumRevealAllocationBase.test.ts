@@ -11,6 +11,7 @@ import { historicalCatalogDatabase } from './historicalCatalogDatabase.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import { revealCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
 import { backfillRevealAttributePage } from '../src/ethereumRevealAttributeBackfill.ts';
+import { acknowledgeRevealArtistAnnotation, initializeRevealArtistAnnotations, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
 import installedCollectionBlocks from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { mixedReleaseBlockHash, type MixedAllocationGroup } from '../../../../shared/ethereum/revealMixedAllocation.ts';
@@ -305,7 +306,7 @@ test('the next mixed allocation can exchange a corrected egg and preserves its r
   assert.deepEqual(f.open().catalogUpdate.reader.canonicalMetadata(['1'])[0].artwork, published.artwork);
 });
 
-test('terminal twin traits survive ordinary and owner reveal reads, stale publication, and attribute repair', t => {
+function twinInventory(t: TestContext) {
   const f = correctedInventory(t), catalog = f.store.catalogUpdate, owner = catalog.ownerHatching;
   const ids = Array.from({ length: 20 }, (_, i) => String(i + 1));
   f.random.push(3421, 0, 3421 + target.categories.eggs.count, 0);
@@ -337,6 +338,11 @@ test('terminal twin traits survive ordinary and owner reveal reads, stale public
     f.database.prepare('INSERT INTO reveal_twin_annotations VALUES(?,?,?,?,?,?,0)').run(value.tokenId, value.assetId, roles[index],
       value.targetSha256, digest(appendTwinTrait(value.metadataJson, roles[index])), value.metadataRevision + 1);
   }
+  return { f, owner, before, roles };
+}
+
+test('terminal twin traits survive ordinary and owner reveal reads, stale publication, and attribute repair', t => {
+  const { f, owner, before, roles } = twinInventory(t);
   assert.throws(() => backfillRevealAttributePage(f.sql, { audit: true, frozenThroughMs: 5000, afterTokenId: null, write: false }), /twin metadata publication/);
   const reader = f.open().catalogUpdate.reader;
   const current = reader.canonicalMetadata(['1','2','3']);
@@ -369,4 +375,49 @@ test('terminal twin traits survive ordinary and owner reveal reads, stale public
   assert.ok(!f.store.enrichment.claim(6000).some(job => job.token_id === '2'));
   f.database.exec("UPDATE reveal_twin_annotations SET predecessor_sha256='unexpected' WHERE token_id='1'");
   assert.throws(() => reader.canonicalMetadata(['1']), /predecessor changed/);
+});
+
+test('artist corrections preserve the twin predecessor on owner and crate reads across restart', t => {
+  const { f, roles } = twinInventory(t);
+  f.database.exec('UPDATE reveal_twin_annotations SET published=1');
+  const ids = ['1', '2'];
+  const twins = f.store.catalogUpdate.reader.canonicalMetadata(ids);
+  const originalCompact = f.store.catalogUpdate.reader.canonicalArtworks(ids);
+  initializeRevealArtistAnnotations(f.sql);
+  const artists = ['First artist', 'Second artist'];
+  const credits = artists.map(value => ({ trait_type: 'artist', value }));
+  const targets = twins.map(twin => {
+    const block = twin.artwork.attributes?.[0];
+    assert.ok(block?.trait_type === 'collection block' && typeof block.value === 'string');
+    const annotation = stageRevealArtistAnnotation(f.sql, twin, block.value, artists, 'artist-test', 'previous');
+    assert.ok(annotation);
+    assert.equal(annotation.predecessor_sha256, twin.targetSha256);
+    assert.ok(acknowledgeRevealArtistAnnotation(f.sql, twin.tokenId, 'artist-test'));
+    return annotation.target_sha256;
+  });
+  for (const { reader, ownerHatching } of [f.store.catalogUpdate, f.open().catalogUpdate]) {
+    assert.deepEqual(reader.canonicalMetadataBeforeArtists(ids), twins);
+    const corrected = reader.canonicalMetadata(ids);
+    const compact = reader.canonicalArtworks(ids);
+    const snapshots = reader.snapshotPage(ids).artworks;
+    for (const [i, twin] of twins.entries()) {
+      const item = corrected[i];
+      assert.equal(item.metadataRevision, twin.metadataRevision + 2);
+      assert.equal(item.targetSha256, targets[i]);
+      assert.equal(digest(item.metadataJson), targets[i]);
+      assert.deepEqual(item.expectedJsons, [twin.metadataJson]);
+      assert.equal(item.allowMissing, false);
+      assert.equal(reader.validateMetadataWrite(twin), false);
+      assert.equal(reader.validateMetadataWrite(item), true);
+      assert.equal(compact[i].metadataRevision, item.metadataRevision);
+      assert.deepEqual(snapshots[i], { tokenId: twin.tokenId, metadataJson: item.metadataJson, metadataRevision: item.metadataRevision });
+      for (const [previous, artwork] of [[originalCompact[i], compact[i]], [twin.artwork, item.artwork]]) {
+        const [block, ...traits] = previous.attributes!;
+        assert.deepEqual(artwork.attributes, [block, ...credits, ...traits.filter(trait => trait.trait_type !== 'artist')]);
+        assert.deepEqual(artwork.attributes!.at(-1), { trait_type: roles[i], value: true });
+      }
+      assert.deepEqual(JSON.parse(item.metadataJson).attributes, item.artwork.attributes);
+    }
+    assert.deepEqual(ownerHatching.hatch('1'), { kind: 'hatched', artwork: compact[0] });
+  }
 });

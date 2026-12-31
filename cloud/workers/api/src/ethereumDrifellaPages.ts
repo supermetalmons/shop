@@ -27,64 +27,22 @@ export function parseDrifellaTargets(input: unknown): Target[] {
   return input;
 }
 
-function amendment(sql: RevealSql, artwork: EthereumRevealedArtwork): Amendment | undefined {
-  if (artwork.category !== 'html' || !sql.exec("SELECT 1 FROM sqlite_schema WHERE name='reveal_drifella_pages'").toArray().length) return;
-  return sql.exec<Amendment>('SELECT * FROM reveal_drifella_pages WHERE token_id=?', artwork.tokenId).toArray()[0];
-}
-
-function amendments(sql: RevealSql, values: ReadonlyMap<string, EthereumRevealedArtwork | RevealCanonicalMetadata>): Amendment[] {
-  const ids: string[] = [];
-  for (const [id, value] of values) if (value.category === 'html') ids.push(id);
-  return ids.length ? sql.exec<Amendment>(`SELECT p.* FROM json_each(?) ids
-    JOIN reveal_drifella_pages p ON p.token_id=ids.value`, JSON.stringify(ids)).toArray() : [];
-}
-
-export function applyDrifellaArtworks(sql: RevealSql, values: Map<string, EthereumRevealedArtwork>): void {
-  for (const row of amendments(sql, values)) values.set(row.token_id, drifellaArtwork(sql, values.get(row.token_id)!, row));
-}
-
-export function applyDrifellaMetadata(sql: RevealSql, values: Map<string, RevealCanonicalMetadata>): void {
-  for (const row of amendments(sql, values)) values.set(row.token_id, drifellaMetadata(sql, values.get(row.token_id)!, row));
-}
-
-function isDrifellaV(artwork: EthereumRevealedArtwork): boolean {
+export function isDrifellaV(artwork: EthereumRevealedArtwork): boolean {
   if (artwork.category !== 'html') return false;
   const first = artwork.attributes?.[0];
   const block = artwork.collectionBlock ?? (first?.trait_type === 'collection block' ? first.value : null);
   return block === DRIFELLA_V_BLOCK;
 }
 
-// Clients have cached the stored revision. Round compact responses up and reserve the following odd revision for full traits.
-function compactRevision(revision: number): number {
-  return revision + revision % 2;
-}
-
-export function compactDrifellaArtwork(artwork: EthereumRevealedArtwork): EthereumRevealedArtwork {
-  const revision = artwork.metadataRevision;
-  if (revision === undefined || revision % 2 === 0 || !isDrifellaV(artwork)) return artwork;
-  return { ...artwork, metadataRevision: compactRevision(revision) };
-}
-
-export function drifellaInventoryRevision(item: RevealCanonicalMetadata): number {
-  const { metadataRevision, assignmentRevision, artwork } = item;
-  if (metadataRevision <= 2 * assignmentRevision + 1 || !isDrifellaV(artwork)) return metadataRevision;
-  return compactRevision(metadataRevision) + 1;
-}
-
-function applyPage(artwork: EthereumRevealedArtwork, row: Amendment): EthereumRevealedArtwork {
+export function drifellaArtwork(artwork: EthereumRevealedArtwork, row: Amendment): EthereumRevealedArtwork {
   if (artwork.category !== 'html' || artwork.image !== root + row.asset_id + '.png' ||
     artwork.animation_url !== root + row.asset_id + '.html' || row.page !== root + 'clean/' + row.asset_id + '.html' ||
     (artwork.metadataRevision ?? 0) >= row.metadata_revision) throw new Error('Drifella V artwork changed.');
   return { ...artwork, animation_url: row.page, metadataRevision: row.metadata_revision };
 }
 
-export function drifellaArtwork(sql: RevealSql, artwork: EthereumRevealedArtwork, row = amendment(sql, artwork)): EthereumRevealedArtwork {
-  return row ? applyPage(artwork, row) : artwork;
-}
-
-export function drifellaMetadata(sql: RevealSql, current: RevealCanonicalMetadata, row = amendment(sql, current.artwork)): RevealCanonicalMetadata {
-  if (!row) return current;
-  const artwork = applyPage(current.artwork, row);
+export function drifellaMetadata(current: RevealCanonicalMetadata, row: Amendment): RevealCanonicalMetadata {
+  const artwork = drifellaArtwork(current.artwork, row);
   const body = parseMetadataJson(current.metadataJson) as EthereumRevealedArtwork;
   if (current.category !== 'html' || current.assetId !== row.asset_id || current.metadataRevision + 2 !== row.metadata_revision ||
     current.targetSha256 !== row.predecessor_sha256 || sha256Text(current.metadataJson) !== row.predecessor_sha256 ||
@@ -143,7 +101,7 @@ export function stageDrifellaPages(sql: RevealSql, reader: EthereumRevealCatalog
       lookupRevealCollectionBlock(support.blocks, 'html', current.assetId) !== DRIFELLA_V_BLOCK) {
       throw new Error('Expected a revealed Drifella V artwork.');
     }
-    const previous = amendment(sql, current.artwork);
+    const previous = sql.exec<Amendment>('SELECT * FROM reveal_drifella_pages WHERE token_id=?', tokenId).toArray()[0];
     const owner = reader.ownerHatching.token(tokenId);
     const table = owner ? 'owner_hatching_publication' : 'publication';
     if (previous && previous.predecessor_sha256 === predecessorSha256 && previous.target_sha256 === targetSha256 &&

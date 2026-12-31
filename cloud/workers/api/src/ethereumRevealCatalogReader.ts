@@ -28,9 +28,8 @@ import type {
   RevealPool,
 } from './ethereumRevealCatalogTypes.js';
 import { RevealPackages } from './ethereumRevealPackages.js';
-import { applyRevealArtistArtworks, applyRevealArtistMetadata } from './ethereumRevealArtistAnnotations.js';
-import { applyTwinArtworks, applyTwinMetadata } from './ethereumRevealTwinAnnotations.js';
-import { applyDrifellaArtworks, applyDrifellaMetadata, compactDrifellaArtwork, drifellaInventoryRevision } from './ethereumDrifellaPages.js';
+import { compactRevealArtwork, correctRevealArtworks, correctRevealMetadata, inventoryMetadataRevision,
+  REVEAL_CORRECTION_TABLES_SQL } from './ethereumRevealCorrections.js';
 import { revealSlotOverrideTable, type RevealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
@@ -41,6 +40,11 @@ const CANONICAL_METADATA_PAGE_BYTES = 1024 * 1024;
 const SNAPSHOT_METADATA_BYTES = DECODED_METADATA_BATCH_SIZE * MAX_REVEAL_METADATA_BYTES;
 const ALLOCATION_BASE_REVISION = `COALESCE((SELECT target_revision FROM reveal_catalog_generations
   WHERE batch_id=(SELECT allocation_base_generation FROM settings WHERE id=1)),0)`;
+type CatalogSettings = {
+  deployment_json: string; catalog_revision: number; active_catalog_generation: string | null;
+  candidate_catalog_generation: string | null; allocation_base_generation: string | null;
+  effective_catalog_version: string | null; effective_catalog_sha256: string | null;
+};
 type UnitMapping = Pick<CanonicalMapping, 'category' | 'asset_id' | 'target_revision'>;
 
 function mappedUnit(unit: RevealOriginUnit, assignmentRevision: number, mapping?: UnitMapping): RevealEffectiveUnit {
@@ -63,9 +67,6 @@ export class EthereumRevealCatalogReader {
   private originCounts: { generation: string | null; catalog: RevealAssetCatalog; counts: ReturnType<typeof revealCategoryCounts> } | undefined;
   private mappingOriginsAvailable: boolean | undefined;
   private mixedAssetsAvailable = false;
-  private twinAnnotationsAvailable = false;
-  private drifellaPagesAvailable = false;
-  private artistAnnotationsAvailable = false;
   private slotOverrideSource: RevealSlotOverrideTable = 'owner_hatching_slot_overrides';
   private legacyCatalog?: { generation: string; catalog: RevealAssetCatalog };
   readonly packages: RevealPackages;
@@ -152,26 +153,22 @@ export class EthereumRevealCatalogReader {
       : "a.category='egg' AND a.asset_id=m.egg_id";
   }
 
-  settings(): { deployment_json: string; catalog_revision: number; active_catalog_generation: string | null;
-    candidate_catalog_generation: string | null; allocation_base_generation: string | null;
-    effective_catalog_version: string | null; effective_catalog_sha256: string | null } | null {
-    const tables = this.sql.exec<{ name: string }>(`SELECT name FROM sqlite_schema WHERE name IN
-      ('settings','reveal_mixed_artworks','reveal_effective_slot_overrides','reveal_twin_annotations','reveal_artist_annotations','reveal_drifella_pages')`).toArray();
-    this.slotOverrideSource = tables.some(table => table.name === 'reveal_effective_slot_overrides')
-      ? 'reveal_effective_slot_overrides' : 'owner_hatching_slot_overrides';
-    this.twinAnnotationsAvailable = tables.some(table => table.name === 'reveal_twin_annotations');
-    this.drifellaPagesAvailable = tables.some(table => table.name === 'reveal_drifella_pages');
-    this.artistAnnotationsAvailable = tables.some(table => table.name === 'reveal_artist_annotations');
-    this.mixedAssetsAvailable = tables.some(table => table.name === 'reveal_mixed_artworks');
-    if (!tables.some(table => table.name === 'settings')) return null;
-    const row = this.sql.exec<{ deployment_json: string; catalog_revision?: number; active_catalog_generation?: string | null;
-      candidate_catalog_generation?: string | null; allocation_base_generation?: string | null;
-      effective_catalog_version?: string | null; effective_catalog_sha256?: string | null }>(
-      'SELECT * FROM settings WHERE id=1').toArray()[0];
-    return row ? { deployment_json: row.deployment_json, catalog_revision: row.catalog_revision ?? 0,
+  settings(): CatalogSettings | null {
+    return this.catalogState().settings;
+  }
+
+  private catalogState() {
+    const tables = new Set(this.sql.exec<{ name: string }>(`SELECT name FROM sqlite_schema WHERE name IN
+      ('settings','reveal_mixed_artworks','reveal_effective_slot_overrides',${REVEAL_CORRECTION_TABLES_SQL})`).toArray().map(row => row.name));
+    this.slotOverrideSource = tables.has('reveal_effective_slot_overrides') ? 'reveal_effective_slot_overrides' : 'owner_hatching_slot_overrides';
+    this.mixedAssetsAvailable = tables.has('reveal_mixed_artworks');
+    if (!tables.has('settings')) return { tables, settings: null };
+    const row = this.sql.exec<Partial<CatalogSettings> & { deployment_json: string }>('SELECT * FROM settings WHERE id=1').toArray()[0];
+    const settings = row ? { deployment_json: row.deployment_json, catalog_revision: row.catalog_revision ?? 0,
       active_catalog_generation: row.active_catalog_generation ?? null, candidate_catalog_generation: row.candidate_catalog_generation ?? null,
       allocation_base_generation: row.allocation_base_generation ?? null,
       effective_catalog_version: row.effective_catalog_version ?? null, effective_catalog_sha256: row.effective_catalog_sha256 ?? null } : null;
+    return { tables, settings };
   }
 
   operation(batchId: string): Operation {
@@ -300,8 +297,9 @@ export class EthereumRevealCatalogReader {
   }
 
   canonicalArtworks(tokenIds: readonly string[], options?: RevealArtworkReadOptions): EthereumRevealedArtwork[] {
-    const saved = this.settings();
-    if (!saved || !tokenIds.length) return [];
+    if (!tokenIds.length) return [];
+    const { tables, settings: saved } = this.catalogState();
+    if (!saved) return [];
     const deployment = JSON.parse(saved.deployment_json) as EthereumRevealDeployment;
     const collectionBlocks = options?.includeCollectionBlock ? this.packages.blocks(
       saved.effective_catalog_version === null && saved.effective_catalog_sha256 === null && !saved.active_catalog_generation
@@ -348,10 +346,8 @@ export class EthereumRevealCatalogReader {
         values.set(row.token_id, canonical);
       }
     }
-    if (this.twinAnnotationsAvailable) applyTwinArtworks(this.sql, values);
-    if (this.drifellaPagesAvailable) applyDrifellaArtworks(this.sql, values);
-    if (this.artistAnnotationsAvailable) applyRevealArtistArtworks(this.sql, values);
-    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [compactDrifellaArtwork(values.get(tokenId)!)] : []);
+    correctRevealArtworks(this.sql, values, tables);
+    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [compactRevealArtwork(values.get(tokenId)!)] : []);
   }
 
   pools(): RevealPool[] {
@@ -419,7 +415,7 @@ export class EthereumRevealCatalogReader {
         const { tokenId, metadataJson } = item;
         bytes += Buffer.byteLength(metadataJson);
         if (bytes > SNAPSHOT_METADATA_BYTES) throw new Error('Catalog snapshot exceeds its metadata limit.');
-        artworks.push({ tokenId, metadataJson, metadataRevision: drifellaInventoryRevision(item) });
+        artworks.push({ tokenId, metadataJson, metadataRevision: inventoryMetadataRevision(item) });
       }
       offset += group.length;
     }
@@ -427,34 +423,34 @@ export class EthereumRevealCatalogReader {
   }
 
   canonicalMetadata(tokenIds: readonly string[]): RevealCanonicalMetadata[] {
-    const values = this.canonicalMetadataBeforeArtists(tokenIds);
-    if (!this.artistAnnotationsAvailable) return values;
-    const byToken = new Map(values.map(value => [value.tokenId, value]));
-    applyRevealArtistMetadata(this.sql, byToken);
-    return values.map(value => byToken.get(value.tokenId)!);
+    return this.readMetadata(tokenIds, 'canonical');
   }
 
   canonicalMetadataBeforeArtists(tokenIds: readonly string[]): RevealCanonicalMetadata[] {
-    const values = this.ownerHatching.canonicals(tokenIds);
-    const remaining = [...new Set(tokenIds)].filter(tokenId => !values.has(tokenId));
-    for (const value of this.canonicalMetadataBase(remaining)) values.set(value.tokenId, value);
-    if (!remaining.length && values.size) this.settings();
-    if (this.twinAnnotationsAvailable) applyTwinMetadata(this.sql, values);
-    if (this.drifellaPagesAvailable) applyDrifellaMetadata(this.sql, values);
-    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [values.get(tokenId)!] : []);
+    return this.readMetadata(tokenIds, 'before-artists');
   }
 
   canonicalMetadataBase(tokenIds: readonly string[]): RevealCanonicalMetadata[] {
+    return this.readMetadata(tokenIds, 'base');
+  }
+
+  private readMetadata(tokenIds: readonly string[], scope: 'base' | 'before-artists' | 'canonical'): RevealCanonicalMetadata[] {
     if (!tokenIds.length) return [];
-    const saved = this.settings();
-    if (!saved) return [];
+    const { settings, tables } = this.catalogState();
+    const values = scope === 'base' ? new Map<string, RevealCanonicalMetadata>() : this.ownerHatching.canonicals(tokenIds);
+    const remaining = [...new Set(tokenIds)].filter(id => !values.has(id));
+    if (settings && remaining.length) this.readAssignments(remaining, settings, values);
+    if (scope !== 'base') correctRevealMetadata(this.sql, values, scope, tables);
+    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [values.get(tokenId)!] : []);
+  }
+
+  private readAssignments(tokenIds: readonly string[], saved: CatalogSettings,
+    values: Map<string, RevealCanonicalMetadata>): void {
     const deployment = JSON.parse(saved.deployment_json) as EthereumRevealDeployment;
-    const values = new Map<string, RevealCanonicalMetadata>();
     let catalog: RevealAssetCatalog | undefined;
     const hasEnrichment = this.sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reveal_enrichment'").toArray().length > 0;
-    const unique = [...new Set(tokenIds)];
-    for (let offset = 0; offset < unique.length; offset += CANONICAL_METADATA_PAGE_SIZE) {
-      const page = unique.slice(offset, offset + CANONICAL_METADATA_PAGE_SIZE);
+    for (let offset = 0; offset < tokenIds.length; offset += CANONICAL_METADATA_PAGE_SIZE) {
+      const page = tokenIds.slice(offset, offset + CANONICAL_METADATA_PAGE_SIZE);
       const sizes = this.sql.exec<Pick<Assignment, 'token_id' | 'category' | 'asset_id'> & { bytes: number }>(
         `SELECT a.token_id,a.category,a.asset_id,
           COALESCE(length(CAST(a.artwork_json AS BLOB)),0)+COALESCE(length(CAST(a.metadata_json AS BLOB)),0)
@@ -497,7 +493,7 @@ export class EthereumRevealCatalogReader {
             if (mapping.attributes_json === null) throw new Error('Activated artwork attributes are missing.');
             category = mapping.category;
             assetId = mapping.asset_id;
-            catalog ??= this.activeCatalog();
+            catalog ??= this.activeCatalog(saved);
             const fresh = row.assignment_revision >= mapping.target_revision && artwork.attributes?.some(attribute => attribute.trait_type === 'collection block');
             const built = fresh
               ? { artwork, metadataJson: row.metadata_json }
@@ -523,7 +519,6 @@ export class EthereumRevealCatalogReader {
         start = end;
       }
     }
-    return tokenIds.flatMap(tokenId => values.has(tokenId) ? [values.get(tokenId)!] : []);
   }
 
   validateMetadataWrite(job: { tokenId: string; metadataRevision: number; metadataJson: string; expectedJsons: string[]; allowMissing: boolean }): boolean {

@@ -13,7 +13,7 @@ import { ethereumCollectionStatsFromData, ethereumTokenInfos } from './ethereumR
 import { fetchRevealAttributePayload, MAX_REVEAL_METADATA_BYTES, readPublishedRevealMetadata } from './ethereumRevealAttributes.js';
 import { REVEAL_ARTWORK_COUNT, revealRandomInteger } from './ethereumRevealCatalog.js';
 import { scanCanonicalMetadata } from './ethereumRevealCatalogReader.js';
-import { readRevealArtistAnnotation } from './ethereumRevealArtistAnnotations.js';
+import { ownerCorrectionQuery } from './ethereumRevealCorrections.js';
 import { hasHatchVerificationPass, MixedHatchVerification, type HatchVerificationRow } from './ethereumMixedHatchVerification.js';
 import type { EthereumOwnerHatchingReader } from './ethereumOwnerHatchingReader.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
@@ -528,6 +528,24 @@ export class EthereumOwnerHatchingOperations {
     if (!this.needsMixedVerification(row, this.status(deployment, row.batch_id))) this.verification.clear(row.batch_id);
   }
 
+  private verificationTargets(tokenIds: string[]) {
+    const targets = new Map<string, { metadataRevision: number; targetSha256: string }>();
+    if (!tokenIds.length) return targets;
+    const { sql, store } = this.options;
+    const { joins, target } = ownerCorrectionQuery(sql);
+    const amended = joins ? sql.exec<{ token_id: string }>(`SELECT t.token_id FROM owner_hatching_tokens t ${joins}
+      WHERE t.token_id IN (${tokenIds.map(() => '?').join(',')}) AND ${target} IS NOT NULL`, ...tokenIds).toArray().map(row => row.token_id) : [];
+    const { reader, ownerHatching } = store.catalogUpdate;
+    const stored = ownerHatching.reader.canonicals(tokenIds.filter(id => !amended.includes(id)));
+    for (const [tokenId, { metadataRevision, targetSha256 }] of stored) {
+      targets.set(tokenId, { metadataRevision, targetSha256 });
+    }
+    for (const { tokenId, metadataRevision, targetSha256 } of scanCanonicalMetadata(reader, amended)) {
+      targets.set(tokenId, { metadataRevision, targetSha256 });
+    }
+    return targets;
+  }
+
   private async verify(deployment: EthereumRevealDeployment, row: Preparation, request: SavedRequest): Promise<void> {
     const status = this.status(deployment, row.batch_id);
     if (!['publishing', 'observing', 'complete'].includes(row.phase) ||
@@ -549,13 +567,12 @@ export class EthereumOwnerHatchingOperations {
     const page = progress?.page(row.batch_id, pass);
     const tokens = page ?? this.options.sql.exec<{ token_id: string }>(`SELECT token_id FROM owner_hatching_tokens WHERE batch_id=?
       AND CAST(token_id AS INTEGER)>? ORDER BY CAST(token_id AS INTEGER) LIMIT 16`, row.batch_id, Number(row.verification_cursor ?? 0)).toArray();
-    const currentMetadata = (tokenId: string) => {
-      const owner = this.options.store.catalogUpdate.ownerHatching.reader.canonical(tokenId);
-      return owner?.category === 'html' || readRevealArtistAnnotation(this.options.sql, tokenId)
-        ? this.options.store.catalogUpdate.reader.canonicalMetadata([tokenId])[0] : owner;
-    };
+    const tokenIds = tokens.map(row => row.token_id);
+    const targets = this.verificationTargets(tokenIds);
     const verified = await Promise.all(tokens.map(async ({ token_id: tokenId }, index) => {
-      const { metadataRevision, targetSha256 } = currentMetadata(tokenId)!;
+      const record = targets.get(tokenId);
+      if (!record) throw new Error('Owner hatching metadata is missing from the ledger.');
+      const { metadataRevision, targetSha256 } = record;
       const url = ethereumTokenMetadataUri(deployment, tokenId);
       const object = await this.options.env.ETHEREUM_REVEAL_METADATA.get(new URL(url).pathname.slice(1));
       let error: string | undefined;
@@ -573,9 +590,10 @@ export class EthereumOwnerHatchingOperations {
       return { tokenId, metadataRevision, targetSha256, error };
     }));
     await this.options.requireCurrent();
+    const latestTargets = this.verificationTargets(tokenIds);
     const checked: HatchVerificationRow[] = [];
     for (const [index, value] of verified.entries()) {
-      const current = currentMetadata(value.tokenId);
+      const current = latestTargets.get(value.tokenId);
       if (current?.metadataRevision !== value.metadataRevision || current.targetSha256 !== value.targetSha256) {
         if (progress) continue;
         if (row.phase === 'complete') throw new Error('Owner hatching metadata changed during verification; retry the page.');

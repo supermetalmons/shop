@@ -11,7 +11,7 @@ import type { RevealSql } from '../src/ethereumRevealStore.ts';
 import { parseMetadataJson } from '../src/ethereumMetadataJson.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
-import { initializeRevealArtistAnnotations, revealArtistPublication, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
+import { initializeRevealArtistAnnotations, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
 
 const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 const observation = { transactionHash: `0x${'1'.repeat(64)}`, blockHash: `0x${'2'.repeat(64)}`, blockNumber: 123 };
@@ -412,7 +412,7 @@ test('artist credits survive a repeated holder claim and subsequent enrichment',
   initializeRevealArtistAnnotations(f.sql);
   const raw = f.store.reader.canonical('4')!;
   stageRevealArtistAnnotation(f.sql, raw, block.value, ['meinong', 'evil biscuit'], 'artist-test', 'etag-original');
-  const earlier = revealArtistPublication(f.sql, raw);
+  const earlier = new EthereumRevealCatalogReader(f.sql).canonicalMetadata(['4'])[0];
   assert.deepEqual(f.store.hatch('4', 3500), { kind: 'hatched', artwork: earlier.artwork });
   assert.equal(f.draws(), 1);
   const additional = { trait_type: 'source', value: 'preserved' };

@@ -741,14 +741,34 @@ test('published Drifella V hatches and crate reveals retain ordered revisions an
   assert.deepEqual(amend(targets), { queued: 0, existing: 2 });
   assert.deepEqual(store.claimPublications(Date.now(), 64), []);
   assert.equal(mixed.verify(batchId).hatched, 1);
-  const before = reader().snapshotPage(ids).artworks;
+  const catalog = reader();
+  const before = catalog.snapshotPage(ids).artworks;
+  const clean = catalog.canonicalMetadata(ids);
   initializeRevealArtistAnnotations(sql);
-  for (const item of reader().canonicalMetadata(ids)) {
+  for (const item of clean) {
     assert.ok(stageRevealArtistAnnotation(sql, item, drifella, ['New artist'], 'artist-operation', 'previous'));
   }
-  for (const [i, item] of reader().snapshotPage(ids).artworks.entries()) {
+  assert.deepEqual(catalog.canonicalMetadataBeforeArtists(ids), clean);
+  const credited = catalog.canonicalMetadata(ids);
+  const compact = catalog.canonicalArtworks(ids);
+  assert.deepEqual(hatch(), compact[0]);
+  for (const [i, item] of catalog.snapshotPage(ids).artworks.entries()) {
+    const page = old[i].artwork.animation_url!;
+    const cleanJson = old[i].metadataJson.replace(page, page.replace('/html/', '/html/clean/'));
+    const creditedJson = cleanJson.replace('"Interactive artist"', '"New artist"');
+    assert.equal(clean[i].metadataJson, cleanJson);
+    assert.equal(credited[i].metadataJson, creditedJson);
+    assert.equal(credited[i].metadataRevision, clean[i].metadataRevision + 2);
+    assert.equal(credited[i].targetSha256, sha256Text(creditedJson));
+    assert.deepEqual(credited[i].expectedJsons, [cleanJson]);
+    assert.equal(credited[i].allowMissing, false);
+    assert.equal(store.validateMetadataWrite(credited[i]), true);
+    assert.equal(store.validateMetadataWrite({ ...credited[i], expectedJsons: [old[i].metadataJson] }), false);
+    assert.equal(item.metadataJson, creditedJson);
     assert.equal(item.metadataRevision, before[i].metadataRevision + 2);
-    assert.equal(reader().canonicalArtworks([item.tokenId])[0].metadataRevision, item.metadataRevision - 1);
+    assert.equal(compact[i].metadataRevision, item.metadataRevision - 1);
+    assert.equal(compact[i].attributes![1].value, 'New artist');
+    assert.equal(compact[i].animation_url, clean[i].artwork.animation_url);
   }
 });
 

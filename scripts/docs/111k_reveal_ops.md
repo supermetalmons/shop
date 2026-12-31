@@ -611,6 +611,21 @@ Registration transfers the entire prefix to the reveal publisher permanently. Ge
 
 ## Publication and recovery
 
+The [correction pipeline](../../cloud/workers/api/src/ethereumRevealCorrections.ts)
+applies twin traits and Drifella page changes before artist credits. The twin
+audit checks the original amendment before credits, then checks the published
+object against the current credited metadata.
+
+Artist maintenance publishes and acknowledges credit corrections directly.
+The owner publication queue preserves those credits in subsequent publications
+and handles Drifella page changes for owner hatches. Historical twin writes
+used a separate operation after the original hatches were published.
+
+When investigating a conflict, check the stored bytes against both the
+approved predecessor and the current publication target. Compact reveal and inventory
+revisions control client caching and can differ from the publication revision.
+The owner queue still checks the stored hatch revision when acknowledging a job.
+
 Generic publishers renew OPS leases through bounded asynchronous queries. Every write and SDK retry checks the lease deadline; failed renewal aborts outstanding writes. A write lease retains a 65-second drain marker on close because an aborted storage request can still complete remotely. A crashed publisher's lease expires after two minutes, followed by the same drain period. Read-only registration verification transfers its lease without a write drain. Registry failures block publication.
 
 Confirmed assignments and metadata bytes are frozen before publication. The `ETHEREUM_REVEAL_PUBLISHER` object performs R2 reads and conditional writes independently of the allocation ledger and receipt verifier. It accepts batches of at most eight and coalesces matching in-flight token writes. To bound decoded metadata in memory, the coordinator claims up to 16 jobs at a time. It dispatches up to eight writes concurrently, commits completed outcomes together in the ledger and releases any undispatched claims.

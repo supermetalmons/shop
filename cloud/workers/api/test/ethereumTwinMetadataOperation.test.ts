@@ -8,7 +8,7 @@ import { parseTwinMetadataRequest, twinMetadataCohortHash,
 import { appendTwinTrait } from '../../../../shared/ethereum/twinMetadataTrait.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { RevealCanonicalMetadata } from '../src/ethereumRevealCatalogTypes.ts';
-import { applyTwinMetadata } from '../src/ethereumRevealTwinAnnotations.ts';
+import { correctRevealMetadata } from '../src/ethereumRevealCorrections.ts';
 import type { RevealSql } from '../src/ethereumRevealStore.ts';
 import { EthereumTwinMetadataOperation } from '../src/ethereumTwinMetadata.ts';
 
@@ -63,7 +63,7 @@ function fixture(t: TestContext) {
   } as unknown as Pick<R2Bucket, 'get'>;
   function canonical(id: string) {
     const result = new Map([[id, originals.get(id)!]]);
-    applyTwinMetadata(sql, result);
+    correctRevealMetadata(sql, result, 'before-artists');
     return result.get(id)!;
   }
   const verifier = new EthereumTwinMetadataOperation({

@@ -73,6 +73,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
     missing: new Set<string>(), nonEgg: new Set<string>(), protected: new Set<number>(), claimed: new Set<string>(),
     randomCalls: 0, rpcCalls: 0, tokenFailure: null as Error | null, snapshotFailure: null as Error | null,
     canonicalHashes: new Map<number, string>(),
+    publishedMetadata: new Map<string, string>(),
     tokenCalls: [] as Array<{ ids: string[]; block: unknown }>, recovered: [] as string[][], traitIds: [] as number[], objectReads: [] as string[],
     prepared: null as OwnerHatchingBatchInput | null,
   };
@@ -85,6 +86,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
     const row = stored(tokenId);
     return JSON.stringify({ name: tokenId, readyToHatch: row.status === 'ready' || undefined, metadataRevision: row.metadata_revision });
   };
+  const publishedMetadata = (tokenId: string) => state.publishedMetadata.get(tokenId) ?? metadata(tokenId);
   const owner = {
     reader: {
       hasProtectedEgg: (id: number) => state.protected.has(id),
@@ -92,7 +94,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
         hatched: Number(database.prepare("SELECT COUNT(*) AS n FROM owner_hatching_tokens WHERE batch_id=? AND status='hatched'").get(batchId)!.n),
         pendingPublication: state.prepared.readyCount - state.published, conflicts: state.conflicts,
         pendingEnrichment: state.pendingEnrichment, failedEnrichment: state.failedEnrichment } : null,
-      canonical: (tokenId: string) => ({ targetSha256: digest(metadata(tokenId)), metadataRevision: stored(tokenId).metadata_revision }),
+      canonicals: (ids: string[]) => new Map(ids.map(id => [id, { targetSha256: digest(metadata(id)), metadataRevision: stored(id).metadata_revision }])),
     },
     eligibleCandidate: (tokenId: string) => !state.nonEgg.has(tokenId) && !state.protected.has(Number(tokenId)) &&
       !state.claimed.has(tokenId) && !database.prepare('SELECT 1 FROM owner_hatching_tokens WHERE token_id=?').get(tokenId),
@@ -148,7 +150,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
       if (state.missingObject) return null;
       if (state.r2Gate) await state.r2Gate;
       if (state.revisionChanged) { revise(tokenId); state.revisionChanged = false; }
-      const body = state.badObject ? '{}' : metadata(tokenId);
+      const body = state.badObject ? '{}' : publishedMetadata(tokenId);
       return { size: state.oversized ? MAX_REVEAL_METADATA_BYTES + 1 : Buffer.byteLength(body),
         httpMetadata: { contentType: 'application/json; charset=utf-8', cacheControl: state.badHeaders ? 'public' : 'no-store' },
         async text() { return body; } };
@@ -175,7 +177,7 @@ function fixture(t: TestContext, overrides: Partial<typeof begin> = {}) {
       const tokenId = /\/(\d+)\.json$/.exec(String(input))![1];
       if (state.publicFailure === 'offline') throw new Error('Cannot fetch ' + input);
       if (state.publicFailure === 'superseded') revise(tokenId);
-      return new Response(state.publicFailure === 'stale' || state.publicFailure === 'superseded' ? '{}' : metadata(tokenId),
+      return new Response(state.publicFailure === 'stale' || state.publicFailure === 'superseded' ? '{}' : publishedMetadata(tokenId),
         { headers: { 'Content-Type': 'application/json', 'Cache-Control': state.publicFailure === 'headers' ? 'public' : 'no-store' } });
     }
     if (String(input).startsWith('https://cdn.lil.org/')) {
@@ -1405,6 +1407,44 @@ test('resuming a mixed verification pass rechecks an amended HTML hatch after pu
   assert.deepEqual(updated.map(row => row.annotation_sha256), [credited]);
   resumed.record(f.batchId, pass, updated);
   assert.deepEqual(resumed.page(f.batchId, pass, false), []);
+});
+
+test('verification rechecks only the hatch whose correction changed during the storage read', async t => {
+  const f = await mixedVerificationFixture(t);
+  f.claim('1');
+  f.claim('2');
+  const { reader } = f.store.catalogUpdate;
+  const page = JSON.stringify({ name: '1', animation_url: 'https://cdn.lil.org/nft/111k/html/clean/1.html' });
+  const credited = JSON.stringify({ name: '2', attributes: [{ trait_type: 'artist', value: 'New artist' }] });
+  const targets = new Map([['1', digest(page)], ['2', digest(credited)]]);
+  f.state.publishedMetadata.set('1', page);
+  f.database.exec('CREATE TABLE reveal_drifella_pages(token_id TEXT PRIMARY KEY,target_sha256 TEXT NOT NULL)');
+  f.database.prepare('INSERT INTO reveal_drifella_pages VALUES(?,?)').run('1', digest(page));
+  const reads: string[][] = [];
+  t.mock.method(reader, 'canonicalMetadata', (ids: string[]) => {
+    reads.push(ids);
+    return ids.map(tokenId => ({ tokenId, targetSha256: targets.get(tokenId)!, metadataRevision: 5 }));
+  });
+  const blocked = Promise.withResolvers<void>();
+  f.state.r2Gate = blocked.promise;
+  const pending = f.run('verify');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [['1']]);
+  f.database.exec('CREATE TABLE reveal_artist_annotations(token_id TEXT PRIMARY KEY,target_sha256 TEXT NOT NULL)');
+  f.database.prepare('INSERT INTO reveal_artist_annotations VALUES(?,?)').run('2', digest(credited));
+  blocked.resolve();
+  await pending;
+  f.state.r2Gate = null;
+  assert.deepEqual(reads[1].toSorted(), ['1', '2']);
+  assert.equal(f.count('owner_hatching_verification'), 15);
+  await assert.rejects(f.run('verify'), /Owner hatching metadata verification did not match/);
+  assert.equal(f.count('owner_hatching_verification'), 15);
+  f.state.publishedMetadata.set('2', credited);
+  await f.run('verify');
+  assert.equal(f.state.objectReads.filter(id => id === '1').length, 1);
+  assert.equal(f.state.objectReads.filter(id => id === '2').length, 3);
+  const verified = f.database.prepare('SELECT annotation_sha256 FROM owner_hatching_verification WHERE token_id=?');
+  for (const [tokenId, hash] of targets) assert.equal(verified.get(tokenId)?.annotation_sha256, hash);
 });
 
 test('mixed completion retains verified rows across registry retries and rechecks only late claims', async t => {

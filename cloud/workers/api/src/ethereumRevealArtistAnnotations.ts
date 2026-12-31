@@ -62,12 +62,6 @@ export function readRevealArtistAnnotation(sql: RevealSql, tokenId: string): Rev
     : undefined;
 }
 
-function annotations(sql: RevealSql, ids: Iterable<string>): RevealArtistAnnotation[] {
-  const tokenIds = [...ids];
-  return tokenIds.length ? sql.exec<RevealArtistAnnotation>(`SELECT a.* FROM json_each(?) ids
-    JOIN reveal_artist_annotations a ON a.token_id=ids.value`, JSON.stringify(tokenIds)).toArray() : [];
-}
-
 function distinctArtists(artists: unknown): artists is string[] {
   return Array.isArray(artists) && artists.length > 0 && new Set(artists).size === artists.length &&
     artists.every(name => typeof name === 'string' && name.length > 0 && name.trim() === name);
@@ -122,7 +116,7 @@ export function validateRevealArtistEnrichment(sql: RevealSql, tokenId: string, 
   return annotation !== undefined;
 }
 
-function applyAnnotation(current: RevealCanonicalMetadata, annotation: RevealArtistAnnotation): RevealCanonicalMetadata {
+export function artistMetadata(current: RevealCanonicalMetadata, annotation: RevealArtistAnnotation): RevealCanonicalMetadata {
   if (current.category !== annotation.category || current.assetId !== annotation.asset_id || current.assignmentRevision !== annotation.assignment_revision ||
     current.metadataRevision < annotation.predecessor_revision || current.metadataRevision > annotation.predecessor_revision + 1) {
     throw new Error('Artist amendment artwork identity or predecessor revision changed.');
@@ -147,27 +141,13 @@ function applyAnnotation(current: RevealCanonicalMetadata, annotation: RevealArt
     artwork: { ...current.artwork, attributes, metadataRevision } };
 }
 
-export function applyRevealArtistMetadata(sql: RevealSql, values: Map<string, RevealCanonicalMetadata>): void {
-  for (const annotation of annotations(sql, values.keys())) {
-    values.set(annotation.token_id, applyAnnotation(values.get(annotation.token_id)!, annotation));
-  }
-}
-
-export function revealArtistPublication(sql: RevealSql, current: RevealCanonicalMetadata): RevealCanonicalMetadata {
-  const annotation = readRevealArtistAnnotation(sql, current.tokenId);
-  return annotation ? applyAnnotation(current, annotation) : current;
-}
-
-export function applyRevealArtistArtworks(sql: RevealSql, artworks: Map<string, EthereumRevealedArtwork>): void {
-  for (const annotation of annotations(sql, artworks.keys())) {
-    const artwork = artworks.get(annotation.token_id)!;
-    if (artwork.category !== annotation.category) throw new Error('Artist amendment artwork category changed.');
-    const existing = artwork.attributes ?? [];
-    const collectionBlock = existing.find(attr => attr.trait_type === 'collection block') ??
-      { trait_type: 'collection block', value: annotation.collection_block };
-    if (collectionBlock.value !== annotation.collection_block) throw new Error('Artist amendment artwork collection block changed.');
-    artworks.set(annotation.token_id, { ...artwork, attributes: [collectionBlock, ...artistTraits(storedArtists(annotation)),
-      ...existing.filter(attr => attr.trait_type !== 'artist' && attr.trait_type !== 'collection block')],
-      metadataRevision: Math.max(artwork.metadataRevision ?? 0, annotation.predecessor_revision) + revisionOffset });
-  }
+export function artistArtwork(artwork: EthereumRevealedArtwork, annotation: RevealArtistAnnotation): EthereumRevealedArtwork {
+  if (artwork.category !== annotation.category) throw new Error('Artist amendment artwork category changed.');
+  const existing = artwork.attributes ?? [];
+  const collectionBlock = existing.find(attr => attr.trait_type === 'collection block') ??
+    { trait_type: 'collection block', value: annotation.collection_block };
+  if (collectionBlock.value !== annotation.collection_block) throw new Error('Artist amendment artwork collection block changed.');
+  return { ...artwork, attributes: [collectionBlock, ...artistTraits(storedArtists(annotation)),
+    ...existing.filter(attr => attr.trait_type !== 'artist' && attr.trait_type !== 'collection block')],
+    metadataRevision: Math.max(artwork.metadataRevision ?? 0, annotation.predecessor_revision) + revisionOffset };
 }

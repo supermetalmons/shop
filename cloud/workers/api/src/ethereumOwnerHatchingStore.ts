@@ -1,11 +1,10 @@
 import { initializeOwnerHatchingSchemaV1 } from './ethereumRevealSchema/ownerHatching.js';
-import { applyTwinArtworks, hasTwinAnnotations } from './ethereumRevealTwinAnnotations.js';
-import { compactDrifellaArtwork, drifellaArtwork, drifellaMetadata } from './ethereumDrifellaPages.js';
+import { compactRevealArtwork, correctRevealArtworks, correctRevealMetadata } from './ethereumRevealCorrections.js';
 import { REVEAL_ARTWORK_CATEGORIES } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { sha256Text as hash } from '../../../../shared/sha256.js';
 import { MAX_REVEAL_METADATA_BYTES } from './ethereumRevealAttributes.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
-import { applyRevealArtistArtworks, hasRevealArtistAnnotations, revealArtistPublication, validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
+import { validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
 import { revealRandomInteger } from './ethereumRevealCatalog.js';
 import type { RevealOriginUnit } from './ethereumRevealCatalogTypes.js';
 import type { RevealPublicationJob, RevealPublicationResult, RevealSql } from './ethereumRevealStore.js';
@@ -169,10 +168,9 @@ export class EthereumOwnerHatchingStore {
       if (!token) return { kind: 'not-ready' };
       const previous = parseMetadataJson(token.canonical_json) as OwnerHatchingCanonical;
       if (token.status === 'hatched') {
-        const artworks = new Map([[tokenId, drifellaArtwork(this.sql, previous.artwork)]]);
-        if (hasTwinAnnotations(this.sql)) applyTwinArtworks(this.sql, artworks);
-        if (hasRevealArtistAnnotations(this.sql)) applyRevealArtistArtworks(this.sql, artworks);
-        return { kind: 'hatched', artwork: compactDrifellaArtwork(artworks.get(tokenId)!) };
+        const artworks = new Map([[tokenId, previous.artwork]]);
+        correctRevealArtworks(this.sql, artworks);
+        return { kind: 'hatched', artwork: compactRevealArtwork(artworks.get(tokenId)!) };
       }
       if (!this.hooks.eligibleEgg(tokenId, token.egg_id)) return { kind: 'not-ready' };
       const original = parseMetadataJson(token.original_json) as OwnerHatchingCanonical;
@@ -233,8 +231,16 @@ export class EthereumOwnerHatchingStore {
       if (token.grail_asset_id === null && asset.attributesJson === undefined) {
         this.sql.exec('INSERT INTO owner_hatching_enrichment(token_id,metadata_revision) VALUES(?,?)', tokenId, metadataRevision);
       }
-      return { kind: 'hatched', artwork: compactDrifellaArtwork(artwork) };
+      return { kind: 'hatched', artwork: compactRevealArtwork(artwork) };
     });
+  }
+
+  private publicationMetadata(tokenIds: string[]) {
+    const corrected = this.reader.canonicals(tokenIds);
+    const storedRevisions = new Map<string, number>();
+    for (const [id, value] of corrected) storedRevisions.set(id, value.metadataRevision);
+    if (corrected.size) correctRevealMetadata(this.sql, corrected, 'owner-publication');
+    return { storedRevisions, corrected };
   }
 
   claimPublications(now: number, limit = 8): RevealPublicationJob[] {
@@ -242,9 +248,10 @@ export class EthereumOwnerHatchingStore {
     return this.transaction(() => {
       const rows = this.sql.exec<OwnerHatchingPublicationRow>(`SELECT * FROM owner_hatching_publication
         WHERE status='pending' AND next_check_ms<=? ORDER BY next_check_ms,CAST(token_id AS INTEGER) LIMIT ?`, now, limit).toArray();
+      const { corrected } = this.publicationMetadata(rows.map(row => row.token_id));
       const claimId = crypto.randomUUID();
       return rows.map(row => {
-        const canonical = revealArtistPublication(this.sql, drifellaMetadata(this.sql, this.reader.canonical(row.token_id)!));
+        const canonical = corrected.get(row.token_id)!;
         this.sql.exec(`UPDATE owner_hatching_publication SET next_check_ms=?,attempts=attempts+1,claim_id=? WHERE token_id=?`, now + 60_000, claimId, row.token_id);
         return { token_id: row.token_id, metadata_json: canonical.metadataJson, placeholder_json: canonical.expectedJsons[0],
           attempts: row.attempts, claim_id: claimId, metadata_revision: canonical.metadataRevision,
@@ -256,18 +263,17 @@ export class EthereumOwnerHatchingStore {
   completePublications(results: RevealPublicationResult[], now: number): RevealPublicationResult[] {
     return this.transaction(() => {
       const applied: RevealPublicationResult[] = [];
+      const { storedRevisions, corrected } = this.publicationMetadata(results.map(({ job }) => job.token_id));
       for (const result of results) {
         const { job, status } = result;
-        const raw = this.reader.canonical(job.token_id);
-        if (!raw) continue;
-        const current = revealArtistPublication(this.sql, drifellaMetadata(this.sql, raw));
-        if (current.metadataRevision !== job.metadata_revision || current.metadataJson !== job.metadata_json) continue;
+        const current = corrected.get(job.token_id);
+        if (!current || current.metadataRevision !== job.metadata_revision || current.metadataJson !== job.metadata_json) continue;
         const next = status === 'superseded' ? now : now + Math.min(300_000, 1_000 * 2 ** Math.min(job.attempts + 1, 8));
         const updated = this.sql.exec(`UPDATE owner_hatching_publication SET status=?,next_check_ms=?,claim_id=NULL,
           attempts=CASE WHEN ?='superseded' THEN ? ELSE attempts END
           WHERE token_id=? AND status='pending' AND metadata_revision=? AND attempts=? AND claim_id IS ? RETURNING token_id`,
           status === 'published' ? 'published' : status === 'conflict' ? 'conflict' : 'pending', next, status, job.attempts,
-          job.token_id, raw.metadataRevision, job.attempts + 1, job.claim_id ?? null).toArray().length;
+          job.token_id, storedRevisions.get(job.token_id)!, job.attempts + 1, job.claim_id ?? null).toArray().length;
         if (updated) applied.push(result);
       }
       return applied;
