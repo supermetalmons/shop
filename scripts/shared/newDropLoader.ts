@@ -1,129 +1,69 @@
-import { existsSync, readdirSync, statSync } from 'fs';
-import path from 'path';
-import { pathToFileURL } from 'url';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeAndValidateDropId } from './deploymentRegistry.ts';
 import type { NewDropConfig } from './newDropConfig.ts';
-
-const NEW_DROP_CONFIGS_DIR_RELATIVE_PATH = path.join('scripts', 'newDrops');
-
-function normalizeNewDropId(value: string | undefined): string {
-  return String(value || '').trim().toLowerCase();
-}
-
-function formatKnownNewDropIds(knownDropIds: string[]): string {
-  return knownDropIds.length ? knownDropIds.join(', ') : '(none)';
-}
 
 export function newDropConfigUsage(scriptName = 'deploy-all-onchain'): string {
   return `Run:\n  npm run ${scriptName} -- <dropId>\n`;
 }
 
-function getNewDropConfigsDir(root: string): string {
-  return path.join(root, NEW_DROP_CONFIGS_DIR_RELATIVE_PATH);
-}
+const changed = 'Drop recipe or discount list changed during deployment. Preserve the journal and rerun after review.';
 
-function getNewDropConfigPath(root: string, dropId: string): string {
-  return path.join(getNewDropConfigsDir(root), `${dropId}.ts`);
-}
-
-function listNewDropConfigIds(root: string): string[] {
-  const configsDir = getNewDropConfigsDir(root);
-  if (!existsSync(configsDir)) return [];
-  return readdirSync(configsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts') && !entry.name.startsWith('.'))
-    .map((entry) => normalizeNewDropId(entry.name.slice(0, -3)))
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
-}
-
-async function importModuleFresh(filePath: string): Promise<Record<string, unknown>> {
-  const href = pathToFileURL(filePath).href;
-  const mtimeMs = existsSync(filePath) ? statSync(filePath).mtimeMs : Date.now();
-  return (await import(`${href}?t=${mtimeMs}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`)) as Record<
-    string,
-    unknown
-  >;
-}
-
-function isNewDropConfig(value: unknown): value is NewDropConfig {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const obj = value as Record<string, unknown>;
-  return Boolean(
-    obj.shared &&
-      typeof obj.shared === 'object' &&
-      !Array.isArray(obj.shared) &&
-      obj.deploy &&
-      typeof obj.deploy === 'object' &&
-      !Array.isArray(obj.deploy) &&
-      obj.onchain &&
-      typeof obj.onchain === 'object' &&
-      !Array.isArray(obj.onchain),
-  );
-}
-
-export async function loadNewDropConfigById(args: {
-  root: string;
-  dropId: string;
-}): Promise<{
-  config: NewDropConfig;
-  configPath: string;
-  knownDropIds: string[];
-}> {
-  if (!String(args.dropId || '').trim()) {
-    throw new Error(`Missing dropId.\n${newDropConfigUsage()}`);
-  }
-  const requestedDropId = normalizeAndValidateDropId(
-    args.dropId,
-    'requested dropId',
-  );
-  const knownDropIds = listNewDropConfigIds(args.root);
-
-  const configPath = getNewDropConfigPath(args.root, requestedDropId);
-  const relativeConfigPath = path.relative(args.root, configPath) || configPath;
-
+export async function loadNewDropConfigById({ root, dropId }: { root: string; dropId: string }) {
+  if (!dropId?.trim()) throw new Error(`Missing dropId.\n${newDropConfigUsage()}`);
+  const id = normalizeAndValidateDropId(dropId, 'requested dropId');
+  const directory = path.join(root, 'scripts', 'newDrops');
+  const configPath = path.join(directory, `${id}.ts`);
+  const relative = path.relative(root, configPath);
+  const knownDropIds = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.ts') && !entry.name.startsWith('.'))
+    .map(entry => entry.name.slice(0, -3).trim().toLowerCase())
+    .sort((a, b) => a.localeCompare(b)) : [];
   if (!existsSync(configPath)) {
-    throw new Error(
-      `Could not find a new drop config for ${requestedDropId}.\n` +
-        `Expected file: ${relativeConfigPath}\n` +
-        `Known drop configs: ${formatKnownNewDropIds(knownDropIds)}\n` +
-        `${newDropConfigUsage()}`,
-    );
+    throw new Error(`Could not find a new drop config for ${id}.\nExpected file: ${relative}\n` +
+      `Known drop configs: ${knownDropIds.join(', ') || '(none)'}\n${newDropConfigUsage()}`);
   }
 
-  let mod: Record<string, unknown>;
-  try {
-    mod = await importModuleFresh(configPath);
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(`Could not load new drop config from ${relativeConfigPath}: ${reason}`);
+  const source = readFileSync(configPath);
+  const url = pathToFileURL(configPath);
+  url.searchParams.set('t', crypto.randomUUID());
+  const mod = await import(url.href).catch(error => {
+    throw new Error(`Could not load new drop config from ${relative}: ${String(error)}`, { cause: error });
+  });
+  const config: NewDropConfig = mod.NEW_DROP ?? mod.default;
+  if (![config, config?.shared, config?.deploy, config?.onchain].every(value => value && typeof value === 'object' && !Array.isArray(value))) {
+    throw new Error(`Could not read NEW_DROP from ${relative}. Expected a NewDropConfig object.`);
   }
+  const configuredId = config.onchain.dropId;
+  const configured = normalizeAndValidateDropId(typeof configuredId === 'string' ? configuredId : '', 'NEW_DROP.onchain.dropId');
+  if (configured !== id) throw new Error(`Drop config file name must match NEW_DROP.onchain.dropId: ${relative} specifies ${configured}.`);
+  if (!source.equals(readFileSync(configPath))) throw new Error(changed);
+  return { config, configPath, knownDropIds };
+}
 
-  const candidate = mod.NEW_DROP ?? mod.default;
-  if (!isNewDropConfig(candidate)) {
-    throw new Error(
-      `Could not read NEW_DROP from ${relativeConfigPath}.\n` +
-        `Expected that file to export a NewDropConfig as \`NEW_DROP\`.`,
-    );
-  }
+function fingerprint(config: NewDropConfig) {
+  return createHash('sha256').update(JSON.stringify(config)).digest('hex');
+}
 
-  const configuredDropId = normalizeAndValidateDropId(
-    typeof candidate.onchain.dropId === 'string'
-      ? candidate.onchain.dropId
-      : undefined,
-    'NEW_DROP.onchain.dropId',
-  );
-  if (configuredDropId !== requestedDropId) {
-    throw new Error(
-      `Drop config file name must match NEW_DROP.onchain.dropId.\n` +
-        `- requested dropId : ${requestedDropId}\n` +
-        `- config file      : ${relativeConfigPath}\n` +
-        `- configured dropId: ${configuredDropId}`,
-    );
-  }
-
-  return {
-    config: candidate,
-    configPath,
-    knownDropIds,
+export function deploymentInputCheck(root: string, configPath: string, config: NewDropConfig) {
+  const csv = config.onchain.discountWhitelistCsvRelativePath;
+  const files = csv ? [configPath, path.resolve(root, csv)] : [configPath];
+  const reviewed = files.map(file => readFileSync(file));
+  const expected = fingerprint(config);
+  return () => {
+    // A new process also reloads imported recipe values that Node caches by URL.
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), root, config.onchain.dropId], {
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'], encoding: 'utf8',
+    });
+    if (child.status !== 0 || child.output[3] !== expected ||
+        files.some((file, i) => !reviewed[i].equals(readFileSync(file)))) throw new Error(changed);
   };
+}
+
+if (import.meta.main) {
+  const { config } = await loadNewDropConfigById({ root: process.argv[2], dropId: process.argv[3] });
+  writeFileSync(3, fingerprint(config));
 }

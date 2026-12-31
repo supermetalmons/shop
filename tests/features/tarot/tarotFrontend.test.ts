@@ -4028,6 +4028,68 @@ test('a collection change cancels an open passkey ceremony before it can claim a
   await waitFor(() => assert.equal(claim.mock.calls[0].arguments[0].expectedCollection, replacement));
 });
 
+test('a new passkey confirmation cannot claim the replacement collection before React closes the prompt', async t => {
+  supportTarotPasskeys();
+  setMediaQueryMatches('(prefers-reduced-motion: reduce)', true);
+  const session = { wallet: { chainId: 11155111 as const, address: owner }, credentialId: 'new-passkey' };
+  const login = Promise.withResolvers<typeof session>();
+  const refresh = Promise.withResolvers<TarotStatus>();
+  const replacement = '0x' + '45'.repeat(20);
+  const read = t.mock.method(tarotApi, 'status', async (): Promise<TarotStatus> => ({ ...status(), passkeyEnabled: true }));
+  t.mock.method(walletApi, 'prepareRegistration', async () => ({ challengeId: code, expiresAt: Date.now() + 300_000,
+    response: { id: session.credentialId } as Awaited<ReturnType<typeof walletApi.prepareRegistration>>['response'] }));
+  t.mock.method(walletApi, 'verifyRegistration', async () => session);
+  const signIn = t.mock.method(walletApi, 'login', () => login.promise);
+  const claim = t.mock.method(tarotApi, 'passkeyClaim', () => new Promise<never>(() => {}));
+  const view = render(page(search(), noProviderWallet()));
+  fireEvent.click(await view.findByRole('button', { name: 'Claim with a passkey' }));
+  fireEvent.click(await view.findByRole('button', { name: 'Create a passkey' }));
+  fireEvent.click(await view.findByRole('button', { name: 'Confirm passkey and claim' }));
+  assert.equal(signIn.mock.callCount(), 1);
+  read.mock.mockImplementationOnce(() => refresh.promise);
+  await act(async () => {
+    window.dispatchEvent(new window.Event('focus'));
+    refresh.resolve({ ...status(), config: { ...config, contractAddress: replacement }, passkeyEnabled: true });
+    login.resolve(session);
+  });
+  assert.equal(claim.mock.callCount(), 0);
+  assert.equal(window.sessionStorage.getItem(`mons.shop.tarot.backend:${config.chainId}:${replacement}:1:passkey`), null);
+  assert.ok(await view.findByRole('button', { name: 'Create a passkey' }));
+});
+
+test('a stale sign-in cannot resume another claim for the same wallet before the replacement publishes', async t => {
+  const replacement = '0x' + '45'.repeat(20);
+  const key = (address: string) => `mons.shop.tarot.backend:${config.chainId}:${address}:1:passkey`;
+  const saved = { requestId: code, recipient: owner, attempted: true, acknowledged: true, needsSignIn: true };
+  const next = { ...saved, requestId: '77777777-7777-4777-8777-777777777777' };
+  window.sessionStorage.setItem(key(contract), JSON.stringify(saved));
+  window.sessionStorage.setItem(key(replacement), JSON.stringify(next));
+  const refresh = Promise.withResolvers<TarotStatus>();
+  const read = t.mock.method(tarotApi, 'status', async (): Promise<TarotStatus> => ({ ...status(), passkeyEnabled: true }));
+  const check = t.mock.method(tarotApi, 'passkeyClaimStatus', (_input: Parameters<typeof tarotApi.passkeyClaimStatus>[0]) =>
+    new Promise<never>(() => {}));
+  const value = noProviderWallet();
+  const view = renderHook(() => useTarotClaim(request, value));
+  await act(async () => undefined);
+  assert.equal(view.result.current.reauthenticationWallet, owner);
+  const resume = view.result.current.resumePasskey;
+  read.mock.mockImplementationOnce(() => refresh.promise);
+  await act(async () => {
+    window.dispatchEvent(new window.Event('focus'));
+    refresh.resolve({ ...status(), config: { ...config, contractAddress: replacement }, passkeyEnabled: true });
+    await Promise.resolve();
+    assert.equal(view.result.current.status?.config.contractAddress, contract);
+    assert.equal(resume(owner), false);
+  });
+  assert.equal(view.result.current.status?.config.contractAddress, replacement);
+  assert.equal(check.mock.callCount(), 0);
+  assert.deepEqual(JSON.parse(window.sessionStorage.getItem(key(replacement))!), next);
+  act(() => { assert.ok(view.result.current.resumePasskey(owner)); });
+  assert.equal(check.mock.callCount(), 1);
+  assert.equal(check.mock.calls[0].arguments[0].operationId, next.requestId);
+  assert.equal(check.mock.calls[0].arguments[0].expectedCollection, replacement);
+});
+
 const claimScope = (operationId: string, wallet = owner) => ({ operationId, wallet, collection: contract, tokenId: 1, receiptTokenId: tarotReceiptTokenId(1) });
 const missingClaim = () => Response.json({error:{code:'not-found',details:{kind:'passkey-claim-not-found'}}},{status:404});
 

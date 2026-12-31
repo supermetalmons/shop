@@ -305,16 +305,6 @@ export function buildAddMplCoreCollectionRoyaltiesV1Ix(args: {
   });
 }
 
-export function decodeMplCoreCollectionUpdateAuthority(data: Buffer): PublicKey {
-  // mpl-core BaseCollectionV1 starts with `Key` enum (u8). CollectionV1 = 5.
-  const key = data[0];
-  if (key !== 5) {
-    throw new Error(`Not an MPL-Core collection account (unexpected Key enum ${key})`);
-  }
-  // BaseCollectionV1::update_authority is the next 32 bytes.
-  return new PublicKey(data.subarray(1, 1 + 32));
-}
-
 export function decodeMplCoreCollectionBase(data: Buffer): {
   updateAuthority: PublicKey;
   name: string;

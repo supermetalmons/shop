@@ -98,13 +98,88 @@ npm run deploy-all-onchain -- <dropId>
 The deploy tool rejects already-registered IDs and records the new drop in
 [`shared/deployments.json`](../../shared/deployments.json). This public manifest contains
 `drops`, `tombstones` and `receiptPools`. Keep secrets and operator evidence out of it.
+Keep recipe modules deterministic and free of side effects. Before signing,
+the tool evaluates the recipe in a fresh Node process so it also catches
+changes to imported settings. A changed recipe or discount list stops the run.
+
 The deploy tool validates the planned drop against all three maps before sending
-transactions. Once the delivery lookup table is confirmed, it rereads the manifest
+transactions. It checks dedicated receipt trees against the
+[MPL depth and buffer pairs](https://github.com/metaplex-foundation/mpl-account-compression/blob/main/programs/account-compression/src/state/concurrent_merkle_tree_header.rs#L149-L182)
+and [Solana's account size limit](https://solana.com/developers/docs/core/accounts#limits)
+before requesting credentials. The shop's v0 claims and transfers use the
+[Bubblegum V2 limit of 17 proof accounts](https://github.com/metaplex-foundation/mpl-bubblegum/blob/79e1a19/programs/bubblegum/program/src/processor/create_tree.rs#L16).
+Set `canopyDepth` to at least `maxDepth - 17` for deeper trees. A depth-24
+tree needs a canopy of at least 7.
+
+Before funding, the tool checks ownership, update authority, BubblegumV2 and
+delegates on existing dedicated collections. A royalty change requires the
+deployer to control the royalties plugin. Matching immutable royalties need
+no update. The tool verifies that any collection creation or royalty update
+fits in a transaction.
+
+When using a new program with an existing collection, the config PDA may
+still need an UpdateDelegate grant. In that case the tool saves the program
+keypair and records its public ID in the journal, prints the required PDA
+and stops before uploading the program. Retain both files, grant the printed
+PDA permission on the collection, then rerun the same command.
+
+Once the delivery lookup table is finalized, the tool rereads the manifest
 and validates the funded drop against the latest records. Unrelated edits survive.
 Conflicting drop identities, program selection, receipt pool reservations and
 discount roots stop registration. The conditional write also stops if the file
-changes after the final read. Reconcile the funded addresses before retrying.
-Historical launch recipes remain in Git.
+changes after the final read.
+
+### Resume an interrupted drop deployment
+
+**Check for the original journal before rerunning.** Deployments started
+before journaling was added have no automatic recovery path. A keypair or
+backup alone cannot identify the original operation. Without the journal,
+a normal run can create and fund another program. Reconcile any prior upload,
+buffer, transactions and funded accounts before proceeding.
+
+With a matching `.operations/drop-deployments/<dropId>.json`, rerun
+`npm run deploy-all-onchain -- <dropId>` in the same checkout with the same
+recipe, discount list, network and deployer. The private journal records the
+plan, public addresses, signatures and transaction expiry. The deployer
+checks finalized accounts and resumes at the first unfinished step. If the
+original recipe selected a program automatically, keep that recipe unchanged.
+The journal pins the program ID even if another eligible program is registered.
+The pinned program must still have a compatible deployment on the same cluster.
+
+If the registry write succeeded just before interruption, recovery checks
+the registered row and the family's discount proofs locally, without signing.
+It recreates a missing proof file only when the original inputs reproduce
+the registered Merkle root. A conflicting file is left untouched and the
+journal stays open until the conflict is resolved.
+
+A live transaction with no finalized result blocks further sends. Wait and rerun.
+The journal keeps a submission pending until the finalized accounts match the
+plan. A conflicting lookup table blocks that run. If the conflict is resolved
+and the original transaction has expired without creating a table, the next
+run can use a new slot.
+The deployer can replace an unfunded account after the original transaction
+fails or expires and the account is still absent. If the tool reports changed
+inputs, conflicting accounts or a registry conflict, reconcile those differences
+before rerunning. Never delete the journal to force a fresh attempt.
+
+For a fresh program, retain the original program keypair and build inputs.
+The deployer stores each new program keypair separately at
+`.operations/drop-program-keypairs/<programId>.json`. Back this file up
+privately. Keep it out of release evidence and Git. Only when the journal
+pins the program ID can the deployer recover a matching private
+`box_minter-keypair.json` or timestamped backup from `onchain/target/deploy/`
+without moving the original.
+
+Before reusing a finalized upload, the deployer verifies the program ID,
+upgrade authority and tested binary at or beyond the latest verified slot.
+If the Solana CLI stopped mid-upload and the program is still absent,
+check the CLI's upload buffer and any pending
+transactions first. Only after resolving the buffer and confirming the
+original upload cannot still land, use
+`npm run deploy-all-onchain -- <dropId> --retry-program <originalProgramId>`.
+This permits a new upload to that same program ID and may incur fees.
+
+### Drop configuration
 
 New drops must allow 1–15 mints per transaction. Both prices must round to
 positive whole lamports, with the discount no higher than the regular price.
@@ -113,8 +188,10 @@ prefix, 10 for the symbol and 96 for the normalized metadata base.
 
 Each pooled drop reserves `receiptMaxId` leaves when configured, otherwise
 `maxSupply`. Replacement receipts consume tree space without increasing sale
-supply. The deploy tool checks the tree's minted count against existing
-reservations before funding and again before registering the new drop.
+supply. The deployer checks the collection, tree and Bubblegum TreeConfig
+together at a finalized slot at least as recent as the journal requires.
+It checks the minted count against existing reservations before funding
+and again before registering the new drop.
 
 Run `node --import tsx --test tests/integration/deploymentRegistry.test.ts`
 to check the manifest, its serialization and the storefront and API projections.

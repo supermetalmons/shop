@@ -799,7 +799,7 @@ test('reusable program revalidation accepts a same-program registry addition', a
   assert.equal(result.programId, programId);
 });
 
-test('reusable program revalidation rejects newly ambiguous automatic selection', async (t) => {
+test('reusable program revalidation requires a journal to resolve newly ambiguous automatic selection', async (t) => {
   const programA = pubkey(1).toBase58();
   const programB = pubkey(2).toBase58();
   const fixture = makeDeploymentRegistryFixture([
@@ -808,16 +808,47 @@ test('reusable program revalidation rejects newly ambiguous automatic selection'
   ]);
   t.after(() => rmSync(fixture.rootDir, { recursive: true, force: true }));
 
+  const args = {
+    root: fixture.rootDir,
+    solanaCluster: 'devnet',
+    dropId: 'lineage_next',
+    desiredMetadataPathFormat: 'compact',
+    expected: { programId: programA, source: 'pre-prompt registry' },
+  } as const;
+  await assert.rejects(revalidateReusableProgramResolution(args), /reuseProgramId=true is ambiguous/);
+  const resumed = await revalidateReusableProgramResolution({ ...args, journalProgramId: programA });
+  assert.equal(resumed.programId, programA);
   await assert.rejects(
-    revalidateReusableProgramResolution({
-      root: fixture.rootDir,
-      solanaCluster: 'devnet',
-      dropId: 'lineage_next',
-      desiredMetadataPathFormat: 'compact',
-      expected: { programId: programA, source: 'pre-prompt registry' },
-    }),
-    /reuseProgramId=true is ambiguous/,
+    revalidateReusableProgramResolution({ ...args, journalProgramId: programA, referenceDropId: 'missing' }),
+    /reuseProgramIdFromDropId=missing did not match/,
   );
+  await assert.rejects(
+    revalidateReusableProgramResolution({ ...args, journalProgramId: programA, referenceDropId: 'lineage_beta' }),
+    /Reusable program changed/,
+  );
+});
+
+test('journal program must still have a compatible registry entry on the target cluster', async t => {
+  const programId = pubkey(1).toBase58();
+  const original = deploymentRegistryTestDrop({ dropId: 'original', programId });
+  const other = deploymentRegistryTestDrop({ dropId: 'other', programId: pubkey(2).toBase58() });
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const args = {
+    root, solanaCluster: 'devnet', dropId: 'lineage_next', desiredMetadataPathFormat: 'compact',
+    journalProgramId: programId, expected: { programId, source: 'deployment journal' },
+  } as const;
+  for (const drops of [
+    { other },
+    { other, original: { ...original, solanaCluster: 'mainnet-beta' } },
+    { other, original: { ...original, metadataPathFormat: 'legacy' } },
+  ]) {
+    writeFileSync(registryPath, deploymentRegistryFixture(drops));
+    await assert.rejects(revalidateReusableProgramResolution(args), /from the deployment journal no longer matches/);
+  }
+  const legacy = deploymentRegistryTestDrop({ dropId: 'legacy', programId, metadataPathFormat: 'legacy' });
+  writeFileSync(registryPath, deploymentRegistryFixture({ other, original, legacy }));
+  await assert.rejects(revalidateReusableProgramResolution(args), /different layout/);
 });
 
 test('reusable program revalidation rejects an explicit reference rebound to another program', async (t) => {
@@ -1399,6 +1430,26 @@ test('funded deployment preserves unrelated edits and writes the confirmed looku
   });
   await assert.rejects(commitFundedDeployment(args), /already contains funded/);
   assert.equal(readFileSync(registryPath, 'utf8'), written);
+});
+
+test('funded automatic reuse tolerates another program only if the funded program remains eligible', async t => {
+  const programId = pubkey(75).toBase58();
+  const sibling = deploymentRegistryTestDrop({ dropId: 'sibling', programId });
+  const other = deploymentRegistryTestDrop({ dropId: 'other', programId: pubkey(74).toBase58() });
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([sibling]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lockedRegistry = await readDeploymentDropRegistry(registryPath);
+  const drop = deploymentRegistryTestDrop({ dropId: 'funded', programId });
+  const args = { root, lockedRegistry, drop, lookupTable: pubkey(92), reuse: {} };
+  const missing = deploymentRegistryFixture({ other });
+  writeFileSync(registryPath, missing);
+  await assert.rejects(commitFundedDeployment(args), /deployment journal/);
+  assert.equal(readFileSync(registryPath, 'utf8'), missing);
+  writeFileSync(registryPath, deploymentRegistryFixture({ other, sibling }));
+  await commitFundedDeployment(args);
+  assert.deepEqual(JSON.parse(readFileSync(registryPath, 'utf8')).drops, {
+    other, sibling, funded: { ...drop, deliveryLookupTable: args.lookupTable.toBase58() },
+  });
 });
 
 test('funded deployment refuses changed program, discount, and config identities', async t => {

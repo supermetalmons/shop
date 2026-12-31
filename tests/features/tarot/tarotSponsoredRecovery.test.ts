@@ -9,7 +9,8 @@ import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
 const { useTarotClaim } = await import('../../../src/ethereum/useTarotClaim.ts');
-const { useTarotBackendClaim } = await import('../../../src/ethereum/useTarotBackendClaim.ts');
+const { createTarotBackendClaim } = await import('../../../src/ethereum/tarotBackendClaim.ts');
+const { browserTarotClaimRuntime } = await import('../../../src/ethereum/tarotClaimRuntime.ts');
 const { tarotApi, TarotApiError } = await import('../../../src/ethereum/tarotApi.ts');
 const owner = '0x1111111111111111111111111111111111111111';
 const contract = '0x2222222222222222222222222222222222222222';
@@ -412,24 +413,27 @@ for (const code of [401, 403, 429]) {
     const reportError = mock.fn();
     const response = Promise.withResolvers<Awaited<ReturnType<typeof tarotApi.claim>>>();
     const claim = mock.method(tarotApi, 'claim', (_input: TarotClaimRequest) => response.promise);
-    const view = renderHook(({ current }) => useTarotBackendClaim({ request, status: current, wallet: wallet(), suspended: false,
-      blocked: false, refreshing: false, refresh, reportError }), { initialProps: { current: snapshot } });
-    await act(async () => undefined);
-    await act(async () => view.result.current.claim(() => {}));
-    await act(async () => view.result.current.setRecipient(owner));
-    await act(async () => view.result.current.submitRecipient());
+    const backend = createTarotBackendClaim(request, browserTarotClaimRuntime(request, wallet), {
+      suspended: () => false, blocked: () => false, refreshing: () => false, changed() {}, refresh, reportError,
+    });
+    t.after(() => backend.observe(null));
+    backend.observe(snapshot);
+    backend.claim(() => {});
+    backend.setRecipient(owner);
+    backend.submitRecipient();
     snapshot = status(true, null, 6);
-    await act(async () => view.rerender({ current: snapshot }));
-    await act(async () => response.reject(new TarotApiError('Access policy applies.', code,
-      code === 429 ? Date.now() + 60_000 : null, code === 401, null, false)));
-    assert.equal(view.result.current.pending, false);
-    assert.equal(view.result.current.error, null);
+    backend.observe(snapshot);
+    response.reject(new TarotApiError('Access policy applies.', code,
+      code === 429 ? Date.now() + 60_000 : null, code === 401, null, false));
+    await response.promise.catch(() => {});
+    assert.equal(backend.getSnapshot().pending, false);
+    assert.equal(backend.getSnapshot().error, null);
     assert.equal(reportError.mock.callCount(), 1);
     assert.equal((reportError.mock.calls[0].arguments[0] as InstanceType<typeof TarotApiError>).status, code);
     assert.equal(JSON.parse(window.sessionStorage.getItem(key)!).rejected, 'retry');
     if (code === 429) {
       const before = refresh.mock.callCount();
-      await act(async () => t.mock.timers.tick(4_000));
+      t.mock.timers.tick(4_000);
       assert.equal(refresh.mock.callCount(), before + 1);
     }
     assert.equal(claim.mock.callCount(), 1);

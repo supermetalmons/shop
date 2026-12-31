@@ -53,6 +53,12 @@ One **Retry** on a failed shop or card download also retries failed preloads for
 
 `NfcPage` keeps the artwork mounted during claim retries and validation. When the claim controls fail to load, the card shrinks to leave room for the error and **Retry**. The browser tests check both controls against the viewport with a full-size card and verify that the connected wallet keeps its account listener across Back and Forward.
 
+Each Tarot scan has one [claim controller](../ethereum/tarotClaimController.ts). It shares in-flight status reads, schedules retries and watches for finality. Wallet, sponsored and passkey submissions keep separate recovery rules. [Controller tests](../../tests/features/tarot/tarotClaimController.test.ts) supply a clock, storage, wallet and API through the [runtime](../ethereum/tarotClaimRuntime.ts) to exercise delayed replies and chain reorganizations without a browser.
+
+If a sponsored submission returns 401 or 403 without ruling out acceptance, the controller keeps the request ID and checks status once after any cooldown. A known transaction also retains its observer through a late rejection. A second denial leaves claim controls unavailable until a successful status check.
+
+Passkey confirmation belongs to the collection shown when the holder started the action. Resuming also requires the original saved request. A collection change invalidates old callbacks immediately, even before React updates the screen. Wallet receipt checks apply only while the deployment and pending transaction still match.
+
 Each NFC link starts with its own loading state and can reuse a successful download. Switching cards clears the previous card’s download error. If a scan is still in memory, a failed download on Home or another card offers **Retry** and preserves the scan for Back. Cached public artwork stays available offline. Ordinary shop failures retain automatic reload recovery.
 
 Stripe returns keep navigation unavailable until the matching checkout handler reads the URL. Cleaning up a cancellation URL preserves a fresh Mint or Checkout click made on that page while DMX loads. Navigating to a different return cancels the pending action even if cleanup produces the same product URL. Run `npm run test:shop:history` to check startup, panel appearance, scroll restoration and checkout returns in Chromium.

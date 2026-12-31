@@ -39,7 +39,7 @@ const config = {
         'tests/**/*.ts',
       ],
       ignoreDependencies: ['buffer'],
-      ignoreBinaries: ['solana', 'forge', 'anvil', 'cast', 'magick'],
+      ignoreBinaries: ['forge', 'anvil', 'cast', 'magick'],
       ignoreExportsUsedInFile: { type: true },
     },
     'cloud/workers/api': {

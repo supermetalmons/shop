@@ -1,3 +1,4 @@
+import { inspectFinalizedAttempt } from './solanaAttempt.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import bs58 from 'bs58';
@@ -151,40 +152,5 @@ export async function inspectMintActivationAttempt(
   readState: (minimumSlot: number) => Promise<ActivationChainState>,
   initial: ActivationChainState,
 ): Promise<{ status: 'pending' | Exclude<ActivationAttempt['status'], 'signed'>; state: ActivationChainState; slot: number }> {
-  const signatureStatus = async (minimumSlot: number) => {
-    const result = await connection.getSignatureStatuses([attempt.signature], { searchTransactionHistory: true });
-    if (!integer(result.context.slot) || result.context.slot < minimumSlot || result.value.length !== 1) {
-      throw new Error('Activation signature history is stale or incomplete; the saved attempt is retained.');
-    }
-    const status = result.value[0];
-    if (status && (!integer(status.slot) || !['processed', 'confirmed', 'finalized'].includes(String(status.confirmationStatus)))) {
-      throw new Error('Activation signature history is invalid; the saved attempt is retained.');
-    }
-    return status;
-  };
-  const finalized = async (status: NonNullable<Awaited<ReturnType<typeof signatureStatus>>>, minimumSlot: number) => {
-    const state = await readState(Math.max(status.slot, minimumSlot));
-    if (!status.err && !state.started) throw new Error('Finalized activation is missing its expected active state.');
-    return { status: status.err ? 'failed' as const : 'finalized' as const, state, slot: status.slot };
-  };
-  const first = await signatureStatus(initial.slot);
-  if (first?.confirmationStatus === 'finalized') return finalized(first, initial.slot);
-  if (initial.started) return { status: 'state-verified', state: initial, slot: initial.slot };
-  if (first) return { status: 'pending', state: initial, slot: initial.slot };
-  const epoch = await connection.getEpochInfo('finalized');
-  if (!integer(epoch.absoluteSlot) || epoch.absoluteSlot < initial.slot || !integer(epoch.blockHeight)) {
-    throw new Error('Finalized activation expiry state is invalid; the saved attempt is retained.');
-  }
-  const state = await readState(epoch.absoluteSlot);
-  if (state.started) return { status: 'state-verified', state, slot: state.slot };
-  const valid = await connection.isBlockhashValid(attempt.blockhash, { commitment: 'finalized', minContextSlot: epoch.absoluteSlot });
-  if (!integer(valid.context.slot) || valid.context.slot < epoch.absoluteSlot || typeof valid.value !== 'boolean') {
-    throw new Error('Activation blockhash verification is stale; the saved attempt is retained.');
-  }
-  if (valid.value || epoch.blockHeight <= attempt.lastValidBlockHeight) return { status: 'pending', state, slot: state.slot };
-  const second = await signatureStatus(epoch.absoluteSlot);
-  if (second?.confirmationStatus === 'finalized') return finalized(second, epoch.absoluteSlot);
-  if (second) return { status: 'pending', state, slot: state.slot };
-  const absent = await readState(epoch.absoluteSlot);
-  return { status: absent.started ? 'state-verified' : 'expired', state: absent, slot: absent.slot };
+  return inspectFinalizedAttempt(connection, attempt, readState, initial, state => state.started, 'activation');
 }

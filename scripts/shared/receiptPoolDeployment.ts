@@ -2,7 +2,8 @@ import { PublicKey, type Commitment, type Connection } from '@solana/web3.js';
 import type { ReceiptPoolDeployment } from '../../shared/deploymentRegistry.ts';
 import type { SolanaCluster } from './newDropConfig.ts';
 import type { ReceiptPoolSpec } from './receiptPoolConfig.ts';
-import { validateReceiptPoolDeploymentOnchain } from './receiptTree.ts';
+import { bubblegumTreeConfigPda, verifyReceiptPoolAccounts } from './receiptTree.ts';
+import { retryRpcRead } from './solanaRpcRead.ts';
 
 export function receiptPoolDeploymentFromSpec(args: {
   spec: ReceiptPoolSpec;
@@ -55,14 +56,10 @@ export async function validateReceiptPoolDeployment(args: {
   commitment?: Commitment;
 }) {
   assertReceiptPoolDeploymentMatchesSpec(args);
-  const { deployment, connection, commitment } = args;
-  return validateReceiptPoolDeploymentOnchain({
-    ...deployment,
-    connection,
-    commitment,
-    collectionMint: new PublicKey(deployment.collectionMint),
-    receiptsMerkleTree: new PublicKey(deployment.receiptsMerkleTree),
-    authority: new PublicKey(deployment.authority),
-    royaltiesRecipient: new PublicKey(deployment.royaltiesRecipient),
-  });
+  const { deployment, connection, commitment = 'confirmed' } = args;
+  const tree = new PublicKey(deployment.receiptsMerkleTree);
+  const keys = [new PublicKey(deployment.collectionMint), tree, bubblegumTreeConfigPda(tree)];
+  const accounts = await retryRpcRead('getMultipleAccountsInfo(receipt pool)', () =>
+    connection.getMultipleAccountsInfo(keys, { commitment }));
+  return verifyReceiptPoolAccounts(deployment, accounts);
 }

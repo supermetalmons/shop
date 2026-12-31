@@ -1,4 +1,5 @@
 import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
+import { BOX_MINTER_INITIALIZER } from './boxMinterDeployment.ts';
 import type { SolanaCluster } from './newDropConfig.ts';
 
 export const MONS_SHOP_RECEIPTS_POOL_ID = 'mons_shop_receipts';
@@ -25,7 +26,7 @@ export type ReceiptPoolSpec = {
 const MONS_SHOP_RECEIPTS_SPEC: ReceiptPoolSpec = {
   receiptPoolId: MONS_SHOP_RECEIPTS_POOL_ID,
   displayName: 'mons shop receipts',
-  authority: 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx',
+  authority: BOX_MINTER_INITIALIZER,
   collectionMetadataUri:
     'https://cdn.lil.org/nft/mons_shop_receipts/collection.json',
   collectionName: 'mons shop receipts',

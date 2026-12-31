@@ -13,6 +13,8 @@ import type { MplCoreRoyaltyCreator } from './mplCoreCollection.ts';
 import { borshString, u32LE, u8 } from './solanaInstructionData.ts';
 import { requireDiscountMintsPerWallet } from './deploymentInputValidation.ts';
 
+export const BOX_MINTER_INITIALIZER = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
+
 function u64LE(value: bigint): Buffer {
   const buf = Buffer.alloc(8);
   buf.writeBigUInt64LE(value);

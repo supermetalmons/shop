@@ -12,7 +12,7 @@ import {
 import { parseStartMintArgs, resolveDeploymentConfig, runStartMint, type StartMintDependencies } from '../../../scripts/startMint.ts';
 import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS } from '../../../shared/preorders.ts';
 import type { DeploymentRegistryDrop } from '../../../shared/deploymentRegistry.ts';
-import { resolveDropConfigRole } from '../../../shared/dropConfigRoles.ts';
+import { configuration } from '../../helpers/solanaDropResources.ts';
 import { parseMiNoteDropManifest, MI_NOTE_CLUSTER_GENESIS } from '../../../scripts/shared/miNoteDropManifest.ts';
 import { validateNewMiNoteDropConfigs } from '../../../scripts/shared/miNoteInventoryPreflight.ts';
 import { deploymentRegistryFixture } from '../../helpers/deploymentRegistryFixture.ts';
@@ -39,26 +39,6 @@ function integer(value: number | bigint, bytes: 4 | 8) {
   return buffer;
 }
 function string(value: string) { const buffer = Buffer.from(value); return Buffer.concat([integer(buffer.length, 4), buffer]); }
-
-function configuration(drop: DeploymentRegistryDrop, authority: PublicKey, role: 'mint' | 'operations', started: boolean, minted: number) {
-  const expected = resolveDropConfigRole(drop, role);
-  const base = Buffer.concat([
-    Buffer.from([0x3e, 0x1d, 0x74, 0xbc, 0xdb, 0xf7, 0x30, 0xe3]), authority.toBuffer(),
-    new PublicKey(drop.paymentRouting?.deliveryPaymentReceiver || drop.treasury!).toBuffer(), new PublicKey(drop.collectionMint).toBuffer(),
-    integer(Math.round(drop.priceSol * 1e9), 8), integer(Math.round(drop.discountPriceSol * 1e9), 8), Buffer.from(drop.discountMerkleRoot, 'hex'),
-    integer(expected.maxSupply, 4), Buffer.from([drop.maxPerTx, expected.itemsPerBox]), integer(minted, 4),
-    string(drop.namePrefix), string(drop.symbol), string(drop.metadataBase), Buffer.from([Number(started), 1, drop.discountMintsPerWallet]),
-    string(drop.figureNamePrefix), Buffer.alloc(37), createHash('sha256').update(expected.configId).digest(),
-  ]);
-  const padded = Buffer.concat([base, Buffer.alloc(376 - base.length)]);
-  if (!drop.paymentRouting) return padded;
-  const extension = Buffer.alloc(112);
-  Buffer.from('MONSPAY\0').copy(extension); extension[8] = 1; extension[9] = drop.paymentRouting.mintProceeds.length;
-  drop.paymentRouting.mintProceeds.forEach((recipient, index) => {
-    new PublicKey(recipient.address).toBuffer().copy(extension, 10 + index * 32); extension[106 + index] = recipient.percentage;
-  });
-  return Buffer.concat([padded, extension]);
-}
 
 async function fixture(t: TestContext, dual = true) {
   const root = mkdtempSync(path.join(tmpdir(), 'start-mint-activation-'));

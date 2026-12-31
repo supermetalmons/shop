@@ -1,4 +1,5 @@
-import { PublicKey, SystemProgram, TransactionInstruction, type Commitment, type Connection } from '@solana/web3.js';
+import { PublicKey, SystemProgram, TransactionInstruction, type AccountInfo } from '@solana/web3.js';
+import type { ReceiptPoolDeployment } from '../../shared/deploymentRegistry.ts';
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
   MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS,
@@ -13,12 +14,47 @@ import {
   MPL_CORE_BASE_PLUGIN_AUTHORITY_UPDATE_AUTHORITY,
   readMplCoreCollectionPluginRecords,
 } from './mplCoreCollection.ts';
-import { retryRpcRead } from './solanaRpcRead.ts';
 
 const BUBBLEGUM_PROGRAM_ID = new PublicKey(BUBBLEGUM_PROGRAM_ADDRESS);
 const MPL_ACCOUNT_COMPRESSION_PROGRAM_ID = new PublicKey(MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS);
 const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 const MPL_NOOP_PROGRAM_ID = new PublicKey(MPL_NOOP_PROGRAM_ADDRESS);
+
+const MAX_ACCOUNT_BYTES = 10 * 1024 * 1024;
+const MAX_V0_RECEIPT_PROOF_ACCOUNTS = 17;
+const MPL_TREE_BUFFERS: Readonly<Record<number, readonly number[]>> = {
+  3: [8], 5: [8],
+  6: [16], 7: [16], 8: [16], 9: [16],
+  10: [32], 11: [32], 12: [32], 13: [32],
+  14: [64, 256, 1024, 2048],
+  15: [64], 16: [64], 17: [64], 18: [64], 19: [64],
+  20: [64, 256, 1024, 2048],
+  24: [64, 256, 512, 1024, 2048],
+  26: [512, 1024, 2048], 30: [512, 1024, 2048],
+};
+
+export function checkedReceiptTreeSpace({ maxDepth, maxBufferSize, canopyDepth }: {
+  maxDepth: number; maxBufferSize: number; canopyDepth: number;
+}): number {
+  if (!Number.isInteger(maxDepth) || !MPL_TREE_BUFFERS[maxDepth]?.includes(maxBufferSize)) {
+    throw new Error(`MPL Account Compression does not support receipt tree depth ${maxDepth} with buffer size ${maxBufferSize}.`);
+  }
+  if (!Number.isInteger(canopyDepth) || canopyDepth < 0 || canopyDepth >= maxDepth) {
+    throw new Error('Receipt tree canopy depth must be a nonnegative integer below the tree depth.');
+  }
+  const proofAccounts = maxDepth - canopyDepth;
+  if (proofAccounts > MAX_V0_RECEIPT_PROOF_ACCOUNTS) {
+    throw new Error(
+      `Receipt tree requires ${proofAccounts} proof accounts. The shop allows at most ${MAX_V0_RECEIPT_PROOF_ACCOUNTS} ` +
+      `for v0 receipt claims and transfers. Increase canopyDepth to at least ${maxDepth - MAX_V0_RECEIPT_PROOF_ACCOUNTS}.`,
+    );
+  }
+  const space = getConcurrentMerkleTreeAccountSize(maxDepth, maxBufferSize, canopyDepth);
+  if (space > MAX_ACCOUNT_BYTES) {
+    throw new Error(`Receipt tree requires ${space} bytes, exceeding Solana's ${MAX_ACCOUNT_BYTES}-byte account limit. Reduce canopyDepth.`);
+  }
+  return space;
+}
 
 export function getConcurrentMerkleTreeAccountSize(maxDepth: number, maxBufferSize: number, canopyDepth: number): number {
   // Matches @solana/spl-account-compression sizing (ConcurrentMerkleTreeHeaderDataV1 + tree + optional canopy).
@@ -143,56 +179,37 @@ export function assertReceiptPoolCollectionUpdateDelegatePolicy(args: {
   }
 }
 
-export async function validateReceiptPoolDeploymentOnchain(args: {
-  connection: Connection;
-  collectionMint: PublicKey;
-  receiptsMerkleTree: PublicKey;
-  authority: PublicKey;
-  collectionMetadataUri: string;
-  collectionName: string;
-  royaltiesBasisPoints: number;
-  royaltiesRecipient: PublicKey;
-  receiptsTreeMaxDepth: number;
-  receiptsTreeMaxBufferSize: number;
-  receiptsTreeCanopyDepth: number;
-  commitment?: Commitment;
-}): Promise<DecodedReceiptTreeState> {
-  const commitment = args.commitment || 'confirmed';
-  const treeConfig = bubblegumTreeConfigPda(args.receiptsMerkleTree);
-  const [collectionInfo, merkleTreeInfo, treeConfigInfo] =
-    await retryRpcRead('getMultipleAccountsInfo(receipt pool)', () =>
-      args.connection.getMultipleAccountsInfo(
-        [args.collectionMint, args.receiptsMerkleTree, treeConfig],
-        { commitment },
-      ),
-    );
+export function verifyReceiptPoolAccounts(
+  args: ReceiptPoolDeployment,
+  [collectionInfo, merkleTreeInfo, treeConfigInfo]: (AccountInfo<Buffer> | null)[],
+): DecodedReceiptTreeState {
+  const authority = new PublicKey(args.authority);
+  const treeConfig = bubblegumTreeConfigPda(new PublicKey(args.receiptsMerkleTree));
   if (!collectionInfo) {
     throw new Error(
-      `Missing receipt pool collection ${args.collectionMint.toBase58()}`,
+      `Missing receipt pool collection ${args.collectionMint}`,
     );
   }
-  if (!collectionInfo.owner.equals(MPL_CORE_PROGRAM_ID)) {
+  if (collectionInfo.executable || !collectionInfo.owner.equals(MPL_CORE_PROGRAM_ID)) {
     throw new Error('Receipt pool collection has the wrong owner');
   }
   if (!merkleTreeInfo) {
     throw new Error(
-      `Missing receipt pool Merkle tree ${args.receiptsMerkleTree.toBase58()}`,
+      `Missing receipt pool Merkle tree ${args.receiptsMerkleTree}`,
     );
   }
-  if (!merkleTreeInfo.owner.equals(MPL_ACCOUNT_COMPRESSION_PROGRAM_ID)) {
+  if (merkleTreeInfo.executable || !merkleTreeInfo.owner.equals(MPL_ACCOUNT_COMPRESSION_PROGRAM_ID)) {
     throw new Error('Receipt pool Merkle tree has the wrong owner');
   }
   if (!treeConfigInfo) {
     throw new Error(`Missing receipt pool TreeConfig ${treeConfig.toBase58()}`);
   }
-  if (!treeConfigInfo.owner.equals(BUBBLEGUM_PROGRAM_ID)) {
+  if (treeConfigInfo.executable || !treeConfigInfo.owner.equals(BUBBLEGUM_PROGRAM_ID)) {
     throw new Error('Receipt pool TreeConfig has the wrong owner');
   }
 
-  const collection = decodeMplCoreCollectionBase(
-    Buffer.from(collectionInfo.data),
-  );
-  if (!collection.updateAuthority.equals(args.authority)) {
+  const collection = decodeMplCoreCollectionBase(collectionInfo.data);
+  if (!collection.updateAuthority.equals(authority)) {
     throw new Error('Receipt pool collection update authority mismatch');
   }
   if (
@@ -203,15 +220,11 @@ export async function validateReceiptPoolDeploymentOnchain(args: {
       `Receipt pool collection identity mismatch: ${collection.name} ${collection.uri}`,
     );
   }
-  const pluginRecords = readMplCoreCollectionPluginRecords(
-    Buffer.from(collectionInfo.data),
-  );
+  const pluginRecords = readMplCoreCollectionPluginRecords(collectionInfo.data);
   if (!pluginRecords?.some((record) => record.pluginType === 15)) {
     throw new Error('Receipt pool collection is missing BubblegumV2');
   }
-  const royalties = decodeMplCoreCollectionRoyalties(
-    Buffer.from(collectionInfo.data),
-  );
+  const royalties = decodeMplCoreCollectionRoyalties(collectionInfo.data);
   if (
     !royalties ||
     royalties.basisPoints !== args.royaltiesBasisPoints ||
@@ -219,19 +232,16 @@ export async function validateReceiptPoolDeploymentOnchain(args: {
     royalties.authorityKind !==
       MPL_CORE_BASE_PLUGIN_AUTHORITY_UPDATE_AUTHORITY ||
     royalties.creators.length !== 1 ||
-    !royalties.creators[0].address.equals(args.royaltiesRecipient) ||
+    royalties.creators[0].address.toBase58() !== args.royaltiesRecipient ||
     royalties.creators[0].percentage !== 100
   ) {
     throw new Error('Receipt pool collection royalties mismatch');
   }
-  assertReceiptPoolCollectionUpdateDelegatePolicy({
-    data: Buffer.from(collectionInfo.data),
-    authority: args.authority,
-  });
+  assertReceiptPoolCollectionUpdateDelegatePolicy({ data: collectionInfo.data, authority });
 
   const tree = decodeReceiptTreeState({
-    merkleTreeData: Buffer.from(merkleTreeInfo.data),
-    treeConfigData: Buffer.from(treeConfigInfo.data),
+    merkleTreeData: merkleTreeInfo.data,
+    treeConfigData: treeConfigInfo.data,
   });
   const expectedTreeSize = getConcurrentMerkleTreeAccountSize(
     args.receiptsTreeMaxDepth,
@@ -247,8 +257,8 @@ export async function validateReceiptPoolDeploymentOnchain(args: {
     tree.maxDepth !== args.receiptsTreeMaxDepth ||
     tree.maxBufferSize !== args.receiptsTreeMaxBufferSize ||
     !tree.authority.equals(treeConfig) ||
-    !tree.creator.equals(args.authority) ||
-    !tree.delegate.equals(args.authority) ||
+    !tree.creator.equals(authority) ||
+    !tree.delegate.equals(authority) ||
     tree.totalCapacity !== 2 ** args.receiptsTreeMaxDepth ||
     tree.numMinted > tree.totalCapacity ||
     tree.isPublic ||

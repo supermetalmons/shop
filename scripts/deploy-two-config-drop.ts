@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import bs58 from 'bs58';
 import {
-  AddressLookupTableAccount, AddressLookupTableProgram, ComputeBudgetProgram, Connection,
+  AddressLookupTableProgram, ComputeBudgetProgram, Connection,
   Keypair, PublicKey, SystemInstruction, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction,
   type AccountInfo,
 } from '@solana/web3.js';
@@ -24,8 +24,9 @@ import {
 } from './shared/mplCoreCollection.ts';
 import { assertExistingConfigMatchesResume, buildInitializeSplitPaymentsV1Ix } from './shared/boxMinterDeployment.ts';
 import {
-  bubblegumTreeConfigPda, buildCreateBubblegumTreeConfigV2Ix, decodeReceiptTreeState, getConcurrentMerkleTreeAccountSize,
+  bubblegumTreeConfigPda, buildCreateBubblegumTreeConfigV2Ix, getConcurrentMerkleTreeAccountSize,
 } from './shared/receiptTree.ts';
+import { verifyDedicatedTree, verifyDeliveryTable } from './shared/dropResources.ts';
 import { registerDeploymentCleanup } from './shared/deploymentCleanup.ts';
 import { validateBoxMinterInitInputs } from './shared/deploymentInputValidation.ts';
 import {
@@ -310,27 +311,11 @@ function validateStepAccounts(step: StepKind, accounts: readonly (AccountInfo<Bu
     assertExistingConfigMatchesResume({ data: Buffer.from(account.data), ...initializeArguments(context, step) });
     return true;
   }
+  const authority = new PublicKey(plan.authority);
   if (step === 'receipt-tree') {
-    const [merkle, config] = accounts;
-    if (merkle!.executable || config!.executable || !merkle!.owner.equals(COMPRESSION_PROGRAM) ||
-      config!.owner.toBase58() !== BUBBLEGUM_PROGRAM_ADDRESS || merkle!.data.length !== plan.receiptTree.space) {
-      throw new Error('Receipt tree account owner or allocated size differs from the deployment plan.');
-    }
-    const tree = decodeReceiptTreeState({ merkleTreeData: Buffer.from(merkle!.data), treeConfigData: Buffer.from(config!.data) });
-    if (tree.maxDepth !== TREE.maxDepth || tree.maxBufferSize !== TREE.maxBufferSize || tree.version !== 1 ||
-      tree.authority.toBase58() !== bubblegumTreeConfigPda(new PublicKey(plan.receiptTree.address)).toBase58() ||
-      tree.creator.toBase58() !== plan.authority || tree.delegate.toBase58() !== plan.authority ||
-      tree.totalCapacity !== 2 ** TREE.maxDepth || tree.numMinted !== 0 || tree.isPublic) {
-      throw new Error('Receipt tree must be private, unused, and controlled by the existing collection authority.');
-    }
-    return true;
-  }
-  const account = accounts[0]!;
-  if (account.executable || !account.owner.equals(AddressLookupTableProgram.programId)) throw new Error('Wrong lookup-table account owner.');
-  const table = AddressLookupTableAccount.deserialize(account.data);
-  if (table.authority?.toBase58() !== plan.authority || table.deactivationSlot !== 0xffff_ffff_ffff_ffffn ||
-    !isDeepStrictEqual(table.addresses.map(value => value.toBase58()), lookupAddresses(context).map(value => value.toBase58()))) {
-    throw new Error('Lookup table authority or addresses do not match both config roles.');
+    verifyDedicatedTree(accounts[0]!, accounts[1]!, new PublicKey(plan.receiptTree.address), authority, TREE);
+  } else {
+    verifyDeliveryTable(accounts[0]!, authority, lookupAddresses(context));
   }
   return true;
 }

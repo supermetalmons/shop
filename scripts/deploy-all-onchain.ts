@@ -5,7 +5,9 @@ import {
   validateDiscountMerkleDatasetForDeploy,
   finalizeDiscountMerkleAndDeploymentRegistry,
 } from './shared/deploymentDiscounts.ts';
+import { requireDiscountMerkleDatasetIdentity } from './shared/discountMerkleDataset.ts';
 import {
+  BOX_MINTER_INITIALIZER,
   boxMinterConfigPda,
   decodeBoxMinterConfigForDeployPreflight,
   assertExistingConfigMatchesResume,
@@ -13,11 +15,10 @@ import {
   buildInitializeIx,
   buildInitializeSplitPaymentsV1Ix,
 } from './shared/boxMinterDeployment.ts';
-import {
-  getConcurrentMerkleTreeAccountSize,
-  bubblegumTreeConfigPda,
-  buildCreateBubblegumTreeConfigV2Ix,
-} from './shared/receiptTree.ts';
+import { openDropJournal, deploymentDigest } from './shared/dropDeploymentJournal.ts';
+import { deployDropResources, planDropResources, preflightDropCollection } from './shared/dropResources.ts';
+import { ensureFreshDropProgram, prepareFreshProgramKeypair } from './shared/freshDropProgram.ts';
+import { checkedReceiptTreeSpace } from './shared/receiptTree.ts';
 import {
   assertReceiptPoolDeploymentMatchesSpec,
   validateReceiptPoolDeployment,
@@ -26,7 +27,7 @@ import { retryRpcRead } from './shared/solanaRpcRead.ts';
 import { requireIntegerInRange, requireDiscountMintsPerWallet, validateBoxMinterInitInputs } from './shared/deploymentInputValidation.ts';
 import { registerDeploymentCleanup } from './shared/deploymentCleanup.ts';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'os';
@@ -34,27 +35,18 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 
-import { loadNewDropConfigById, newDropConfigUsage } from './shared/newDropLoader.ts';
+import { deploymentInputCheck, loadNewDropConfigById, newDropConfigUsage } from './shared/newDropLoader.ts';
 import type { NewDropOnchainConfig, SolanaCluster } from './shared/newDropConfig.ts';
 import { parsePrivateKeyInput, promptMaskedInput } from './shared/interactive.ts';
 import {
-  assertMplCoreCollectionHasUpdateDelegates,
-  buildAddMplCoreCollectionRoyaltiesV1Ix,
-  buildCreateMplCoreCollectionV2Ix,
-  buildUpdateMplCoreCollectionRoyaltiesV1Ix,
-  decodeMplCoreCollectionRoyalties,
-  decodeMplCoreCollectionUpdateAuthority,
   parseCollectionRoyaltyCreators,
   type MplCoreRoyaltyCreator,
 } from './shared/mplCoreCollection.ts';
 import {
-  uniquePubkeys,
-} from './shared/solanaInstructionData.ts';
-
-import {
   acquireDeploymentRegistryMutationLock,
   DeploymentRegistryPostCommitVerificationError,
   normalizeDropBase,
+  normalizeDropId,
   normalizeDropSalesMode,
   normalizeAndValidateDropId,
   DEPLOYMENT_MANIFEST_PATH,
@@ -89,166 +81,36 @@ import {
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
   MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS,
-  MPL_CORE_CPI_SIGNER_ADDRESS,
   MPL_CORE_PROGRAM_ADDRESS,
   MPL_NOOP_PROGRAM_ADDRESS,
-  SPL_NOOP_PROGRAM_ADDRESS,
 } from '../shared/solanaProgramAddresses.ts';
 import {
   clusterApiUrl,
-  AddressLookupTableProgram,
   Connection,
-  ComputeBudgetProgram,
   Keypair,
   PublicKey,
-  SystemProgram,
   Transaction,
-  sendAndConfirmTransaction,
 } from '@solana/web3.js';
 
-// MPL Core program id.
-const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
-// SPL Noop program (Metaplex "log wrapper").
-const SPL_NOOP_PROGRAM_ID = new PublicKey(SPL_NOOP_PROGRAM_ADDRESS);
-// Metaplex Noop program (Bubblegum v2 log wrapper).
-const MPL_NOOP_PROGRAM_ID = new PublicKey(MPL_NOOP_PROGRAM_ADDRESS);
-// Metaplex Account Compression program (used by Bubblegum v2 trees).
-const MPL_ACCOUNT_COMPRESSION_PROGRAM_ID = new PublicKey(
-  MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS,
-);
-// Metaplex Bubblegum program.
-const BUBBLEGUM_PROGRAM_ID = new PublicKey(BUBBLEGUM_PROGRAM_ADDRESS);
-// Bubblegum -> MPL-Core CPI signer.
-const MPL_CORE_CPI_SIGNER_ID = new PublicKey(MPL_CORE_CPI_SIGNER_ADDRESS);
-// NOTE: This repo uses uncompressed MPL-Core for boxes/figures and Bubblegum v2 cNFTs for receipts.
+const externalPrograms = {
+  'MPL Core': MPL_CORE_PROGRAM_ADDRESS,
+  'Metaplex Bubblegum': BUBBLEGUM_PROGRAM_ADDRESS,
+  'Metaplex Account Compression': MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS,
+  'Metaplex Noop': MPL_NOOP_PROGRAM_ADDRESS,
+};
 
-// ---------------------------------------------------------------------------
-// Edit scripts/newDrops/<dropId>.ts to change deploy + drop behavior.
-// This script requires the target dropId so it can load that config file.
-// NOTE: Metaplex programs (MPL Core/Bubblegum/etc) are often NOT deployed on Solana testnet.
-// If you hit "Attempt to load a program that does not exist", use devnet or mainnet-beta.
-// ---------------------------------------------------------------------------
-
-const DEFAULT_NEW_DROP_CONFIG_PATH = 'scripts/newDrops/<dropId>.ts';
-
-let activeNewDropConfigPath = DEFAULT_NEW_DROP_CONFIG_PATH;
-
-function setActiveNewDropConfigPath(root: string, configPath: string) {
-  const relativePath = path.relative(root, configPath);
-  activeNewDropConfigPath = relativePath || configPath;
-}
-
-function getActiveNewDropConfigPath(): string {
-  return activeNewDropConfigPath;
-}
-
-async function assertExecutableProgram(args: {
-  connection: Connection;
-  cluster: SolanaCluster;
-  programId: PublicKey;
-  name: string;
-}) {
-  const { connection, cluster, programId, name } = args;
-  const info = await retryRpcRead(`getAccountInfo(${name})`, () => connection.getAccountInfo(programId, { commitment: 'confirmed' }));
-  if (!info) {
-    const hint =
-      cluster === 'testnet'
-        ? `\nNote: Metaplex programs are often not deployed on Solana testnet. Use devnet instead (set NEW_DROP.shared.isMainnet=false in ${getActiveNewDropConfigPath()}).`
-        : '';
-    throw new Error(
-      `${name} program is not deployed on this cluster.\n` +
-        `- cluster: ${cluster}\n` +
-        `- rpc    : ${connection.rpcEndpoint}\n` +
-        `- program: ${programId.toBase58()}` +
-        hint,
-    );
-  }
-  if (!info.executable) {
-    throw new Error(
-      `${name} program account exists but is not executable.\n` +
-        `- cluster: ${cluster}\n` +
-        `- rpc    : ${connection.rpcEndpoint}\n` +
-        `- program: ${programId.toBase58()}\n` +
-        `- owner  : ${info.owner.toBase58()}`,
-    );
+async function assertExecutableProgram(connection: Connection, programId: PublicKey, name: string) {
+  const info = await retryRpcRead(`getAccountInfo(${name})`, () => connection.getAccountInfo(programId, 'confirmed'));
+  if (!info?.executable) {
+    const reason = info ? `not executable (owner ${info.owner})` : 'not deployed';
+    throw new Error(`${name} program ${programId} is ${reason} on the selected cluster.`);
   }
 }
 
-async function assertExternalProgramsDeployed(connection: Connection, cluster: SolanaCluster) {
-  await assertExecutableProgram({ connection, cluster, programId: MPL_CORE_PROGRAM_ID, name: 'MPL Core' });
-  await assertExecutableProgram({ connection, cluster, programId: BUBBLEGUM_PROGRAM_ID, name: 'Metaplex Bubblegum' });
-  await assertExecutableProgram({
-    connection,
-    cluster,
-    programId: MPL_ACCOUNT_COMPRESSION_PROGRAM_ID,
-    name: 'Metaplex Account Compression',
-  });
-  await assertExecutableProgram({
-    connection,
-    cluster,
-    programId: MPL_NOOP_PROGRAM_ID,
-    name: 'Metaplex Noop (Bubblegum log wrapper)',
-  });
-}
-
-async function sendAndConfirmTx(args: {
-  connection: Connection;
-  tx: Transaction;
-  signers: Keypair[];
-  label: string;
-  commitment?: 'processed' | 'confirmed' | 'finalized';
-}): Promise<string> {
-  const { connection, tx, signers, label, commitment = 'confirmed' } = args;
-  try {
-    return await sendAndConfirmTransaction(connection, tx, signers, { commitment });
-  } catch (err) {
-    const anyErr = err as any;
-    const msg =
-      (typeof anyErr?.transactionMessage === 'string' && anyErr.transactionMessage) ||
-      (anyErr instanceof Error ? anyErr.message : String(anyErr));
-    const programIds = Array.from(new Set(tx.instructions.map((ix) => ix.programId.toBase58())));
-
-    console.error(`\n❌ Transaction failed (${label})`);
-    console.error('RPC:', connection.rpcEndpoint);
-    console.error('Program IDs in tx:', programIds.join(', ') || '(none)');
-    if (msg) console.error('Error:', msg);
-
-    // Try to print simulation logs (web3.js attaches `getLogs()` to SendTransactionError).
-    if (typeof anyErr?.getLogs === 'function') {
-      try {
-        const logs = await anyErr.getLogs(connection);
-        if (Array.isArray(logs) && logs.length) {
-          console.error('--- logs ---');
-          for (const l of logs) console.error(l);
-        }
-      } catch {
-        // ignore
-      }
-    } else if (Array.isArray(anyErr?.transactionLogs) && anyErr.transactionLogs.length) {
-      console.error('--- logs ---');
-      for (const l of anyErr.transactionLogs) console.error(l);
-    }
-
-    if (typeof msg === 'string' && msg.includes('Attempt to load a program that does not exist')) {
-      console.error('\nTip: one of the program IDs above is missing on this cluster/RPC.');
-    }
-    throw err;
-  }
-}
-
-function writeTempKeypairFile(kp: Keypair, prefix = 'mons-shop-deployer'): string {
-  const filePath = path.join(tmpdir(), `${prefix}-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
-  // solana-cli expects a JSON array of 64 u8 values.
-  writeFileSync(filePath, JSON.stringify(Array.from(kp.secretKey)), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+function writeTempKeypairFile(kp: Keypair): string {
+  const filePath = path.join(tmpdir(), `mons-shop-deployer-${crypto.randomUUID()}.json`);
+  writeFileSync(filePath, JSON.stringify([...kp.secretKey]), { mode: 0o600, flag: 'wx' });
   return filePath;
-}
-
-function normalizeDropId(value: string | undefined): string {
-  return String(value || '').trim().toLowerCase();
-}
-
-function deriveDropSeed(dropId: string): Buffer {
-  return createHash('sha256').update(Buffer.from(normalizeDropId(dropId), 'utf8')).digest();
 }
 
 function trimToUndefined(value: string | undefined): string | undefined {
@@ -275,55 +137,14 @@ function describeExistingBoxMinterConfig(configData: Buffer): string {
 function requireNonEmptyString(value: string | undefined, label: string): string {
   const trimmed = trimToUndefined(value);
   if (!trimmed) {
-    throw new Error(`Missing ${label} in ${getActiveNewDropConfigPath()}`);
+    throw new Error(`Missing ${label} in the drop recipe`);
   }
   return trimmed;
-}
-
-function requireRoyaltiesBps(value: number | undefined): number {
-  const bps = Number(value);
-  if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
-    throw new Error(`Invalid NEW_DROP.onchain.coreCollectionRoyaltiesBps: ${value} (expected an integer from 0 to 10000)`);
-  }
-  return bps;
-}
-
-type PreparedReceiptsTreeConfig = {
-  maxDepth: number;
-  maxBufferSize: number;
-  canopyDepth: number;
-};
-
-function formatReceiptsTreeConfig(tree: PreparedReceiptsTreeConfig): string {
-  return `maxDepth=${tree.maxDepth}, maxBufferSize=${tree.maxBufferSize}, canopyDepth=${tree.canopyDepth}`;
 }
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
-
-function requireItemsPerBox(value: number, label: string): number {
-  return requireIntegerInRange({
-    value,
-    label,
-    min: BOX_MINTER_MIN_CONFIGURED_ITEMS_PER_BOX,
-    max: BOX_MINTER_MAX_ITEMS_PER_BOX,
-  });
-}
-
-function requireStripeLiveUnitAmountCents(value: number, label: string): number {
-  return requireIntegerInRange({
-    value,
-    label,
-    min: STRIPE_UNIT_AMOUNT_CENTS_MIN,
-    max: STRIPE_UNIT_AMOUNT_CENTS_MAX,
-  });
-}
-
-type PreparedStripeCheckoutConfig = {
-  stripeCheckoutEnabled?: boolean;
-  stripeLiveUnitAmountCents?: number;
-};
 
 export function prepareStripeCheckoutConfig(args: {
   solanaCluster: SolanaCluster;
@@ -331,12 +152,12 @@ export function prepareStripeCheckoutConfig(args: {
   dropFamily: DropFamily;
   stripeCheckoutEnabled?: boolean;
   stripeLiveUnitAmountCents?: number;
-}): PreparedStripeCheckoutConfig {
+}) {
   const stripeCheckout = resolveStripeCheckoutEnabledForDropFamily(args.stripeCheckoutEnabled, args.dropFamily);
-  const stripeLiveUnitAmountCents =
-    args.stripeLiveUnitAmountCents == null
-      ? undefined
-      : requireStripeLiveUnitAmountCents(args.stripeLiveUnitAmountCents, 'stripeLiveUnitAmountCents');
+  const stripeLiveUnitAmountCents = args.stripeLiveUnitAmountCents == null ? undefined : requireIntegerInRange({
+    value: args.stripeLiveUnitAmountCents, label: 'stripeLiveUnitAmountCents',
+    min: STRIPE_UNIT_AMOUNT_CENTS_MIN, max: STRIPE_UNIT_AMOUNT_CENTS_MAX,
+  });
 
   assertStripeLivePriceConfigured({
     dropId: normalizeDropId(args.dropId),
@@ -351,100 +172,30 @@ export function prepareStripeCheckoutConfig(args: {
   };
 }
 
-function requireMaxFigureIdWithinU16(args: {
-  maxSupply: number;
-  maxSupplyLabel: string;
-  itemsPerBox: number;
-  itemsPerBoxLabel: string;
-}) {
+function prepareSupply(drop: NewDropOnchainConfig, pool: ReceiptPoolSpec | null) {
+  const config = pool?.receiptsTree ?? drop.receiptsTree;
+  if (!config) throw new Error('Missing NEW_DROP.onchain.receiptsTree in the drop recipe.');
+  const tree = {
+    maxDepth: Number(config.maxDepth),
+    maxBufferSize: Number(config.maxBufferSize),
+    canopyDepth: Number(config.canopyDepth),
+  };
+  checkedReceiptTreeSpace(tree);
   const maxSupply = requireIntegerInRange({
-    value: args.maxSupply,
-    label: args.maxSupplyLabel,
-    min: 1,
-    max: 0xffff_ffff,
+    value: drop.maxSupply, label: 'NEW_DROP.onchain.maxSupply', min: 1, max: 0xffff_ffff,
   });
-  const itemsPerBox = requireItemsPerBox(args.itemsPerBox, args.itemsPerBoxLabel);
-  const maxFigureId = maxSupply * itemsPerBox;
-  if (!Number.isSafeInteger(maxFigureId) || maxFigureId > 0xffff) {
-    throw new Error(
-      `Configured figure id space exceeds on-chain u16 capacity.\n` +
-        `- ${args.maxSupplyLabel}: ${maxSupply}\n` +
-        `- ${args.itemsPerBoxLabel}: ${itemsPerBox}\n` +
-        `- max figure id (maxSupply * itemsPerBox): ${maxFigureId}\n` +
-        `- maximum supported                     : 65535\n` +
-        `\n` +
-        `Fix: lower maxSupply or itemsPerBox in ${getActiveNewDropConfigPath()}.`,
-    );
+  const itemsPerBox = requireIntegerInRange({
+    value: drop.itemsPerBox, label: 'NEW_DROP.onchain.itemsPerBox',
+    min: BOX_MINTER_MIN_CONFIGURED_ITEMS_PER_BOX, max: BOX_MINTER_MAX_ITEMS_PER_BOX,
+  });
+  if (maxSupply * itemsPerBox > 0xffff) {
+    throw new Error('Configured figure ID space exceeds the on-chain limit. Lower maxSupply or itemsPerBox.');
   }
-}
-
-function prepareReceiptsTreeConfig(
-  dropCfg: NewDropOnchainConfig,
-  receiptPoolSpec?: ReceiptPoolSpec | null,
-): PreparedReceiptsTreeConfig {
-  const configuredTree =
-    receiptPoolSpec?.receiptsTree || dropCfg.receiptsTree;
-  if (!configuredTree || typeof configuredTree !== 'object') {
-    throw new Error(`Missing NEW_DROP.onchain.receiptsTree in ${getActiveNewDropConfigPath()}`);
+  const leaves = maxSupply * (1 + itemsPerBox);
+  if (leaves > 2 ** tree.maxDepth) {
+    throw new Error(`Receipt tree needs ${leaves} leaves but holds ${2 ** tree.maxDepth}. Increase maxDepth.`);
   }
-  const receiptsTreeCfg = configuredTree;
-  const maxDepth = requireIntegerInRange({
-    value: receiptsTreeCfg.maxDepth,
-    label: 'NEW_DROP.onchain.receiptsTree.maxDepth',
-    min: 1,
-    max: 30,
-  });
-  const maxBufferSize = requireIntegerInRange({
-    value: receiptsTreeCfg.maxBufferSize,
-    label: 'NEW_DROP.onchain.receiptsTree.maxBufferSize',
-    min: 1,
-  });
-  const canopyDepth = requireIntegerInRange({
-    value: receiptsTreeCfg.canopyDepth,
-    label: 'NEW_DROP.onchain.receiptsTree.canopyDepth',
-    min: 0,
-    max: maxDepth - 1,
-  });
-
-  return { maxDepth, maxBufferSize, canopyDepth };
-}
-
-function assertReceiptsTreeCapacityForMaxSupply(args: {
-  tree: PreparedReceiptsTreeConfig;
-  maxSupply: number;
-  maxSupplyLabel: string;
-  itemsPerBox: number;
-  itemsPerBoxLabel: string;
-}) {
-  const maxSupply = requireIntegerInRange({
-    value: args.maxSupply,
-    label: args.maxSupplyLabel,
-    min: 1,
-    max: 0xffff_ffff,
-  });
-  const itemsPerBox = requireItemsPerBox(args.itemsPerBox, args.itemsPerBoxLabel);
-  requireMaxFigureIdWithinU16({
-    maxSupply,
-    maxSupplyLabel: args.maxSupplyLabel,
-    itemsPerBox,
-    itemsPerBoxLabel: args.itemsPerBoxLabel,
-  });
-  // Receipts are minted as one item/box receipt plus one figure receipt per revealed figure.
-  // Direct-delivery drops have itemsPerBox=0, so each supply unit needs exactly one receipt leaf.
-  const receiptLeavesPerSupplyUnit = 1 + itemsPerBox;
-  const requiredLeaves = maxSupply * receiptLeavesPerSupplyUnit;
-  const treeCapacity = 2 ** args.tree.maxDepth;
-  if (treeCapacity < requiredLeaves) {
-    throw new Error(
-      `NEW_DROP.onchain.receiptsTree is too small for this drop.\n` +
-        `- max supply source                       : ${args.maxSupplyLabel}\n` +
-        `- itemsPerBox source                      : ${args.itemsPerBoxLabel}\n` +
-        `- required leaves (maxSupply * ${receiptLeavesPerSupplyUnit}) : ${requiredLeaves}\n` +
-        `- configured capacity (2^maxDepth)               : ${treeCapacity}\n` +
-        `\n` +
-        `Fix: increase NEW_DROP.onchain.receiptsTree.maxDepth in ${getActiveNewDropConfigPath()}.`,
-    );
-  }
+  return { tree, maxSupply, itemsPerBox };
 }
 
 function reservedReceiptLeaves(drop: { maxSupply: number; receiptMaxId?: number }) {
@@ -461,26 +212,16 @@ export function assertReceiptPoolCapacity(args: {
   existingDrops: Record<string, DeploymentDropConfigSerialized>;
   onchainNumMinted?: number;
 }): { reservedLeaves: number; capacity: number } {
-  const members = Object.values(args.existingDrops).filter(
-    (drop) =>
-      drop.solanaCluster === args.solanaCluster &&
-      drop.receiptPoolId === args.receiptPoolId,
-  );
-  if (
-    members.some(
-      (drop) =>
-        normalizeDropBase(drop.metadataBase) ===
-        normalizeDropBase(args.metadataBase),
-    )
-  ) {
-    throw new Error(
-      `Receipt pool ${args.solanaCluster}:${args.receiptPoolId} already has a drop using metadataBase ${args.metadataBase}`,
-    );
+  const pool = `${args.solanaCluster}:${args.receiptPoolId}`;
+  const base = normalizeDropBase(args.metadataBase);
+  let existingReservation = 0;
+  for (const drop of Object.values(args.existingDrops)) {
+    if (drop.solanaCluster !== args.solanaCluster || drop.receiptPoolId !== args.receiptPoolId) continue;
+    if (normalizeDropBase(drop.metadataBase) === base) {
+      throw new Error(`Receipt pool ${pool} already has a drop using metadataBase ${args.metadataBase}`);
+    }
+    existingReservation += reservedReceiptLeaves(drop);
   }
-  const existingReservation = members.reduce(
-    (sum, drop) => sum + reservedReceiptLeaves(drop),
-    0,
-  );
   const maxSupply = requireIntegerInRange({
     value: args.maxSupply,
     label: 'receipt pool maxSupply',
@@ -496,89 +237,41 @@ export function assertReceiptPoolCapacity(args: {
   const capacity = 2 ** args.treeMaxDepth;
   if (reservedLeaves > capacity) {
     throw new Error(
-      `Receipt pool ${args.solanaCluster}:${args.receiptPoolId} capacity exceeded: ${reservedLeaves}/${capacity} reserved leaves`,
+      `Receipt pool ${pool} capacity exceeded: ${reservedLeaves}/${capacity} reserved leaves`,
     );
   }
-  if (
-    args.onchainNumMinted != null &&
-    args.onchainNumMinted > existingReservation
-  ) {
+  if (args.onchainNumMinted != null && args.onchainNumMinted > existingReservation) {
     throw new Error(
-      `Receipt pool ${args.solanaCluster}:${args.receiptPoolId} has ${args.onchainNumMinted} minted leaves but only ${existingReservation} registered leaves before this drop`,
+      `Receipt pool ${pool} has ${args.onchainNumMinted} minted leaves but only ${existingReservation} registered leaves before this drop`,
     );
   }
   return { reservedLeaves, capacity };
 }
 
-function prepareMintSelectionConfig(dropCfg: NewDropOnchainConfig): MintSelectionConfigSerialized | undefined {
-  const selection = dropCfg.mintSelection;
-  if (!selection) return undefined;
-  if (selection.kind !== 'size') {
-    throw new Error(`Unsupported NEW_DROP.onchain.mintSelection.kind: ${String((selection as { kind?: unknown }).kind ?? '')}`);
+function prepareMintSelectionConfig(drop: NewDropOnchainConfig): MintSelectionConfigSerialized | undefined {
+  const selection = drop.mintSelection;
+  if (!selection) return;
+  if (selection.kind !== 'size' || drop.itemsPerBox !== 0) {
+    throw new Error('Only size selection on direct-delivery drops is supported.');
   }
-  if (dropCfg.itemsPerBox !== 0) {
-    throw new Error(
-      `NEW_DROP.onchain.mintSelection.kind='size' currently supports direct-delivery drops only.\n` +
-        `Fix: set NEW_DROP.onchain.itemsPerBox=0 for this drop.`,
-    );
+  if (!Array.isArray(selection.options) || selection.options.length !== BOX_MINTER_MINT_VARIANT_OPTION_COUNT) {
+    throw new Error(`Expected ${BOX_MINTER_MINT_VARIANT_OPTION_COUNT} size options.`);
   }
-  const options = Array.isArray(selection.options) ? selection.options : [];
-  if (options.length !== BOX_MINTER_MINT_VARIANT_OPTION_COUNT) {
-    throw new Error(
-      `NEW_DROP.onchain.mintSelection.options must contain exactly ${BOX_MINTER_MINT_VARIANT_OPTION_COUNT} size options.`,
-    );
-  }
-  const normalized = options.map((option, index) => {
-    const key = requireNonEmptyString(option.key, `NEW_DROP.onchain.mintSelection.options[${index}].key`);
-    const label = requireNonEmptyString(option.label, `NEW_DROP.onchain.mintSelection.options[${index}].label`);
-    const startId = requireIntegerInRange({
-      value: option.startId,
-      label: `NEW_DROP.onchain.mintSelection.options[${index}].startId`,
-      min: 1,
-      max: 0xffff_ffff,
-    });
-    const endId = requireIntegerInRange({
-      value: option.endId,
-      label: `NEW_DROP.onchain.mintSelection.options[${index}].endId`,
-      min: startId,
-      max: 0xffff_ffff,
-    });
+  const keys = new Set<string>();
+  let nextId = 1;
+  const options = selection.options.map((option, index) => {
+    const field = `NEW_DROP.onchain.mintSelection.options[${index}]`;
+    const key = requireNonEmptyString(option.key, `${field}.key`);
+    const label = requireNonEmptyString(option.label, `${field}.label`);
+    if (keys.has(key)) throw new Error(`Duplicate size selection key: ${key}`);
+    keys.add(key);
+    const startId = requireIntegerInRange({ value: option.startId, label: `${field}.startId`, min: nextId, max: nextId });
+    const endId = requireIntegerInRange({ value: option.endId, label: `${field}.endId`, min: startId, max: 0xffff_ffff });
+    nextId = endId + 1;
     return { key, label, startId, endId };
   });
-  const seenKeys = new Set<string>();
-  normalized.forEach((option, index) => {
-    if (seenKeys.has(option.key)) {
-      throw new Error(`Duplicate NEW_DROP.onchain.mintSelection.options[${index}].key: ${option.key}`);
-    }
-    seenKeys.add(option.key);
-  });
-  normalized.forEach((option, index) => {
-    if (index === 0 && option.startId !== 1) {
-      throw new Error('NEW_DROP.onchain.mintSelection.options[0].startId must be 1.');
-    }
-    if (index > 0) {
-      const prev = normalized[index - 1];
-      if (option.startId !== prev.endId + 1) {
-        throw new Error(
-          `NEW_DROP.onchain.mintSelection.options[${index}] must start immediately after the previous range ends.\n` +
-            `- previous endId: ${prev.endId}\n` +
-            `- current startId: ${option.startId}`,
-        );
-      }
-    }
-  });
-  const lastEndId = normalized[normalized.length - 1]?.endId || 0;
-  if (lastEndId !== dropCfg.maxSupply) {
-    throw new Error(
-      `NEW_DROP.onchain.mintSelection ranges must exactly cover 1..maxSupply.\n` +
-        `- configured maxSupply: ${dropCfg.maxSupply}\n` +
-        `- final endId        : ${lastEndId}`,
-    );
-  }
-  return {
-    kind: 'size',
-    options: normalized,
-  };
+  if (nextId - 1 !== drop.maxSupply) throw new Error('Size selections must cover the entire drop supply.');
+  return { kind: 'size', options };
 }
 
 type PreparedCollectionMetadata = {
@@ -605,31 +298,26 @@ function prepareCollectionMetadata(
       image: receiptPoolSpec.collectionImage,
     };
   }
-  if (!dropCfg.collectionMetadata || typeof dropCfg.collectionMetadata !== 'object') {
-    throw new Error(`Missing NEW_DROP.onchain.collectionMetadata in ${getActiveNewDropConfigPath()}`);
+  const metadata = dropCfg.collectionMetadata;
+  const label = 'NEW_DROP.onchain.collectionMetadata';
+  if (!metadata || typeof metadata !== 'object') {
+    throw new Error(`Missing ${label} in the drop recipe`);
   }
-  const collectionMetadataCfg = dropCfg.collectionMetadata;
-  const name = requireNonEmptyString(collectionMetadataCfg.name, 'NEW_DROP.onchain.collectionMetadata.name');
-  const symbol = requireNonEmptyString(collectionMetadataCfg.symbol, 'NEW_DROP.onchain.collectionMetadata.symbol');
-  const sellerFeeBasisPoints = requireIntegerInRange({
-    value: collectionMetadataCfg.sellerFeeBasisPoints,
-    label: 'NEW_DROP.onchain.collectionMetadata.sellerFeeBasisPoints',
-    min: 0,
-    max: 10_000,
-  });
-  const creators = collectionMetadataCfg.creators
-    ? parseCollectionRoyaltyCreators({
-        properties: { creators: collectionMetadataCfg.creators },
-      })
-    : undefined;
   return {
-    name,
-    symbol,
-    sellerFeeBasisPoints,
-    description: trimToUndefined(collectionMetadataCfg.description),
-    externalUrl: trimToUndefined(collectionMetadataCfg.externalUrl),
-    image: trimToUndefined(collectionMetadataCfg.image),
-    ...(creators ? { creators } : {}),
+    name: requireNonEmptyString(metadata.name, `${label}.name`),
+    symbol: requireNonEmptyString(metadata.symbol, `${label}.symbol`),
+    sellerFeeBasisPoints: requireIntegerInRange({
+      value: metadata.sellerFeeBasisPoints,
+      label: `${label}.sellerFeeBasisPoints`,
+      min: 0,
+      max: 10_000,
+    }),
+    description: trimToUndefined(metadata.description),
+    externalUrl: trimToUndefined(metadata.externalUrl),
+    image: trimToUndefined(metadata.image),
+    creators: metadata.creators
+      ? parseCollectionRoyaltyCreators({ properties: { creators: metadata.creators } })
+      : undefined,
   };
 }
 
@@ -647,32 +335,60 @@ function extractTrimmedStringField(value: unknown): string | undefined {
   return typeof value === 'string' ? trimToUndefined(value) : undefined;
 }
 
-function extractIntegerField(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) ? value : undefined;
+function collectionRoyaltyCreatorsFingerprint(creators: readonly MplCoreRoyaltyCreator[]): string {
+  return JSON.stringify(creators.map(({ address, percentage }) => [address.toBase58(), percentage]));
+}
+
+function collectionRoyaltyMismatch(
+  expected: readonly MplCoreRoyaltyCreator[],
+  actual: readonly MplCoreRoyaltyCreator[],
+): string | undefined {
+  const wanted = collectionRoyaltyCreatorsFingerprint(expected);
+  const found = collectionRoyaltyCreatorsFingerprint(actual);
+  if (wanted !== found) return `expected ${wanted}, got ${found}`;
 }
 
 export function assertCollectionRoyaltyCreatorsUnchanged(
   expected: readonly MplCoreRoyaltyCreator[],
   actual: readonly MplCoreRoyaltyCreator[],
 ): void {
-  const expectedFingerprint = collectionRoyaltyCreatorsFingerprint(expected);
-  const actualFingerprint = collectionRoyaltyCreatorsFingerprint(actual);
-  if (actualFingerprint !== expectedFingerprint) {
-    throw new Error(
-      `collection.json properties.creators changed during deployment: expected ${expectedFingerprint}, got ${actualFingerprint}`,
-    );
+  const mismatch = collectionRoyaltyMismatch(expected, actual);
+  if (mismatch) {
+    throw new Error(`collection.json properties.creators changed during deployment: ${mismatch}`);
   }
 }
 
-function collectionRoyaltyCreatorsFingerprint(
-  creators: readonly MplCoreRoyaltyCreator[],
-): string {
-  return JSON.stringify(
-    creators.map((creator) => [
-      creator.address.toBase58(),
-      creator.percentage,
-    ]),
-  );
+async function readMetadataJson(url: string, label: string, fetchImpl: typeof fetch = fetch) {
+  const fetchUrl = resolveDropAssetUrl(url);
+  const source = `- url: ${url}\n- fetch url: ${fetchUrl}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  let response: Response;
+  try {
+    response = await fetchImpl(fetchUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+  } catch (error) {
+    throw new Error(`Failed to fetch ${label} JSON for preflight validation.\n${source}\n- error: ${errorMessage(error)}`, { cause: error });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!response.ok) {
+    throw new Error(`${label} returned ${response.status} ${response.statusText}.\n${source}`);
+  }
+
+  let value: unknown;
+  try {
+    value = await response.json();
+  } catch (error) {
+    throw new Error(`Invalid JSON at ${label} URL.\n${source}\n- error: ${errorMessage(error)}`, { cause: error });
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`Invalid ${label} payload at ${url} (expected a JSON object at top-level).`);
+  }
+  return { json: value as Record<string, unknown>, source };
 }
 
 async function assertCollectionMetadataJsonMatchesNewDrop(args: {
@@ -681,127 +397,49 @@ async function assertCollectionMetadataJsonMatchesNewDrop(args: {
   expectedCreator?: string;
   expected: PreparedCollectionMetadata;
 }): Promise<{ creators: MplCoreRoyaltyCreator[] }> {
-  const collectionJsonUrl =
-    trimToUndefined(args.collectionMetadataUri) ||
-    `${args.metadataBase}/collection.json`;
-  const collectionJsonFetchUrl = resolveDropAssetUrl(collectionJsonUrl);
-  let response: Response;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    response = await fetch(collectionJsonFetchUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-  } catch (err) {
-    throw new Error(
-      `Failed to fetch collection metadata JSON for preflight validation.\n` +
-        `- url: ${collectionJsonUrl}\n` +
-        `- fetch url: ${collectionJsonFetchUrl}\n` +
-        `- error: ${errorMessage(err)}`,
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch collection metadata JSON for preflight validation.\n` +
-        `- url: ${collectionJsonUrl}\n` +
-        `- fetch url: ${collectionJsonFetchUrl}\n` +
-        `- http status: ${response.status} ${response.statusText}`,
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = await response.json();
-  } catch (err) {
-    throw new Error(
-      `Invalid JSON at collection metadata URL.\n` +
-        `- url: ${collectionJsonUrl}\n` +
-        `- fetch url: ${collectionJsonFetchUrl}\n` +
-        `- error: ${errorMessage(err)}`,
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(
-      `Invalid collection metadata payload at ${collectionJsonUrl} (expected a JSON object at top-level).`,
-    );
-  }
-
-  const json = parsed as Record<string, unknown>;
+  const { expected, expectedCreator } = args;
+  const url = trimToUndefined(args.collectionMetadataUri) || `${args.metadataBase}/collection.json`;
+  const { json, source } = await readMetadataJson(url, 'collection metadata');
+  const failure = `collection.json preflight validation failed.\n${source}`;
   let creators: MplCoreRoyaltyCreator[];
   try {
     creators = parseCollectionRoyaltyCreators(json);
-  } catch (err) {
-    throw new Error(
-      `collection.json preflight validation failed.\n` +
-        `- url: ${collectionJsonUrl}\n` +
-        `- fetch url: ${collectionJsonFetchUrl}\n` +
-        `- ${errorMessage(err)}`,
-    );
+  } catch (error) {
+    throw new Error(`${failure}\n- ${errorMessage(error)}`, { cause: error });
   }
+
   const mismatches: string[] = [];
-  const checkStringField = (field: string, expected: string, actualValue: unknown) => {
-    const actual = extractTrimmedStringField(actualValue);
-    if (actual !== expected) {
-      mismatches.push(`${field}: expected "${expected}", got ${formatJsonValueForError(actualValue)}`);
-    }
+  const fields = {
+    name: expected.name,
+    symbol: expected.symbol,
+    seller_fee_basis_points: expected.sellerFeeBasisPoints,
+    description: expected.description,
+    external_url: expected.externalUrl,
+    image: expected.image,
   };
-
-  checkStringField('name', args.expected.name, json.name);
-  checkStringField('symbol', args.expected.symbol, json.symbol);
-
-  const actualSellerFeeBps = extractIntegerField(json.seller_fee_basis_points);
-  if (actualSellerFeeBps !== args.expected.sellerFeeBasisPoints) {
-    mismatches.push(
-      `seller_fee_basis_points: expected ${args.expected.sellerFeeBasisPoints}, got ${formatJsonValueForError(
-        json.seller_fee_basis_points,
-      )}`,
-    );
-  }
-
-  if (typeof args.expected.description === 'string') {
-    checkStringField('description', args.expected.description, json.description);
-  }
-  if (typeof args.expected.externalUrl === 'string') {
-    checkStringField('external_url', args.expected.externalUrl, json.external_url);
-  }
-  if (typeof args.expected.image === 'string') {
-    checkStringField('image', args.expected.image, json.image);
-  }
-  if (args.expectedCreator) {
-    if (
-      creators.length !== 1 ||
-      creators[0].address.toBase58() !== args.expectedCreator ||
-      creators[0].percentage !== 100
-    ) {
-      mismatches.push(
-        `properties.creators: expected ${args.expectedCreator} (100%)`,
-      );
+  for (const [field, wanted] of Object.entries(fields)) {
+    if (wanted === undefined) continue;
+    const value = json[field];
+    const actual = typeof wanted === 'string' ? extractTrimmedStringField(value) : value;
+    if (actual !== wanted) {
+      mismatches.push(`${field}: expected ${JSON.stringify(wanted)}, got ${formatJsonValueForError(value)}`);
     }
   }
-  if (
-    args.expected.creators &&
-    collectionRoyaltyCreatorsFingerprint(creators) !==
-      collectionRoyaltyCreatorsFingerprint(args.expected.creators)
-  ) {
-    mismatches.push(
-      `properties.creators: expected ${collectionRoyaltyCreatorsFingerprint(args.expected.creators)}, got ${collectionRoyaltyCreatorsFingerprint(creators)}`,
-    );
+  if (expectedCreator && (
+    creators.length !== 1 ||
+    creators[0].address.toBase58() !== expectedCreator ||
+    creators[0].percentage !== 100
+  )) {
+    mismatches.push(`properties.creators: expected ${expectedCreator} (100%)`);
   }
-
+  if (expected.creators) {
+    const mismatch = collectionRoyaltyMismatch(expected.creators, creators);
+    if (mismatch) mismatches.push(`properties.creators: ${mismatch}`);
+  }
   if (mismatches.length) {
     throw new Error(
-      `collection.json preflight validation failed.\n` +
-        `- url: ${collectionJsonUrl}\n` +
-        `- fetch url: ${collectionJsonFetchUrl}\n` +
-        mismatches.map((line) => `- ${line}`).join('\n') +
-        `\n` +
-        `Fix ${getActiveNewDropConfigPath()} or the collection.json content before deploying.`,
+      `${failure}\n- ${mismatches.join('\n- ')}\n` +
+      `Check the recipe and collection.json before deploying.`,
     );
   }
   return { creators };
@@ -825,210 +463,64 @@ export async function assertReceiptMetadataRange(args: {
     min: 1,
     max: treeCapacity,
   });
-  const fetchImpl = args.fetchImpl ?? fetch;
-  let nextIndex = 0;
-  let failed = false;
-  let firstError: unknown;
-  const validateNext = async (): Promise<void> => {
-    while (!failed) {
-      const index = nextIndex;
-      nextIndex += 1;
-      if (index >= maxSupply) return;
-      const expectedId = index + 1;
-      const url = `${args.metadataBase}/rb${expectedId}.json`;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15_000);
-      let response: Response;
-      try {
-        response = await fetchImpl(resolveDropAssetUrl(url), {
-          headers: { Accept: 'application/json' },
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (!failed) firstError = error;
-        failed = true;
-        return;
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (!response.ok) {
-        if (!failed) {
-          firstError = new Error(
-            `Receipt metadata ${expectedId} returned ${response.status}: ${url}`,
-          );
+  let nextId = 1;
+  let failure: { error: unknown } | undefined;
+  async function validateNext() {
+    try {
+      while (!failure && nextId <= maxSupply) {
+        const id = nextId++;
+        const url = `${args.metadataBase}/rb${id}.json`;
+        const label = `Receipt metadata ${id}`;
+        const { json } = await readMetadataJson(url, label, args.fetchImpl);
+        if (json.id !== id || !extractTrimmedStringField(json.name) || !extractTrimmedStringField(json.image)) {
+          throw new Error(`${label} is missing sequential id, name, or image: ${url}`);
         }
-        failed = true;
-        return;
       }
-      let value: Record<string, unknown>;
-      try {
-        value = (await response.json()) as Record<string, unknown>;
-      } catch (error) {
-        if (!failed) firstError = error;
-        failed = true;
-        return;
-      }
-      if (
-        !value ||
-        typeof value !== 'object' ||
-        Array.isArray(value) ||
-        value.id !== expectedId ||
-        !extractTrimmedStringField(value.name) ||
-        !extractTrimmedStringField(value.image)
-      ) {
-        if (!failed) {
-          firstError = new Error(
-            `Receipt metadata ${expectedId} is missing sequential id, name, or image: ${url}`,
-          );
-        }
-        failed = true;
-        return;
-      }
+    } catch (error) {
+      failure ??= { error };
     }
-  };
-  await Promise.all(
-    Array.from(
-      { length: Math.min(16, maxSupply) },
-      () => validateNext(),
-    ),
-  );
-  if (failed) throw firstError;
+  }
+  await Promise.all(Array.from({ length: Math.min(16, maxSupply) }, validateNext));
+  if (failure) throw failure.error;
 }
 
-type TextFileSnapshot =
-  | { exists: false }
-  | {
-      exists: true;
-      content: string;
-    };
-type ExistingTextFileSnapshot = Extract<
-  TextFileSnapshot,
-  { exists: true }
->;
-
-function snapshotTextFile(filePath: string): TextFileSnapshot {
-  return existsSync(filePath)
-    ? { exists: true, content: readFileSync(filePath, 'utf8') }
-    : { exists: false };
-}
-
-function textFileSnapshotsMatch(left: TextFileSnapshot, right: TextFileSnapshot): boolean {
-  return left.exists === right.exists && (!left.exists || (right.exists && left.content === right.content));
-}
-
-type DeploymentRegistryCommitIo = {
-  snapshot: typeof snapshotTextFile;
-  write: typeof writeDeploymentRegistryFile;
-};
-
-const DEFAULT_DEPLOYMENT_REGISTRY_COMMIT_IO: DeploymentRegistryCommitIo = {
-  snapshot: snapshotTextFile,
-  write: writeDeploymentRegistryFile,
-};
+type RegistrySnapshot = { exists: true; content: string };
 
 export async function commitDeploymentRegistry(args: {
   registryPath: string;
-  expectedSnapshot: ExistingTextFileSnapshot;
-  expectedWrittenSnapshot: ExistingTextFileSnapshot;
-}, ioOverrides: Partial<DeploymentRegistryCommitIo> = {}): Promise<string> {
-  const io = {
-    ...DEFAULT_DEPLOYMENT_REGISTRY_COMMIT_IO,
-    ...ioOverrides,
-  };
-  const before = io.snapshot(args.registryPath);
-  if (!textFileSnapshotsMatch(before, args.expectedSnapshot)) {
-    throw new Error(
-      `Canonical deployment registry changed after it was prepared: ${args.registryPath}`,
-    );
+  expectedSnapshot: RegistrySnapshot;
+  expectedWrittenSnapshot: RegistrySnapshot;
+}, io: {
+  snapshot?: (file: string) => RegistrySnapshot | { exists: false };
+  write?: typeof writeDeploymentRegistryFile;
+} = {}): Promise<string> {
+  const { registryPath, expectedSnapshot, expectedWrittenSnapshot } = args;
+  const snapshot = io.snapshot ?? ((file: string) => ({ exists: true, content: readFileSync(file, 'utf8') }));
+  if (!isDeepStrictEqual(snapshot(registryPath), expectedSnapshot)) {
+    throw new Error(`Canonical deployment registry changed after it was prepared: ${registryPath}`);
   }
-
-  io.write({
-    filePath: args.registryPath,
-    expectedContent: args.expectedSnapshot.content,
-    nextContent: args.expectedWrittenSnapshot.content,
+  (io.write ?? writeDeploymentRegistryFile)({
+    filePath: registryPath, expectedContent: expectedSnapshot.content, nextContent: expectedWrittenSnapshot.content,
   });
-
-  // Verification failures occur after the same inode has been committed.
-  // Never restore older bytes here: on-chain deployment work has already
-  // landed, and a later reader failure must not erase its registry row.
   try {
-    const written = io.snapshot(args.registryPath);
-    if (!textFileSnapshotsMatch(written, args.expectedWrittenSnapshot)) {
-      throw new Error(
-        `Canonical deployment registry write did not produce the prepared content: ${args.registryPath}`,
-      );
+    if (!isDeepStrictEqual(snapshot(registryPath), expectedWrittenSnapshot)) {
+      throw new Error(`Canonical deployment registry write did not produce the prepared content: ${registryPath}`);
     }
-  } catch (verificationError) {
-    throw new DeploymentRegistryPostCommitVerificationError(
-      args.registryPath,
-      verificationError,
-    );
+  } catch (cause) {
+    throw new DeploymentRegistryPostCommitVerificationError(registryPath, cause);
   }
-  return args.registryPath;
+  return registryPath;
 }
 
-async function assertDropIdNotConfiguredInDeploymentRegistry(args: {
-  dropId: string;
-  registryPath: string;
-}) {
-  const normalizedDropId = normalizeAndValidateDropId(
-    args.dropId,
-    'NEW_DROP.onchain.dropId',
-  );
-  const registry = await readDeploymentDropRegistry(args.registryPath);
-  if (
-    Object.prototype.hasOwnProperty.call(
-      registry.drops,
-      normalizedDropId,
-    )
-  ) {
-    throw new Error(
-      `Drop ${normalizedDropId} already exists in deployment registry (${path.relative(process.cwd(), args.registryPath)}).\n` +
-        `This script only supports fresh deployments and will not update an existing drop.\n` +
-      `Choose a new NEW_DROP.onchain.dropId in ${getActiveNewDropConfigPath()}.`,
-    );
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(
-      registry.tombstones,
-      normalizedDropId,
-    )
-  ) {
-    throw new Error(
-      `Drop ${normalizedDropId} has a tombstoned BoxMinter config in the deployment registry (${path.relative(process.cwd(), args.registryPath)}).\n` +
-        `Choose a new NEW_DROP.onchain.dropId in ${getActiveNewDropConfigPath()}.`,
-    );
-  }
-  // A no-op conditional write opens the existing target with r+ and checks
-  // the prepared bytes without changing timestamps or content. Do this before
-  // credentials or RPC mutations so a read-only registry cannot strand an
-  // otherwise successful fresh deployment.
+async function registryForNewDrop(registryPath: string, dropId: string) {
+  const registry = await readDeploymentDropRegistry(registryPath);
+  if (Object.hasOwn(registry.drops, dropId)) throw new Error(`Drop ${dropId} already exists in ${registryPath}.`);
+  if (Object.hasOwn(registry.tombstones, dropId)) throw new Error(`Drop ${dropId} has a tombstoned BoxMinter config in ${registryPath}.`);
+  // Check writability and the exact snapshot before funding, without rewriting the file.
   writeDeploymentRegistryFile({
-    filePath: args.registryPath,
-    expectedContent: registry.sourceContent,
-    nextContent: registry.sourceContent,
+    filePath: registryPath, expectedContent: registry.sourceContent, nextContent: registry.sourceContent,
   });
   return registry;
-}
-
-function throwFreshDeployOnlyForExistingConfig(args: {
-  stage: 'preflight' | 'post-deploy';
-  dropId: string;
-  programId: string;
-  configPda: PublicKey;
-  configData: Buffer;
-}) {
-  const existingConfigDetails = describeExistingBoxMinterConfig(args.configData);
-  throw new Error(
-    `Fresh deploy only: found an existing box minter config during ${args.stage}.\n` +
-      `- requested dropId : ${args.dropId}\n` +
-      `- program id       : ${args.programId}\n` +
-      `- config PDA       : ${args.configPda.toBase58()}\n` +
-      `${existingConfigDetails}\n` +
-      `\n` +
-      `This script no longer updates existing deployments.\n` +
-      `Fix: choose a new NEW_DROP.onchain.dropId in ${getActiveNewDropConfigPath()} and rerun this script.`,
-  );
 }
 
 export function prepareDeploymentRegistry(registry: DeploymentDropRegistry, drop: DeploymentDropConfigSerialized) {
@@ -1082,10 +574,9 @@ export async function commitFundedDeployment(args: {
       desiredMetadataPathFormat: drop.metadataPathFormat,
     };
     if (reuse) {
-      const selected = resolveReusableProgramId({ ...selection, referenceDropId: reuse.referenceDropId });
-      if (selected.programId !== drop.boxMinterProgramId) {
-        throw new Error(`Reusable program changed during deployment of ${drop.dropId}.`);
-      }
+      resolveReusableProgramId({
+        ...selection, referenceDropId: reuse.referenceDropId, journalProgramId: drop.boxMinterProgramId,
+      });
     }
     assertProgramReuseMatchesMetadataPathFormat({ ...selection, programId: drop.boxMinterProgramId });
   }
@@ -1112,186 +603,15 @@ export async function commitFundedDeployment(args: {
   });
 }
 
-function planDeploymentAccount(existing?: PublicKey) {
-  if (existing) return { publicKey: existing, signer: null };
-  const signer = Keypair.generate();
-  return { publicKey: signer.publicKey, signer };
-}
-
-async function upsertMplCoreCollectionRoyalties(args: {
-  connection: Connection;
-  payer: Keypair;
-  collection: PublicKey;
-  royaltiesBps: number;
-  royaltiesCreators: MplCoreRoyaltyCreator[];
-}) {
-  const { connection, payer, collection, royaltiesBps, royaltiesCreators } = args;
-
-  // Try update first (common path once the plugin exists).
-  try {
-    const updateIx = buildUpdateMplCoreCollectionRoyaltiesV1Ix({
-      collection,
-      payer: payer.publicKey,
-      authority: payer.publicKey,
-      royaltiesBps,
-      royaltiesCreators,
-    });
-    const tx = new Transaction().add(updateIx);
-    tx.feePayer = payer.publicKey;
-    tx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(update core collection royalties)', () => connection.getLatestBlockhash('confirmed'))).blockhash;
-    const sig = await sendAndConfirmTx({
-      connection,
-      tx,
-      signers: [payer],
-      label: 'update core collection royalties',
-      commitment: 'confirmed',
-    });
-    console.log('✅ Collection royalties updated:', sig);
-    return;
-  } catch (err) {
-    console.warn('⚠️  updateCollectionPluginV1 failed (will try addCollectionPluginV1):', err instanceof Error ? err.message : String(err));
+async function assertReusableProgram(connection: Connection, programId: PublicKey) {
+  await assertExecutableProgram(connection, programId, 'box_minter');
+  const legacyPda = boxMinterConfigPda(programId);
+  const info = await retryRpcRead(`getAccountInfo(legacy singleton ${legacyPda})`, () =>
+    connection.getAccountInfo(legacyPda, 'confirmed'));
+  if (info?.data?.length) {
+    throw new Error(`Cannot reuse program ${programId}. Legacy singleton config ${legacyPda} already exists.\n` +
+      `${describeExistingBoxMinterConfig(info.data)}\nSet NEW_DROP.deploy.reuseProgramId=false for a fresh program.`);
   }
-
-  // If update failed (e.g. plugin missing), try to add.
-  const addIx = buildAddMplCoreCollectionRoyaltiesV1Ix({
-    collection,
-    payer: payer.publicKey,
-    authority: payer.publicKey,
-    royaltiesBps,
-    royaltiesCreators,
-  });
-  const tx = new Transaction().add(addIx);
-  tx.feePayer = payer.publicKey;
-  tx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(add core collection royalties)', () => connection.getLatestBlockhash('confirmed'))).blockhash;
-  const sig = await sendAndConfirmTx({ connection, tx, signers: [payer], label: 'add core collection royalties', commitment: 'confirmed' });
-  console.log('✅ Collection royalties added:', sig);
-}
-
-async function assertMplCoreCollectionRoyalties(args: {
-  connection: Connection;
-  coreCollection: PublicKey;
-  creators: MplCoreRoyaltyCreator[];
-  royaltiesBps: number;
-}) {
-  const { connection, coreCollection, creators, royaltiesBps } = args;
-  const info = await retryRpcRead(`getAccountInfo(core collection royalties ${coreCollection.toBase58()})`, () =>
-    connection.getAccountInfo(coreCollection, { commitment: 'confirmed' }),
-  );
-  if (!info?.data) throw new Error(`Missing core collection account: ${coreCollection.toBase58()}`);
-
-  const royalties = decodeMplCoreCollectionRoyalties(info.data);
-  if (!royalties) {
-    throw new Error(`Missing/undecodable Royalties plugin on core collection: ${coreCollection.toBase58()}`);
-  }
-
-  const ok =
-    royalties.basisPoints === royaltiesBps &&
-    royalties.ruleSetKind === 0 &&
-    royalties.creators.length === creators.length &&
-    royalties.creators.every(
-      (creator, index) =>
-        creator.address.equals(creators[index].address) &&
-        creator.percentage === creators[index].percentage,
-    );
-
-  const expectedCreators = creators
-    .map((creator) => `${creator.address.toBase58()} (${creator.percentage}%)`)
-    .join(', ');
-
-  if (!ok) {
-    throw new Error(
-      `Core collection royalties mismatch.\n` +
-        `Collection: ${coreCollection.toBase58()}\n` +
-        `Expected: ${royaltiesBps} bps -> ${expectedCreators}\n` +
-        `Actual  : ${royalties.basisPoints} bps -> ${royalties.creators.map((c) => `${c.address.toBase58()} (${c.percentage}%)`).join(', ') || '(none)'}\n`,
-    );
-  }
-
-  console.log('\n✅ Core collection royalties verified');
-  console.log(`  basisPoints: ${royalties.basisPoints}`);
-  console.log(`  creators  : ${expectedCreators}`);
-  console.log(`  ruleSet   : ${royalties.ruleSetKind === 0 ? 'None' : `kind=${royalties.ruleSetKind}`}`);
-}
-
-async function assertMplCoreCollectionUpdateDelegates(args: {
-  connection: Connection;
-  coreCollection: PublicKey;
-  requiredDelegates: PublicKey[];
-}) {
-  const { connection, coreCollection, requiredDelegates } = args;
-  const info = await retryRpcRead(`getAccountInfo(core collection update delegates ${coreCollection.toBase58()})`, () =>
-    connection.getAccountInfo(coreCollection, { commitment: 'confirmed' }),
-  );
-  if (!info?.data) throw new Error(`Missing core collection account: ${coreCollection.toBase58()}`);
-
-  const updateDelegate = assertMplCoreCollectionHasUpdateDelegates({
-    data: Buffer.from(info.data),
-    collection: coreCollection,
-    requiredDelegates,
-    configPath: getActiveNewDropConfigPath(),
-  });
-
-  console.log('\n✅ Core collection UpdateDelegate verified');
-  console.log(`  delegates: ${updateDelegate.delegates.map((delegate) => delegate.toBase58()).join(', ')}`);
-}
-
-async function ensureMplCoreCollectionRoyalties(args: {
-  connection: Connection;
-  payer: Keypair;
-  collection: PublicKey;
-  creators: MplCoreRoyaltyCreator[];
-  royaltiesBps: number;
-}) {
-  const { connection, payer, collection, creators, royaltiesBps } = args;
-  try {
-    await assertMplCoreCollectionRoyalties({
-      connection,
-      coreCollection: collection,
-      creators,
-      royaltiesBps,
-    });
-    return;
-  } catch (err) {
-    console.warn(
-      '⚠️  Core collection royalties are not in the desired state (will attempt to upsert):',
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-
-  await upsertMplCoreCollectionRoyalties({
-    connection,
-    payer,
-    collection,
-    royaltiesBps,
-    royaltiesCreators: creators,
-  });
-  await assertMplCoreCollectionRoyalties({
-    connection,
-    coreCollection: collection,
-    creators,
-    royaltiesBps,
-  });
-}
-
-async function assertLegacySingletonConfigAbsentForSharedProgramReuse(args: {
-  connection: Connection;
-  programId: PublicKey;
-  programIdString: string;
-}): Promise<void> {
-  const legacyConfigPda = boxMinterConfigPda(args.programId);
-  const legacyConfigInfo = await retryRpcRead(`getAccountInfo(legacy singleton config ${legacyConfigPda.toBase58()})`, () =>
-    args.connection.getAccountInfo(legacyConfigPda, { commitment: 'confirmed' }),
-  );
-  if (!legacyConfigInfo?.data?.length) return;
-
-  throw new Error(
-    `Cannot reuse program id ${args.programIdString} for the shared-program lineage.\n` +
-      `A legacy singleton config already exists at ${legacyConfigPda.toBase58()}.\n` +
-      `${describeExistingBoxMinterConfig(Buffer.from(legacyConfigInfo.data))}\n` +
-      `\n` +
-      `Existing singleton drops must keep their original program ids unchanged.\n` +
-      `Fix: set NEW_DROP.deploy.reuseProgramId=false once in ${getActiveNewDropConfigPath()} to generate and deploy a fresh shared program id for this drop, then switch reuseProgramId back to true for later shared drops.`,
-  );
 }
 
 function assertProgramReuseMatchesMetadataPathFormat(args: {
@@ -1361,58 +681,24 @@ function run(cmd: string, args: string[], opts: { cwd?: string; env?: Record<str
   }
 }
 
-function sha256File(filePath: string): string {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
-}
-
-function deployedProgramMatchesBinary(args: {
-  programId: string;
-  programBinary: string;
-  solanaUrl: string;
-  cwd: string;
-  env?: Record<string, string | undefined>;
-}): boolean {
-  const env = args.env ? { ...process.env, ...args.env } : process.env;
-  const dumpPath = path.join(tmpdir(), `mons-shop-program-dump-${process.pid}-${Date.now()}.so`);
-  try {
-    const res = spawnSync('solana', ['program', 'dump', args.programId, dumpPath, '--url', args.solanaUrl], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      cwd: args.cwd,
-      env,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0 || !existsSync(dumpPath)) {
-      const stderr = String(res.stderr || '').trim();
-      const message = `Could not dump deployed program ${args.programId} for hash comparison.${stderr ? ` ${stderr}` : ''}`;
-      console.warn(`⚠️  ${message}`);
-      return false;
-    }
-
-    const localHash = sha256File(args.programBinary);
-    const deployedHash = sha256File(dumpPath);
-    return localHash === deployedHash;
-  } finally {
-    try {
-      if (existsSync(dumpPath)) unlinkSync(dumpPath);
-    } catch {
-      // ignore
-    }
-  }
-}
-
 type ReusableProgramResolution = {
   programId: string;
   source: string;
 };
 
-function resolveReusableProgramId(args: {
-  registry: DeploymentDropRegistry;
+type ReusableProgramSelection = {
   solanaCluster: SolanaCluster;
   dropId: string;
   desiredMetadataPathFormat: MetadataPathFormat;
   referenceDropId?: string;
+  journalProgramId?: string;
+};
+
+function resolveReusableProgramId(args: ReusableProgramSelection & {
+  registry: DeploymentDropRegistry;
 }): ReusableProgramResolution {
   const dropId = normalizeAndValidateDropId(args.dropId);
+  const { journalProgramId } = args;
   const rawReferenceDropId = trimToUndefined(args.referenceDropId);
   if (rawReferenceDropId) {
     const referenceDropId = normalizeAndValidateDropId(rawReferenceDropId, 'NEW_DROP.deploy.reuseProgramIdFromDropId');
@@ -1420,7 +706,12 @@ function resolveReusableProgramId(args: {
     if (!reference || reference.solanaCluster !== args.solanaCluster) {
       throw new Error(
         `NEW_DROP.deploy.reuseProgramIdFromDropId=${referenceDropId} did not match any ${args.solanaCluster} deployment registry entry.\n` +
-          `Fix ${getActiveNewDropConfigPath()} or deploy that reference drop first.`,
+          `Check the source drop ID or deploy the referenced drop first.`,
+      );
+    }
+    if (journalProgramId !== undefined && reference.boxMinterProgramId !== journalProgramId) {
+      throw new Error(
+        `Reusable program changed for ${referenceDropId}. Expected ${journalProgramId} from the deployment journal, found ${reference.boxMinterProgramId}.`,
       );
     }
     new PublicKey(reference.boxMinterProgramId);
@@ -1431,6 +722,14 @@ function resolveReusableProgramId(args: {
     drop.dropId !== dropId && drop.solanaCluster === args.solanaCluster &&
     drop.metadataPathFormat === args.desiredMetadataPathFormat);
   const programIds = [...new Set(candidates.map(drop => drop.boxMinterProgramId))];
+  if (journalProgramId !== undefined) {
+    if (!programIds.includes(journalProgramId)) {
+      throw new Error(
+        `Program ${journalProgramId} from the deployment journal no longer matches any ${args.desiredMetadataPathFormat} drop on ${args.solanaCluster}.`,
+      );
+    }
+    return { programId: journalProgramId, source: 'deployment journal' };
+  }
   if (programIds.length === 1) {
     new PublicKey(programIds[0]);
     return {
@@ -1446,16 +745,12 @@ function resolveReusableProgramId(args: {
   }
   throw new Error(
     `NEW_DROP.deploy.reuseProgramId=true is ambiguous on ${args.solanaCluster}; found multiple reusable program ids: ${programIds.join(', ')}.\n` +
-      `Set NEW_DROP.deploy.reuseProgramIdFromDropId in ${getActiveNewDropConfigPath()}.`,
+      `Set NEW_DROP.deploy.reuseProgramIdFromDropId in the drop recipe.`,
   );
 }
 
-export async function revalidateReusableProgramResolution(args: {
+export async function revalidateReusableProgramResolution(args: ReusableProgramSelection & {
   root: string;
-  solanaCluster: SolanaCluster;
-  dropId: string;
-  desiredMetadataPathFormat: MetadataPathFormat;
-  referenceDropId?: string;
   expected: ReusableProgramResolution;
   registry?: DeploymentDropRegistry;
 }): Promise<ReusableProgramResolution> {
@@ -1481,138 +776,6 @@ export async function revalidateReusableProgramResolution(args: {
   return current;
 }
 
-async function assertReusedProgramDeployed(args: {
-  connection: Connection;
-  cluster: SolanaCluster;
-  programId: PublicKey;
-}) {
-  await assertExecutableProgram({
-    connection: args.connection,
-    cluster: args.cluster,
-    programId: args.programId,
-    name: 'box_minter reused program',
-  });
-}
-
-async function ensureDeliveryLookupTable(args: {
-  connection: Connection;
-  payer: Keypair;
-  programId: PublicKey;
-  configPda: PublicKey;
-  treasury: PublicKey;
-  coreCollection: PublicKey;
-  receiptsMerkleTree?: PublicKey;
-}): Promise<PublicKey> {
-  const { connection, payer, programId, configPda, treasury, coreCollection, receiptsMerkleTree } = args;
-  const required = uniquePubkeys([
-    programId,
-    configPda,
-    treasury,
-    coreCollection,
-    MPL_CORE_PROGRAM_ID,
-    SystemProgram.programId,
-    ComputeBudgetProgram.programId,
-    SPL_NOOP_PROGRAM_ID,
-    // Also include Bubblegum v2 + compression + sysvar programs used by IRL claim txs,
-    // so `DELIVERY_LOOKUP_TABLE` can be reused to shrink them below tx-size limits.
-    MPL_NOOP_PROGRAM_ID,
-    MPL_ACCOUNT_COMPRESSION_PROGRAM_ID,
-    BUBBLEGUM_PROGRAM_ID,
-    MPL_CORE_CPI_SIGNER_ID,
-    // Also include the receipt tree + its Bubblegum PDA so claim txs can stay tiny.
-    ...(receiptsMerkleTree ? [receiptsMerkleTree, bubblegumTreeConfigPda(receiptsMerkleTree)] : []),
-  ]);
-
-  // Create a fresh LUT + extend with required addresses (no caching; clean deployments).
-  // IMPORTANT: Address Lookup Tables require a *recent rooted slot* (present in the SlotHashes sysvar).
-  // Using `confirmed` can return a slot that's not yet rooted, which fails with:
-  //   "<slot> is not a recent slot" (InvalidInstructionData)
-  const recentSlot = await retryRpcRead('getSlot(create delivery ALT)', () => connection.getSlot('finalized'));
-  const [createIx, lutAddress] = AddressLookupTableProgram.createLookupTable({
-    payer: payer.publicKey,
-    authority: payer.publicKey,
-    recentSlot,
-  });
-  const extendIx = AddressLookupTableProgram.extendLookupTable({
-    payer: payer.publicKey,
-    authority: payer.publicKey,
-    lookupTable: lutAddress,
-    addresses: required,
-  });
-
-  const tx = new Transaction().add(createIx, extendIx);
-  tx.feePayer = payer.publicKey;
-  tx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(create delivery ALT)', () => connection.getLatestBlockhash('finalized'))).blockhash;
-  const sig = await sendAndConfirmTx({ connection, tx, signers: [payer], label: 'create delivery ALT', commitment: 'confirmed' });
-  console.log('✅ Delivery ALT created:', sig);
-  console.log('  ALT:', lutAddress.toBase58());
-  return lutAddress;
-}
-
-async function createReceiptsMerkleTree(args: {
-  connection: Connection;
-  payer: Keypair;
-  tree: PreparedReceiptsTreeConfig;
-  merkleTree: Keypair;
-}): Promise<void> {
-  const { connection, payer, tree, merkleTree } = args;
-  const space = getConcurrentMerkleTreeAccountSize(tree.maxDepth, tree.maxBufferSize, tree.canopyDepth);
-  const lamports = await retryRpcRead('getMinimumBalanceForRentExemption(create receipts Merkle tree)', () =>
-    connection.getMinimumBalanceForRentExemption(space, 'confirmed'),
-  );
-
-  const createTreeAccountIx = SystemProgram.createAccount({
-    fromPubkey: payer.publicKey,
-    newAccountPubkey: merkleTree.publicKey,
-    lamports,
-    space,
-    programId: MPL_ACCOUNT_COMPRESSION_PROGRAM_ID,
-  });
-  const createTreeConfigIx = buildCreateBubblegumTreeConfigV2Ix({
-    merkleTree: merkleTree.publicKey,
-    payer: payer.publicKey,
-    treeCreator: payer.publicKey,
-    maxDepth: tree.maxDepth,
-    maxBufferSize: tree.maxBufferSize,
-    isPublic: null,
-  });
-
-  const tx = new Transaction().add(createTreeAccountIx).add(createTreeConfigIx);
-  tx.feePayer = payer.publicKey;
-  tx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(create receipts Merkle tree)', () => connection.getLatestBlockhash('confirmed'))).blockhash;
-  const sig = await sendAndConfirmTx({
-    connection,
-    tx,
-    signers: [payer, merkleTree],
-    label: 'create receipts Merkle tree',
-    commitment: 'confirmed',
-  });
-  console.log('✅ Receipt cNFT Merkle tree created:', sig);
-  console.log('  RECEIPTS_MERKLE_TREE:', merkleTree.publicKey.toBase58());
-}
-
-function writeFreshProgramKeypair(programKeypairPath: string, kp: Keypair): { backupPath?: string } {
-  mkdirSync(path.dirname(programKeypairPath), { recursive: true });
-
-  let backupPath: string | undefined;
-  if (existsSync(programKeypairPath)) {
-    // Keep a copy so you can still upgrade older deployments if needed.
-    const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    backupPath = programKeypairPath.replace(/\.json$/i, `.${ts}.bak.json`);
-    try {
-      renameSync(programKeypairPath, backupPath);
-    } catch {
-      // Fallback: best-effort unique name.
-      backupPath = programKeypairPath.replace(/\.json$/i, `.bak.${Date.now()}.json`);
-      renameSync(programKeypairPath, backupPath);
-    }
-  }
-
-  // solana-cli expects a JSON array of 64 u8 values.
-  writeFileSync(programKeypairPath, JSON.stringify(Array.from(kp.secretKey)), { encoding: 'utf8', mode: 0o600 });
-  return { backupPath };
-}
-
 export function formatFreshProgramKeypairNotice(args: {
   programId: string;
   programKeypairPath: string;
@@ -1626,8 +789,8 @@ export function formatFreshProgramKeypairNotice(args: {
     `Program id:   ${args.programId}`,
     `Keypair path: ${path.resolve(args.programKeypairPath)}`,
     '',
-    'Back up this keypair file immediately. It is not tracked by git, and losing it means',
-    'this shared program id cannot be upgraded or reused later.',
+    'Back up this keypair file immediately. It is not tracked by git.',
+    'You need it to resume an unfinished upload to this program ID.',
   ];
 
   if (args.backupPath) {
@@ -1638,73 +801,31 @@ export function formatFreshProgramKeypairNotice(args: {
   return lines.join('\n');
 }
 
-async function assertMplCoreCollection(connection: Connection, coreCollection: PublicKey) {
-  const info = await retryRpcRead(`getAccountInfo(core collection ${coreCollection.toBase58()})`, () =>
-    connection.getAccountInfo(coreCollection, { commitment: 'confirmed' }),
-  );
-  if (!info) {
-    throw new Error(
-      `Missing core collection account: ${coreCollection.toBase58()}\n` +
-        `Make sure NEW_DROP.shared.isMainnet / NEW_DROP.deploy.solanaRpcUrl are correct (${getActiveNewDropConfigPath()}).`,
-    );
-  }
-  if (!info.owner.equals(MPL_CORE_PROGRAM_ID)) {
-    throw new Error(
-      `coreCollection ${coreCollection.toBase58()} is not owned by the MPL-Core program.\n` +
-        `Expected owner: ${MPL_CORE_PROGRAM_ID.toBase58()}\n` +
-        `Actual owner  : ${info.owner.toBase58()}\n` +
-        `If you set NEW_DROP.deploy.coreCollectionPubkey, it must be an MPL-Core collection address (not a Token Metadata mint).`,
-    );
-  }
-}
-
-async function getMplCoreCollectionUpdateAuthority(connection: Connection, coreCollection: PublicKey): Promise<PublicKey> {
-  const info = await retryRpcRead(`getAccountInfo(core collection update authority ${coreCollection.toBase58()})`, () =>
-    connection.getAccountInfo(coreCollection, { commitment: 'confirmed' }),
-  );
-  if (!info?.data) {
-    throw new Error(`Missing core collection account: ${coreCollection.toBase58()}`);
-  }
-  return decodeMplCoreCollectionUpdateAuthority(info.data);
-}
-
-async function main() {
-  const extraArgs = process.argv.slice(2);
-  if (extraArgs.length !== 1) {
-    throw new Error(
-      `This script requires exactly one dropId argument so it can load scripts/newDrops/<dropId>.ts.\n` +
-        `${newDropConfigUsage()}`,
-    );
+export async function runStandardDropDeployment(extraArgs: string[], options: {
+  root?: string;
+  createConnection?: (url: string) => Connection;
+  promptPrivateKey?: () => Promise<string>;
+  initializer?: PublicKey;
+} = {}) {
+  const retryProgram = extraArgs[1] === '--retry-program' ? extraArgs[2] : undefined;
+  if (extraArgs.length !== 1 && !(extraArgs.length === 3 && retryProgram)) {
+    throw new Error(`Expected a dropId and optional --retry-program <programId>.\n${newDropConfigUsage()}`);
   }
   if (!String(extraArgs[0] || '').trim()) {
     throw new Error(`Missing dropId.\n${newDropConfigUsage()}`);
   }
-  const requestedDropId = normalizeAndValidateDropId(
-    extraArgs[0],
-    'requested dropId',
-  );
-
-  const __filename = fileURLToPath(import.meta.url);
-  const __dirname = path.dirname(__filename);
-  const root = path.resolve(__dirname, '..');
+  const root = options.root ?? fileURLToPath(new URL('../', import.meta.url));
   const onchainDir = path.join(root, 'onchain');
   const deploymentRegistryPath = path.join(root, DEPLOYMENT_MANIFEST_PATH);
-  const { config: newDropConfig, configPath } = await loadNewDropConfigById({
-    root,
-    dropId: requestedDropId,
-  });
-  setActiveNewDropConfigPath(root, configPath);
-  const deployCfg = newDropConfig.deploy;
-  const dropCfg = newDropConfig.onchain;
+  const dropId = normalizeAndValidateDropId(extraArgs[0], 'requested dropId');
+  const { config: newDropConfig, configPath } = await loadNewDropConfigById({ root, dropId });
+  const { deploy: deployCfg, onchain: dropCfg } = newDropConfig;
   if (dropCfg.operationsConfig) {
-    throw new Error(`Two-config drops use the existing program only. Run npm run deploy-two-config-drop -- ${requestedDropId} --manifest <inventory.json> to inspect, then add --write after review.`);
+    throw new Error(`Two-config drops use the existing program only. Run npm run deploy-two-config-drop -- ${dropId} --manifest <inventory.json> to inspect, then add --write after review.`);
   }
-  const metadataPathFormat: MetadataPathFormat = 'compact';
-  const cluster: SolanaCluster = deployCfg.solanaCluster;
-  const dropId = normalizeAndValidateDropId(
-    requireNonEmptyString(dropCfg.dropId, 'NEW_DROP.onchain.dropId'),
-    'NEW_DROP.onchain.dropId',
-  );
+  const checkInputs = deploymentInputCheck(root, configPath, newDropConfig);
+  const metadataPathFormat = 'compact' as const;
+  const cluster = deployCfg.solanaCluster;
   const dropFamily = requireDropFamily(dropCfg.dropFamily, 'NEW_DROP.onchain.dropFamily');
   const stripeCheckoutConfig = prepareStripeCheckoutConfig({
     solanaCluster: cluster,
@@ -1715,253 +836,150 @@ async function main() {
   });
   const salesMode = normalizeDropSalesMode(dropCfg.salesMode);
   const receiptPoolId = trimToUndefined(dropCfg.receiptPoolId);
-  if (
-    (salesMode === 'stripe_receipt_only') !== Boolean(receiptPoolId)
-  ) {
-    throw new Error(
-      'NEW_DROP.onchain.receiptPoolId must be paired with salesMode=stripe_receipt_only',
-    );
+  if ((salesMode === 'stripe_receipt_only') !== Boolean(receiptPoolId)) {
+    throw new Error('NEW_DROP.onchain.receiptPoolId must be paired with salesMode=stripe_receipt_only');
   }
-  const receiptPoolSpec = receiptPoolId
-    ? requireReceiptPoolSpec(receiptPoolId)
-    : null;
-  const dropSeed = deriveDropSeed(dropId);
-  const preflightRegistry = await assertDropIdNotConfiguredInDeploymentRegistry({
-    dropId,
-    registryPath: deploymentRegistryPath,
-  });
+  const receiptPoolSpec = receiptPoolId ? requireReceiptPoolSpec(receiptPoolId) : null;
   const dropMetadataBase = normalizeDropBase(requireNonEmptyString(dropCfg.metadataBase, 'NEW_DROP.onchain.metadataBase'));
-  const collectionMetadata = prepareCollectionMetadata(
-    dropCfg,
-    receiptPoolSpec,
-  );
-  const effectiveDropSymbol =
-    receiptPoolSpec?.collectionSymbol ||
-    requireNonEmptyString(
-      dropCfg.symbol || '',
-      'NEW_DROP.onchain.symbol',
-    );
-  const receiptsTreeConfig = prepareReceiptsTreeConfig(
-    dropCfg,
-    receiptPoolSpec,
-  );
-  const coreCollectionRoyaltiesBps = requireRoyaltiesBps(
-    receiptPoolSpec?.royaltiesBasisPoints ??
-      dropCfg.coreCollectionRoyaltiesBps,
-  );
+  const { discountMerkle } = prepareInitDropInputs({ root, configPath, dropCfg, dropMetadataBase });
+  const discountRoot = discountMerkle.root.toString('hex');
+  const dropSeed = createHash('sha256').update(dropId).digest();
+  const recovery = openDropJournal(root, dropId);
+  if (retryProgram && (recovery.plan?.programId !== retryProgram || recovery.plan.reuseProgram)) {
+    throw new Error('Retry requires the original fresh program ID from the deployment journal.');
+  }
+  if (recovery.plan && (recovery.plan.cluster !== cluster || recovery.plan.reuseProgram !== deployCfg.reuseProgramId)) {
+    throw new Error('Deployment network or program selection changed. Preserve the deployment journal.');
+  }
+  if (recovery.registration && !recovery.registration.complete) {
+    const release = acquireDeploymentRegistryMutationLock({ root, operation: `verify deployment ${dropId}` });
+    try {
+      const registry = await readDeploymentDropRegistry(deploymentRegistryPath);
+      const registered = registry.drops[dropId];
+      if (registered) {
+        recovery.complete(registered, () => {
+          validateDeploymentDiscountRoots(registry.drops);
+          if (dropFamily !== registered.dropFamily || discountRoot !== registered.discountMerkleRoot) {
+            throw new Error('Discount family or Merkle root differs from the registered drop. Restore the original recipe and whitelist.');
+          }
+          const dataset = requireDiscountMerkleDatasetIdentity({
+            dropFamily: registered.dropFamily, rootHex: registered.discountMerkleRoot,
+          });
+          checkInputs();
+          writeDiscountMerkleJson({ ...discountMerkle, filePath: path.join(root, dataset.relativePath) });
+        });
+        console.log(`Recovered registration for ${dropId}. No transactions sent.`);
+        return;
+      }
+    } finally { release(); }
+  }
+  const preflightRegistry = await registryForNewDrop(deploymentRegistryPath, dropId);
+  const collectionMetadata = prepareCollectionMetadata(dropCfg, receiptPoolSpec);
+  const effectiveDropSymbol = receiptPoolSpec?.collectionSymbol ?? requireNonEmptyString(dropCfg.symbol, 'NEW_DROP.onchain.symbol');
+  const { tree: receiptsTreeConfig, maxSupply, itemsPerBox } = prepareSupply(dropCfg, receiptPoolSpec);
+  const coreCollectionRoyaltiesBps = Number(receiptPoolSpec?.royaltiesBasisPoints ?? dropCfg.coreCollectionRoyaltiesBps);
   if (collectionMetadata.sellerFeeBasisPoints !== coreCollectionRoyaltiesBps) {
-    throw new Error(
-      `Mismatch in ${getActiveNewDropConfigPath()} for collection royalties.\n` +
-        `- NEW_DROP.onchain.collectionMetadata.sellerFeeBasisPoints: ${collectionMetadata.sellerFeeBasisPoints}\n` +
-        `- NEW_DROP.onchain.coreCollectionRoyaltiesBps            : ${coreCollectionRoyaltiesBps}\n` +
-        `\n` +
-        `These values must match before deploying.`,
-    );
+    throw new Error(`Collection royalties in ${configPath} differ from sellerFeeBasisPoints (${collectionMetadata.sellerFeeBasisPoints}).`);
   }
-  let receiptMetadataTreeCapacity: number | null = null;
-  const receiptPoolDeployment = receiptPoolSpec
-    ? preflightRegistry.receiptPools[
-        `${cluster}:${receiptPoolSpec.receiptPoolId}`
-      ]
-    : undefined;
-  if (receiptPoolSpec && !receiptPoolDeployment) {
-    throw new Error(
-      `Receipt pool ${cluster}:${receiptPoolSpec.receiptPoolId} is not deployed.\nRun: npm run deploy-receipt-pool -- ${receiptPoolSpec.receiptPoolId} ${cluster}`,
-    );
-  }
-  if (receiptPoolSpec && receiptPoolDeployment) {
-    if (
-      dropCfg.collectionMetadata ||
-      dropCfg.receiptsTree ||
-      dropCfg.coreCollectionRoyaltiesBps != null
-    ) {
-      throw new Error(
-        'Receipt pool drops must derive collection metadata, royalties, and tree dimensions exclusively from the pool spec',
-      );
-    }
-    assertReceiptPoolDeploymentMatchesSpec({
-      deployment: receiptPoolDeployment,
-      spec: receiptPoolSpec,
-      solanaCluster: cluster,
+  const poolKey = receiptPoolSpec && `${cluster}:${receiptPoolSpec.receiptPoolId}`;
+  const receiptPoolDeployment = poolKey ? preflightRegistry.receiptPools[poolKey] : undefined;
+  const checkPool = (registry: DeploymentDropRegistry, onchainNumMinted?: number) => {
+    if (!receiptPoolSpec) return;
+    assertReceiptPoolCapacity({
+      solanaCluster: cluster, receiptPoolId: receiptPoolSpec.receiptPoolId, metadataBase: dropMetadataBase,
+      maxSupply, treeMaxDepth: receiptsTreeConfig.maxDepth, existingDrops: registry.drops, onchainNumMinted,
     });
-    if (
-      !stripeCheckoutConfig.stripeCheckoutEnabled ||
-      dropCfg.itemsPerBox !== 0 ||
-      dropCfg.maxPerTx !== 1 ||
-      dropCfg.mintSelection ||
-      dropCfg.priceSol !== 1_000_000 ||
-      dropCfg.discountPriceSol !== 1_000_000
-    ) {
-      throw new Error(
-        'stripe_receipt_only requires Stripe enabled, itemsPerBox=0, maxPerTx=1, no mintSelection, and sentinel SOL prices of 1_000_000',
-      );
+  };
+  if (receiptPoolSpec) {
+    if (!receiptPoolDeployment) {
+      throw new Error(`Receipt pool ${poolKey} is not deployed. Run npm run deploy-receipt-pool -- ${receiptPoolId} ${cluster}.`);
     }
-    if (deployCfg.coreCollectionPubkey) {
-      throw new Error(
-        'Receipt pool drops resolve their collection from the canonical pool and must not set coreCollectionPubkey',
-      );
+    if (deployCfg.coreCollectionPubkey || dropCfg.collectionMetadata || dropCfg.receiptsTree || dropCfg.coreCollectionRoyaltiesBps != null) {
+      throw new Error('Pooled drops must use the collection, royalties and tree dimensions from the pool spec.');
     }
-    receiptMetadataTreeCapacity = assertReceiptPoolCapacity({
-      solanaCluster: cluster,
-      receiptPoolId: receiptPoolSpec.receiptPoolId,
-      metadataBase: dropMetadataBase,
-      maxSupply: dropCfg.maxSupply,
-      treeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      existingDrops: preflightRegistry.drops,
-    }).capacity;
+    if (!stripeCheckoutConfig.stripeCheckoutEnabled || dropCfg.itemsPerBox !== 0 || dropCfg.maxPerTx !== 1 ||
+        dropCfg.mintSelection || dropCfg.priceSol !== 1_000_000 || dropCfg.discountPriceSol !== 1_000_000) {
+      throw new Error('stripe_receipt_only requires Stripe enabled, itemsPerBox=0, maxPerTx=1, no mintSelection, and sentinel SOL prices of 1_000_000');
+    }
+    assertReceiptPoolDeploymentMatchesSpec({ deployment: receiptPoolDeployment, spec: receiptPoolSpec, solanaCluster: cluster });
+    checkPool(preflightRegistry);
   }
-  const programKeypair = path.join(onchainDir, 'target', 'deploy', 'box_minter-keypair.json');
-
   const rpcUrlForApps = deployCfg.solanaRpcUrl || clusterApiUrl(cluster);
-  const solanaUrl = deployCfg.solanaRpcUrl || cluster;
-  const solanaBinDir = readSolanaActiveReleaseBinDir();
+  const solanaBinDir = deployCfg.reuseProgramId ? undefined : readSolanaActiveReleaseBinDir();
 
-  console.log('--- deploy ALL (program + MPL Core collection + config) ---');
-  console.log('cluster:', cluster);
-  console.log('rpc url :', rpcUrlForApps);
-  console.log(
-    'receipts tree:',
-    `depth=${receiptsTreeConfig.maxDepth}, buffer=${receiptsTreeConfig.maxBufferSize}, canopy=${receiptsTreeConfig.canopyDepth}`,
-  );
-  console.log('config  :', getActiveNewDropConfigPath());
-  console.log(
-    'collection metadata url:',
-    receiptPoolSpec?.collectionMetadataUri ||
-      `${dropMetadataBase}/collection.json`,
-  );
-  if (deployCfg.coreCollectionPubkey) console.log('core collection:', deployCfg.coreCollectionPubkey);
-  if (solanaBinDir) console.log('solana bin:', solanaBinDir);
-  console.log('');
-
-  let collectionMetadataJson = await assertCollectionMetadataJsonMatchesNewDrop({
+  const readCollection = () => assertCollectionMetadataJsonMatchesNewDrop({
     metadataBase: dropMetadataBase,
     collectionMetadataUri: receiptPoolSpec?.collectionMetadataUri,
     expectedCreator: receiptPoolSpec?.royaltiesRecipient,
     expected: collectionMetadata,
   });
+  console.log(`Deploying ${dropId} on ${cluster} from ${path.relative(root, configPath)}`);
+  console.log('Receipt tree:', receiptsTreeConfig);
+  console.log('Collection metadata:', receiptPoolSpec?.collectionMetadataUri ?? `${dropMetadataBase}/collection.json`);
+  if (deployCfg.coreCollectionPubkey) console.log('Existing collection:', deployCfg.coreCollectionPubkey);
+  const { creators } = await readCollection();
   if (receiptPoolSpec) {
-    await assertReceiptMetadataRange({
-      metadataBase: dropMetadataBase,
-      maxSupply: dropCfg.maxSupply,
-      treeCapacity: receiptMetadataTreeCapacity!,
-    });
+    await assertReceiptMetadataRange({ metadataBase: dropMetadataBase, maxSupply, treeCapacity: 2 ** receiptsTreeConfig.maxDepth });
   }
-  console.log(`✅ collection.json preflight matches ${getActiveNewDropConfigPath()}`);
 
-  // Fail fast if the target cluster/RPC does not have the Metaplex programs we depend on.
-  const connection = new Connection(rpcUrlForApps, { commitment: 'confirmed' });
-  await assertExternalProgramsDeployed(connection, cluster);
-  const readPoolMinted = receiptPoolSpec && receiptPoolDeployment
-    ? async () => (await validateReceiptPoolDeployment({
-        connection, deployment: receiptPoolDeployment, spec: receiptPoolSpec, solanaCluster: cluster,
-      })).numMinted
-    : undefined;
-  async function checkLivePool(registry: DeploymentDropRegistry) {
-    if (!receiptPoolSpec || !readPoolMinted) return;
-    const key = `${cluster}:${receiptPoolSpec.receiptPoolId}`;
-    if (!isDeepStrictEqual(registry.receiptPools[key], receiptPoolDeployment)) {
-      throw new Error(`Receipt pool ${key} changed while awaiting credentials`);
-    }
-    assertReceiptPoolCapacity({
-      solanaCluster: cluster,
-      receiptPoolId: receiptPoolSpec.receiptPoolId,
-      metadataBase: dropMetadataBase,
-      maxSupply: dropCfg.maxSupply,
-      treeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      existingDrops: registry.drops,
-      onchainNumMinted: await readPoolMinted(),
-    });
+  const connection = options.createConnection?.(rpcUrlForApps) ?? new Connection(rpcUrlForApps, { commitment: 'confirmed' });
+  const genesis = await retryRpcRead('getGenesisHash', () => connection.getGenesisHash());
+  if (recovery.plan && recovery.plan.genesis !== genesis) throw new Error('RPC network differs from the deployment journal.');
+  for (const [name, address] of Object.entries(externalPrograms)) {
+    await assertExecutableProgram(connection, new PublicKey(address), name);
   }
-  await checkLivePool(preflightRegistry);
+  if (receiptPoolSpec && receiptPoolDeployment) {
+    const { numMinted } = await validateReceiptPoolDeployment({
+      connection, deployment: receiptPoolDeployment, spec: receiptPoolSpec, solanaCluster: cluster, commitment: 'finalized',
+    });
+    checkPool(preflightRegistry, numMinted);
+  }
 
   const reuseProgramId = deployCfg.reuseProgramId;
-  let programId: string;
-  let reusableProgram: ReusableProgramResolution | null = null;
-  let freshProgramKeypair: Keypair | null = null;
-  if (reuseProgramId) {
-    reusableProgram = resolveReusableProgramId({
-      registry: preflightRegistry,
-      solanaCluster: cluster,
-      dropId,
-      desiredMetadataPathFormat: metadataPathFormat,
-      referenceDropId: deployCfg.reuseProgramIdFromDropId,
-    });
-    programId = reusableProgram.programId;
-    console.log('Reusing deployed program id:', programId);
-    console.log('  source:', reusableProgram.source);
-  } else {
-    freshProgramKeypair = Keypair.generate();
-    programId = freshProgramKeypair.publicKey.toBase58();
-  }
-
-  // Safety preflight: validate target drop/admin and required NEW_DROP init fields before any build/deploy side effects.
-  const programPk = new PublicKey(programId);
-  if (reuseProgramId) {
-    await assertReusedProgramDeployed({
-      connection,
-      cluster,
-      programId: programPk,
-    });
-    await assertLegacySingletonConfigAbsentForSharedProgramReuse({
-      connection,
-      programId: programPk,
-      programIdString: programId,
-    });
-    assertProgramReuseMatchesMetadataPathFormat({
-      registry: preflightRegistry,
-      solanaCluster: cluster,
-      dropId,
-      programId,
-      desiredMetadataPathFormat: metadataPathFormat,
-    });
+  const programSelection: ReusableProgramSelection = {
+    solanaCluster: cluster,
+    dropId,
+    desiredMetadataPathFormat: metadataPathFormat,
+    referenceDropId: deployCfg.reuseProgramIdFromDropId,
+    journalProgramId: recovery.plan?.programId,
+  };
+  const reusableProgram = reuseProgramId
+    ? resolveReusableProgramId({ ...programSelection, registry: preflightRegistry })
+    : null;
+  const pinnedProgram = reusableProgram?.programId ?? recovery.plan?.programId;
+  const freshProgramKeypair = pinnedProgram ? undefined : Keypair.generate();
+  const programPk = freshProgramKeypair?.publicKey ?? new PublicKey(pinnedProgram!);
+  const programId = programPk.toBase58();
+  if (reusableProgram) {
+    await assertReusableProgram(connection, programPk);
+    assertProgramReuseMatchesMetadataPathFormat({ ...programSelection, registry: preflightRegistry, programId });
+    console.log(`Reusing program ${programId} from ${reusableProgram.source}`);
   }
   const configPda = boxMinterConfigPda(programPk, dropSeed);
   const preflightCfgInfo = await retryRpcRead(`getAccountInfo(preflight config ${configPda.toBase58()})`, () =>
-    connection.getAccountInfo(configPda, { commitment: 'confirmed' }),
+    connection.getAccountInfo(configPda, { commitment: 'finalized' }),
   );
   let existingCollection: PublicKey | undefined;
   if (preflightCfgInfo) {
+    if (preflightCfgInfo.executable || !preflightCfgInfo.owner.equals(programPk)) throw new Error('Unexpected config PDA owner.');
     const decoded = decodeBoxMinterConfigForDeployPreflight(preflightCfgInfo.data);
     existingCollection = decoded.coreCollection;
     if (decoded.started || decoded.minted !== 0) {
-      throwFreshDeployOnlyForExistingConfig({
-        stage: 'preflight',
-        dropId,
-        programId,
-        configPda,
-        configData: preflightCfgInfo.data,
-      });
+      throw new Error(`Drop ${dropId} has already started at ${configPda} (${decoded.minted} minted). Choose a new drop ID.`);
     }
-    console.log(
-      `Resumable unstarted config found: ${configPda.toBase58()}`,
-    );
+    console.log(`Resumable unstarted config found: ${configPda}`);
   }
-  assertReceiptsTreeCapacityForMaxSupply({
-    tree: receiptsTreeConfig,
-    maxSupply: dropCfg.maxSupply,
-    maxSupplyLabel: 'NEW_DROP.onchain.maxSupply',
-    itemsPerBox: dropCfg.itemsPerBox,
-    itemsPerBoxLabel: 'NEW_DROP.onchain.itemsPerBox',
+  const validateDiscounts = () => validateDiscountMerkleDatasetForDeploy({
+    root, configPath, dropId, dropFamily, merkleRoot: discountMerkle.root, proofs: discountMerkle.proofs,
   });
-  const initDropInputs = prepareInitDropInputs({
-    configPath: getActiveNewDropConfigPath(),
-    root,
-    dropCfg,
-    dropMetadataBase,
-  });
-  let discountMerkleDataset = await validateDiscountMerkleDatasetForDeploy({
-    configPath: getActiveNewDropConfigPath(),
-    root,
-    dropId,
-    dropFamily,
-    merkleRoot: initDropInputs.discountMerkle.root,
-    proofs: initDropInputs.discountMerkle.proofs,
-  });
+  await validateDiscounts();
 
   console.log('Enter the deployer wallet private key (input is hidden).');
   console.log('Accepted formats: base58 secret key, or JSON array (like ~/.config/solana/id.json contents).');
-  const payer = parsePrivateKeyInput(await promptMaskedInput('deployer private key: '));
+  const payer = parsePrivateKeyInput(await (options.promptPrivateKey?.() ?? promptMaskedInput('deployer private key: ')));
   console.log('deployer pubkey:', payer.publicKey.toBase58());
+  const initializer = options.initializer ?? new PublicKey(BOX_MINTER_INITIALIZER);
+  if (!payer.publicKey.equals(initializer)) throw new Error(`Box minter requires initializer ${initializer.toBase58()}.`);
   if (
     receiptPoolSpec &&
     !payer.publicKey.equals(new PublicKey(receiptPoolSpec.authority))
@@ -1981,452 +999,196 @@ async function main() {
     cleanupResources: () => buildWorkspace?.cleanup(),
   });
   try {
-  // The first check happened before the private-key prompt. Recheck under the
-  // repository lock so another completed deployment cannot slip through.
-  const lockedRegistry = await assertDropIdNotConfiguredInDeploymentRegistry({
-    dropId,
-    registryPath: deploymentRegistryPath,
-  });
-  await checkLivePool(lockedRegistry);
-  if (reusableProgram) {
-    await revalidateReusableProgramResolution({
-      root,
-      registry: lockedRegistry,
+    const lockedRegistry = await registryForNewDrop(deploymentRegistryPath, dropId);
+    checkInputs();
+    if (poolKey && !isDeepStrictEqual(lockedRegistry.receiptPools[poolKey], receiptPoolDeployment)) {
+      throw new Error(`Receipt pool ${poolKey} changed while awaiting credentials.`);
+    }
+    if (reusableProgram) {
+      await revalidateReusableProgramResolution({
+        ...programSelection,
+        root,
+        registry: lockedRegistry,
+        expected: reusableProgram,
+      });
+    }
+    const discountMerkleDataset = await validateDiscounts();
+    const existingCollectionId = receiptPoolDeployment?.collectionMint ?? deployCfg.coreCollectionPubkey ??
+      (recovery.plan ? recovery.plan.existingCollection : existingCollection?.toBase58() ?? null);
+    const pooledTree = receiptPoolDeployment?.receiptsMerkleTree ?? null;
+    const journal = recovery.start({
+      dropId, cluster, genesis, authority: payer.publicKey.toBase58(), programId, reuseProgram: reuseProgramId,
+      recipeSha256: deploymentDigest({ ...newDropConfig, deploy: { ...deployCfg, solanaRpcUrl: undefined },
+        creators: collectionRoyaltyCreatorsFingerprint(creators),
+        discountRoot, receiptPoolDeployment, receiptsTreeConfig }),
+      existingCollection: existingCollectionId, pooledTree,
+    }, connection, payer, checkInputs);
+    console.log(`Deployment journal: ${recovery.filePath}`);
+    const resources = await planDropResources(journal, existingCollectionId, receiptPoolDeployment && {
+      deployment: receiptPoolDeployment, checkCapacity: minted => checkPool(lockedRegistry, minted),
+    }, {
+      royaltiesBps: coreCollectionRoyaltiesBps, royaltiesCreators: creators,
+    });
+    const resolvedCoreCollection = resources.collection.address;
+    const receiptsTree = resources.tree.address;
+    if (existingCollection && !existingCollection.equals(resolvedCoreCollection)) {
+      throw new Error('Existing config collection differs from the deployment journal.');
+    }
+    const treasury = new PublicKey(dropCfg.paymentRouting?.deliveryPaymentReceiver || dropCfg.treasury || payer.publicKey);
+    const mintSelection = prepareMintSelectionConfig(dropCfg);
+    const displayName = trimToUndefined(dropCfg.displayName);
+    const stripeProductTaxCode = resolveStripeProductTaxCodeForDropFamily(
+      dropCfg.stripeProductTaxCode, dropFamily, stripeCheckoutConfig.stripeCheckoutEnabled === true,
+    );
+    const mint = {
+      metadataBase: dropMetadataBase,
+      symbol: effectiveDropSymbol,
+      namePrefix: dropCfg.namePrefix,
+      figureNamePrefix: dropCfg.figureNamePrefix,
+      discountMintsPerWallet: requireDiscountMintsPerWallet(dropCfg.discountMintsPerWallet, 'NEW_DROP.onchain.discountMintsPerWallet'),
+      maxSupply,
+      itemsPerBox,
+      maxPerTx: Number(dropCfg.maxPerTx),
+      ...(mintSelection ? { mintSelection } : {}),
+    };
+    const boxMinterConfig: DeploymentDropConfigSerialized = {
+      ...mint,
       solanaCluster: cluster,
       dropId,
-      desiredMetadataPathFormat: metadataPathFormat,
-      referenceDropId: deployCfg.reuseProgramIdFromDropId,
-      expected: reusableProgram,
-    });
-  }
-  discountMerkleDataset = await validateDiscountMerkleDatasetForDeploy({
-    configPath: getActiveNewDropConfigPath(),
-    root,
-    dropId,
-    dropFamily,
-    merkleRoot: initDropInputs.discountMerkle.root,
-    proofs: initDropInputs.discountMerkle.proofs,
-  });
+      dropFamily,
+      collectionName: collectionMetadata.name,
+      ...(displayName ? { displayName } : {}),
+      ...(salesMode !== 'standard' ? { salesMode } : {}),
+      ...(receiptPoolId ? { receiptPoolId } : {}),
+      metadataPathFormat,
+      ...(dropCfg.paymentRouting ? { paymentRouting: dropCfg.paymentRouting } : { treasury: treasury.toBase58() }),
+      priceSol: Number(dropCfg.priceSol),
+      discountPriceSol: Number(dropCfg.discountPriceSol),
+      ...stripeCheckoutConfig,
+      ...(stripeProductTaxCode ? { stripeProductTaxCode } : {}),
+      discountMerkleRoot: discountRoot,
+      boxMinterProgramId: programId,
+      boxMinterConfigPda: configPda.toBase58(),
+      collectionMint: resolvedCoreCollection.toBase58(),
+      receiptsMerkleTree: receiptsTree.toBase58(),
+      receiptsTreeMaxDepth: receiptsTreeConfig.maxDepth,
+      receiptsTreeCanopyDepth: receiptsTreeConfig.canopyDepth,
+      deliveryLookupTable: '',
+    };
+    const { priceLamports, discountPriceLamports } = prepareDeploymentRegistry(lockedRegistry, boxMinterConfig);
+    const mintProceeds = boxMinterConfig.paymentRouting?.mintProceeds.map(recipient => ({
+      address: new PublicKey(recipient.address),
+      percentage: recipient.percentage,
+    }));
 
-  const { requiredDropMetadataBase, discountMerkle } = initDropInputs;
-  const discountMerkleRoot = discountMerkle.root;
-  const collectionAddress = receiptPoolDeployment?.collectionMint ?? deployCfg.coreCollectionPubkey;
-  const { publicKey: resolvedCoreCollection, signer: freshCollection } = planDeploymentAccount(
-    collectionAddress ? new PublicKey(collectionAddress) : existingCollection,
-  );
-  const { publicKey: receiptsTree, signer: freshTree } = planDeploymentAccount(
-    receiptPoolDeployment ? new PublicKey(receiptPoolDeployment.receiptsMerkleTree) : undefined,
-  );
-  const treasury = new PublicKey(dropCfg.paymentRouting?.deliveryPaymentReceiver || dropCfg.treasury || payer.publicKey);
-  const mintSelection = prepareMintSelectionConfig(dropCfg);
-  const displayName = trimToUndefined(dropCfg.displayName);
-  const stripeProductTaxCode = resolveStripeProductTaxCodeForDropFamily(
-    dropCfg.stripeProductTaxCode, dropFamily, stripeCheckoutConfig.stripeCheckoutEnabled === true,
-  );
-  const maxSupply = Number(dropCfg.maxSupply);
-  const itemsPerBox = requireItemsPerBox(dropCfg.itemsPerBox, 'NEW_DROP.onchain.itemsPerBox');
-  const maxPerTx = Number(dropCfg.maxPerTx);
-  const boxMinterConfig: DeploymentDropConfigSerialized = {
-    solanaCluster: cluster,
-    dropId,
-    dropFamily,
-    collectionName: collectionMetadata.name,
-    ...(displayName ? { displayName } : {}),
-    ...(salesMode !== 'standard' ? { salesMode } : {}),
-    ...(receiptPoolId ? { receiptPoolId } : {}),
-    metadataBase: requiredDropMetadataBase,
-    metadataPathFormat,
-    ...(mintSelection ? { mintSelection } : {}),
-    ...(dropCfg.paymentRouting ? { paymentRouting: dropCfg.paymentRouting } : { treasury: treasury.toBase58() }),
-    priceSol: Number(dropCfg.priceSol),
-    discountPriceSol: Number(dropCfg.discountPriceSol),
-    ...stripeCheckoutConfig,
-    ...(stripeProductTaxCode ? { stripeProductTaxCode } : {}),
-    discountMintsPerWallet: requireDiscountMintsPerWallet(dropCfg.discountMintsPerWallet, 'NEW_DROP.onchain.discountMintsPerWallet'),
-    discountMerkleRoot: discountMerkleRoot.toString('hex'),
-    maxSupply,
-    itemsPerBox,
-    maxPerTx,
-    namePrefix: dropCfg.namePrefix,
-    figureNamePrefix: dropCfg.figureNamePrefix,
-    symbol: effectiveDropSymbol,
-    boxMinterProgramId: programId,
-    boxMinterConfigPda: configPda.toBase58(),
-    collectionMint: resolvedCoreCollection.toBase58(),
-    receiptsMerkleTree: receiptsTree.toBase58(),
-    receiptsTreeMaxDepth: receiptsTreeConfig.maxDepth,
-    receiptsTreeCanopyDepth: receiptsTreeConfig.canopyDepth,
-    deliveryLookupTable: '',
-  };
-  const { priceLamports, discountPriceLamports } = prepareDeploymentRegistry(lockedRegistry, boxMinterConfig);
-  const mintProceeds = boxMinterConfig.paymentRouting?.mintProceeds.map(recipient => ({
-    address: new PublicKey(recipient.address),
-    percentage: recipient.percentage,
-  }));
-
-  const tempKeypairPath = writeTempKeypairFile(payer);
-  deploymentCleanup.setTempKeypairPath(tempKeypairPath);
-  const toolEnv = {
-    ...(solanaBinDir ? { PATH: `${solanaBinDir}:${process.env.PATH || ''}` } : {}),
-    // Keep anchor + solana cli aligned with the deployer wallet.
-    ANCHOR_WALLET: tempKeypairPath,
-    NO_DNA: '1',
-  };
-
-  if (freshProgramKeypair) {
-    const { backupPath } = writeFreshProgramKeypair(programKeypair, freshProgramKeypair);
-    console.log(
-      formatFreshProgramKeypairNotice({
-        programId,
-        programKeypairPath: programKeypair,
-        backupPath,
-      }),
-    );
-  }
-
-  // 1) Build + deploy the program only for fresh shared-program lineages.
-  // Reused drops intentionally skip program build/deploy; program upgrades must use upgrade-onchain.
-  if (reuseProgramId) {
-    console.log('\nReusing deployed program; skipping program build/deploy.');
-    console.log('Program deployed:', programId);
-  } else {
-    buildWorkspace = createSolanaBuildWorkspace({
-      onchainDirectory: onchainDir, freshIdentity: { programId, cluster }, env: toolEnv,
-    });
-    await buildWorkspace.testHost(run);
-    const artifact = await buildWorkspace.build(run);
-    const programBinary = artifact.path;
-    artifact.verify();
-
-    const canSkipRedeploy = deployedProgramMatchesBinary({
-      programId,
-      programBinary,
-      solanaUrl,
-      cwd: onchainDir,
-      env: toolEnv,
-    });
-
-    if (canSkipRedeploy) {
-      console.log('\nProgram already deployed with matching binary; skipping upgrade.');
-      console.log('Program deployed:', programId);
+    const collectionPlan = {
+      journal, resources, configPda, payer: payer.publicKey,
+      collectionMetadata: { name: collectionMetadata.name, uri: `${dropMetadataBase}/collection.json` },
+    };
+    const prepareProgramKeypair = () => {
+      journal.assertCurrent();
+      checkInputs();
+      const programKeypairPath = prepareFreshProgramKeypair(root, programPk, freshProgramKeypair);
+      if (freshProgramKeypair) console.log(formatFreshProgramKeypairNotice({ programId, programKeypairPath }));
+      return programKeypairPath;
+    };
+    const checkCollection = async () => {
+      const { delegated } = await preflightDropCollection(collectionPlan);
+      if (delegated) return;
+      if (freshProgramKeypair) {
+        prepareProgramKeypair();
+        journal.reserveProgramIdentity();
+      }
+      throw new Error(`Grant collection ${resolvedCoreCollection.toBase58()} the required UpdateDelegate ${configPda.toBase58()} and rerun the same command. No transactions sent.`);
+    };
+    await checkCollection();
+    if (reuseProgramId) {
+      await assertExecutableProgram(connection, programPk, 'box_minter');
     } else {
-      // Deploy program via Solana CLI (Agave). This avoids `anchor deploy` rebuilding with the wrong arch/tooling.
-      artifact.verify();
-      const deployArgs = ['program', 'deploy', programBinary, '--program-id', programKeypair, '--url', solanaUrl, '--keypair', tempKeypairPath];
-      run('solana', deployArgs, { cwd: onchainDir, env: toolEnv });
-      console.log('\nProgram deployed:', programId);
+      const tempKeypairPath = writeTempKeypairFile(payer);
+      deploymentCleanup.setTempKeypairPath(tempKeypairPath);
+      const toolEnv = {
+        ...(solanaBinDir ? { PATH: `${solanaBinDir}:${process.env.PATH || ''}` } : {}),
+        ANCHOR_WALLET: tempKeypairPath, NO_DNA: '1',
+      };
+      buildWorkspace = createSolanaBuildWorkspace({
+        onchainDirectory: onchainDir, freshIdentity: { programId, cluster }, env: toolEnv,
+      });
+      await buildWorkspace.testHost(run);
+      const artifact = await buildWorkspace.build(run);
+      if (resources.existingCollection) await checkCollection();
+      journal.assertCurrent();
+      checkInputs();
+      await ensureFreshDropProgram({
+        connection, programId: programPk, payer: payer.publicKey, prepareProgramKeypair, artifact,
+        minimumSlot: journal.minimumSlot,
+        recorded: journal.program, record: journal.recordProgram, allowRetry: retryProgram === programId,
+        deploy: programKeypair => {
+          checkInputs();
+          run('solana', ['program', 'deploy', artifact.path, '--program-id', programKeypair,
+            '--url', rpcUrlForApps, '--keypair', tempKeypairPath, '--commitment', 'finalized'], { cwd: onchainDir, env: toolEnv });
+        },
+      });
+      console.log('Verified deployed program:', programId);
     }
-  }
 
-  if (dropCfg.paymentRouting) {
-    await assertSplitPaymentsV1Capability({
-      connection,
-      programId: new PublicKey(programId),
-      feePayer: payer.publicKey,
-    });
-  }
-  const refreshedCollectionMetadataJson =
-    await assertCollectionMetadataJsonMatchesNewDrop({
-      metadataBase: dropMetadataBase,
-      collectionMetadataUri: receiptPoolSpec?.collectionMetadataUri,
-      expectedCreator: receiptPoolSpec?.royaltiesRecipient,
-      expected: collectionMetadata,
-    });
-  assertCollectionRoyaltyCreatorsUnchanged(
-    collectionMetadataJson.creators,
-    refreshedCollectionMetadataJson.creators,
-  );
-  collectionMetadataJson = refreshedCollectionMetadataJson;
-
-  // 2) Deploy on-chain prerequisites + initialize config PDA.
-  // ---------------------------------------------------------------------------
-  const existingCfg = await retryRpcRead(`getAccountInfo(post-deploy config ${configPda.toBase58()})`, () =>
-    connection.getAccountInfo(configPda, { commitment: 'confirmed' }),
-  );
-  if (existingCfg && !existingCfg.owner.equals(programPk)) {
-    throw new Error(
-      `Existing config PDA has unexpected owner ${existingCfg.owner.toBase58()}`,
-    );
-  }
-  if (Boolean(existingCfg) !== Boolean(preflightCfgInfo)) {
-    throw new Error('Config availability changed after preflight. Rerun to check the deployment.');
-  }
-  const collectionUpdateAuthority = payer.publicKey;
-  const requiredCollectionUpdateDelegates = uniquePubkeys([configPda, payer.publicKey]);
-
-  const coreCollectionConfig = {
-    name: collectionMetadata.name,
-    uri: `${requiredDropMetadataBase}/collection.json`,
-  };
-
-  if (receiptPoolDeployment) {
-    console.log('\n[2/3] Using shared receipt pool collection…');
-    console.log('  core collection:', resolvedCoreCollection.toBase58());
-  } else if (!freshCollection) {
-    await assertMplCoreCollection(connection, resolvedCoreCollection);
-    const updateAuthority = await getMplCoreCollectionUpdateAuthority(connection, resolvedCoreCollection);
-    if (!updateAuthority.equals(collectionUpdateAuthority)) {
-      throw new Error(
-        `NEW_DROP.deploy.coreCollectionPubkey is not configured for this deployment.\n` +
-          `Collection: ${resolvedCoreCollection.toBase58()}\n` +
-          `Expected update authority (deployer/admin): ${collectionUpdateAuthority.toBase58()}\n` +
-          `Actual update authority: ${updateAuthority.toBase58()}\n` +
-          `\n` +
-          `Fix: unset NEW_DROP.deploy.coreCollectionPubkey in ${getActiveNewDropConfigPath()} to auto-create one, or transfer collection update authority to the deployer/admin wallet.`,
-      );
+    if (dropCfg.paymentRouting) {
+      await assertSplitPaymentsV1Capability({
+        connection,
+        programId: programPk,
+        feePayer: payer.publicKey,
+      });
     }
-    await assertMplCoreCollectionUpdateDelegates({
-      connection,
-      coreCollection: resolvedCoreCollection,
-      requiredDelegates: requiredCollectionUpdateDelegates,
-    });
-    console.log('\n[2/3] Using existing MPL-Core collection…');
-    console.log('  core collection:', resolvedCoreCollection.toBase58());
-    console.log('  collection update authority (deployer/admin):', collectionUpdateAuthority.toBase58());
-    console.log(
-      '  required UpdateDelegate entries:',
-      requiredCollectionUpdateDelegates.map((delegate) => delegate.toBase58()).join(', '),
-    );
-  } else {
-    console.log('\n[2/3] Creating MPL-Core collection (uncompressed)…');
-    const createCollectionIx = buildCreateMplCoreCollectionV2Ix({
-      collection: resolvedCoreCollection,
-      updateAuthority: collectionUpdateAuthority,
-      updateDelegates: requiredCollectionUpdateDelegates,
-      payer: payer.publicKey,
-      systemProgram: SystemProgram.programId,
-      name: coreCollectionConfig.name,
-      uri: coreCollectionConfig.uri,
-      royaltiesBps: coreCollectionRoyaltiesBps,
-      royaltiesCreators: collectionMetadataJson.creators,
-    });
-    const createCollectionTx = new Transaction().add(createCollectionIx);
-    createCollectionTx.feePayer = payer.publicKey;
-    createCollectionTx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(create MPL-Core collection)', () =>
-      connection.getLatestBlockhash('confirmed'),
-    )).blockhash;
-    createCollectionTx.partialSign(freshCollection);
-    const sig = await sendAndConfirmTx({
-      connection,
-      tx: createCollectionTx,
-      signers: [payer, freshCollection],
-      label: 'create MPL-Core collection',
-      commitment: 'confirmed',
-    });
-    console.log('✅ Collection created:', sig);
-    console.log('  Collection:', resolvedCoreCollection.toBase58());
-    console.log('  Collection update authority (deployer/admin):', collectionUpdateAuthority.toBase58());
-    console.log(
-      '  UpdateDelegate entries:',
-      requiredCollectionUpdateDelegates.map((delegate) => delegate.toBase58()).join(', '),
-    );
-    await assertMplCoreCollection(connection, resolvedCoreCollection);
-    const updateAuthority = await getMplCoreCollectionUpdateAuthority(connection, resolvedCoreCollection);
-    if (!updateAuthority.equals(collectionUpdateAuthority)) {
-      throw new Error(
-        `Fresh MPL-Core collection update authority mismatch.\n` +
-          `Collection: ${resolvedCoreCollection.toBase58()}\n` +
-          `Expected update authority (deployer/admin): ${collectionUpdateAuthority.toBase58()}\n` +
-          `Actual update authority: ${updateAuthority.toBase58()}`,
-      );
-    }
-    await assertMplCoreCollectionUpdateDelegates({
-      connection,
-      coreCollection: resolvedCoreCollection,
-      requiredDelegates: requiredCollectionUpdateDelegates,
-    });
-  }
-
-  if (existingCfg) {
-    assertExistingConfigMatchesResume({
-      data: existingCfg.data,
+    assertCollectionRoyaltyCreatorsUnchanged(creators, (await readCollection()).creators);
+    const initializeArgs = {
+      ...mint,
+      programId: programPk,
       admin: payer.publicKey,
       treasury,
       coreCollection: resolvedCoreCollection,
       priceLamports,
       discountPriceLamports,
-      discountMintsPerWallet:
-        boxMinterConfig.discountMintsPerWallet,
-      discountMerkleRoot,
-      maxSupply,
-      itemsPerBox,
-      maxPerTx,
-      namePrefix: boxMinterConfig.namePrefix,
-      figureNamePrefix: boxMinterConfig.figureNamePrefix,
-      symbol: boxMinterConfig.symbol,
-      metadataBase: normalizeDropBase(boxMinterConfig.metadataBase),
-      mintSelection: boxMinterConfig.mintSelection,
-      ...(mintProceeds ? { mintProceeds } : {}),
+      discountMerkleRoot: discountMerkle.root,
       dropSeed,
+    };
+    const initIx = mintProceeds
+      ? buildInitializeSplitPaymentsV1Ix({ ...initializeArgs, mintProceeds })
+      : buildInitializeIx(initializeArgs);
+
+    const proof = { ...discountMerkle, filePath: discountMerkleDataset.filePath };
+    const saveProof = () => writeDiscountMerkleJson(proof);
+    const deliveryLut = await deployDropResources({
+      ...collectionPlan, connection, programId: programPk, treasury,
+      tree: receiptsTreeConfig, existingConfig: !!preflightCfgInfo, initialize: initIx,
+      validateConfig: data => assertExistingConfigMatchesResume({ ...initializeArgs, data, mintProceeds }),
+      saveProof,
     });
-    console.log('✅ Existing unstarted box minter config matches exactly');
-  }
-
-  // If we are using a pre-existing collection (NEW_DROP.deploy.coreCollectionPubkey), enforce royalties here.
-  // For freshly created collections, royalties are already set in `create_collection_v2`.
-  if (!freshCollection && !receiptPoolDeployment) {
-    await ensureMplCoreCollectionRoyalties({
-      connection,
-      payer,
-      collection: resolvedCoreCollection,
-      creators: collectionMetadataJson.creators,
-      royaltiesBps: coreCollectionRoyaltiesBps,
-    });
-  }
-  if (freshCollection) {
-    // Read-only check: newly-created collections should already contain the expected royalties plugin.
-    await assertMplCoreCollectionRoyalties({
-      connection,
-      coreCollection: resolvedCoreCollection,
-      creators: collectionMetadataJson.creators,
-      royaltiesBps: coreCollectionRoyaltiesBps,
-    });
-  }
-
-  console.log('\n[3/3] Initializing box minter…');
-
-  const initializeArgs = {
-    programId: programPk,
-    admin: payer.publicKey,
-    treasury,
-    coreCollection: resolvedCoreCollection,
-    priceLamports,
-    discountPriceLamports,
-    discountMintsPerWallet: boxMinterConfig.discountMintsPerWallet,
-    discountMerkleRoot,
-    maxSupply,
-    itemsPerBox,
-    maxPerTx,
-    namePrefix: boxMinterConfig.namePrefix,
-    figureNamePrefix: boxMinterConfig.figureNamePrefix,
-    symbol: boxMinterConfig.symbol,
-    metadataBase: normalizeDropBase(boxMinterConfig.metadataBase),
-    mintSelection: boxMinterConfig.mintSelection,
-    dropSeed,
-  };
-  const initIx = mintProceeds
-    ? buildInitializeSplitPaymentsV1Ix({
-        ...initializeArgs,
-        mintProceeds,
-      })
-    : buildInitializeIx(initializeArgs);
-
-  writeDiscountMerkleJson({
-    root: discountMerkleRoot,
-    proofs: discountMerkle.proofs,
-    filePath: discountMerkleDataset.filePath,
-  });
-  if (!existingCfg) {
-    const setupTx = new Transaction().add(initIx);
-    setupTx.feePayer = payer.publicKey;
-    setupTx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(initialize box minter)', () => connection.getLatestBlockhash('confirmed'))).blockhash;
-    try {
-      const setupSig = await sendAndConfirmTx({
-        connection,
-        tx: setupTx,
-        signers: [payer],
-        label: 'initialize box minter',
-        commitment: 'confirmed',
-      });
-      console.log('✅ Box minter configured:', setupSig);
-    } catch (err) {
-      try {
-        console.warn(
-          `⚠️  Preserved discount proof because initialize may have landed: ${discountMerkleDataset.filePath}\n` +
-            `Verify config PDA ${configPda.toBase58()} before retrying or deleting this file.`,
-        );
-      } catch {}
-      throw err;
-    }
-  }
-  console.log('  Config PDA:', configPda.toBase58());
-  console.log('  Delivery payment receiver:', treasury.toBase58());
-  if (mintProceeds) {
-    console.log(
-      '  Mint proceeds:',
-      mintProceeds
-        .map(
-          (recipient) =>
-            `${recipient.address.toBase58()} (${recipient.percentage}%)`,
-        )
-        .join(', '),
-    );
-  }
-  console.log('  Price (lamports):', priceLamports.toString());
-  console.log('  Discount price (lamports):', discountPriceLamports.toString());
-  console.log('  Discount mints per wallet:', boxMinterConfig.discountMintsPerWallet);
-  console.log('');
-
-  if (freshTree) {
-    try {
-      await createReceiptsMerkleTree({
-        connection,
-        payer,
-        tree: receiptsTreeConfig,
-        merkleTree: freshTree,
-      });
-    } catch (err) {
-      throw new Error(
-        `Failed to create receipts Merkle tree for a fresh deployment.\n` +
-          `- configured tree : ${formatReceiptsTreeConfig(receiptsTreeConfig)}\n` +
-          `- error           : ${errorMessage(err)}\n` +
-          `\n` +
-          `Aborting to avoid writing stale receipts tree values from previous deployments.\n` +
-          `Fix NEW_DROP.onchain.receiptsTree in ${getActiveNewDropConfigPath()} and rerun.`,
-      );
-    }
-  }
-
-  console.log(`RECEIPTS_MERKLE_TREE=${receiptsTree.toBase58()}`);
-
-  let deliveryLut: PublicKey;
-  try {
-    deliveryLut = await ensureDeliveryLookupTable({
-      connection,
-      payer,
-      programId: programPk,
-      configPda,
-      treasury,
-      coreCollection: resolvedCoreCollection,
-      receiptsMerkleTree: receiptsTree,
-    });
+    console.log('Config PDA:', configPda.toBase58());
+    console.log(`RECEIPTS_MERKLE_TREE=${receiptsTree.toBase58()}`);
     console.log(`DELIVERY_LOOKUP_TABLE=${deliveryLut.toBase58()}`);
-  } catch (err) {
-    throw new Error(
-      `Failed to create delivery ALT: ${errorMessage(err)}`,
-    );
-  }
+    journal.prepareRegistration({ ...boxMinterConfig, deliveryLookupTable: deliveryLut.toBase58() });
+    const registryWrittenPath = await finalizeDiscountMerkleAndDeploymentRegistry({
+      ...proof,
+      commitRegistryChanges: () => commitFundedDeployment({
+        root,
+        lockedRegistry,
+        drop: boxMinterConfig,
+        lookupTable: deliveryLut,
+        readPoolMinted: resources.readPoolMinted,
+        reuse: reusableProgram ? { referenceDropId: programSelection.referenceDropId } : null,
+      }),
+    });
 
-  const registryWrittenPath = await finalizeDiscountMerkleAndDeploymentRegistry({
-    root: discountMerkleRoot,
-    proofs: discountMerkle.proofs,
-    filePath: discountMerkleDataset.filePath,
-    commitRegistryChanges: () => commitFundedDeployment({
-      root,
-      lockedRegistry,
-      drop: boxMinterConfig,
-      lookupTable: deliveryLut,
-      readPoolMinted,
-      reuse: reusableProgram ? { referenceDropId: deployCfg.reuseProgramIdFromDropId } : null,
-    }),
-  });
-
-  console.log('');
-  console.log('--- updated tracked config ---');
-  console.log(`- ${path.relative(root, registryWrittenPath)}`);
-  console.log('');
+    const registered = await readDeploymentDropRegistry(registryWrittenPath);
+    recovery.complete(registered.drops[dropId], saveProof);
+    console.log(`Registered ${dropId} in ${path.relative(root, registryWrittenPath)}`);
   } finally {
     deploymentCleanup.cleanup();
   }
 }
 
-function isDirectRun(): boolean {
-  const entry = process.argv[1];
-  return Boolean(entry && path.resolve(entry) === fileURLToPath(import.meta.url));
-}
-
-if (isDirectRun()) {
-  main().catch((err) => {
+if (import.meta.main) {
+  runStandardDropDeployment(process.argv.slice(2)).catch((err) => {
     console.error(err);
     process.exit(1);
   });

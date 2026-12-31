@@ -7,7 +7,8 @@ import {
 } from './discountMerkleDataset.ts';
 import { DEPLOYMENT_MANIFEST_PATH, readDeploymentDropRegistry, type DropFamily } from './deploymentRegistry.ts';
 import type { NewDropOnchainConfig } from './newDropConfig.ts';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { writeDurableFile } from './durableFile.ts';
 import path from 'node:path';
 import { PublicKey, SystemProgram } from '@solana/web3.js';
 
@@ -133,6 +134,7 @@ function assertExistingDiscountMerkleJsonMatches(args: {
   proofs: Record<string, string[]>;
   filePath: string;
 }): void {
+  if (!lstatSync(args.filePath).isFile()) throw new Error(`Expected a regular discount dataset file: ${args.filePath}`);
   const existingSource = readFileSync(args.filePath, 'utf8');
   let existingValue: unknown;
   try {
@@ -202,17 +204,16 @@ export function writeDiscountMerkleJson(args: {
   proofs: Record<string, string[]>;
   filePath: string;
 }): void {
-  const payload = renderDiscountMerkleJson(args);
-  mkdirSync(path.dirname(args.filePath), { recursive: true });
-  if (existsSync(args.filePath)) {
-    assertExistingDiscountMerkleJsonMatches(args);
-    return;
-  }
-  try {
-    writeFileSync(args.filePath, payload, { encoding: 'utf8', flag: 'wx' });
-    return;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+  if (!existsSync(args.filePath)) {
+    mkdirSync(path.dirname(args.filePath), { recursive: true });
+    try {
+      writeDurableFile({
+        filePath: args.filePath, source: renderDiscountMerkleJson(args), mode: 'create', permissions: 0o644,
+        verificationMessage: `Could not verify the saved discount dataset: ${args.filePath}`,
+      });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+    }
   }
   assertExistingDiscountMerkleJsonMatches(args);
 }

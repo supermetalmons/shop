@@ -1,3 +1,4 @@
+import { account, collectionBytes, int, str, treeAccounts, lookupAccount } from '../../helpers/solanaDropResources.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import bs58 from 'bs58';
 import {
-  AddressLookupTableAccount, AddressLookupTableInstruction, AddressLookupTableProgram, ComputeBudgetProgram, Connection, Keypair, PublicKey,
+  AddressLookupTableAccount, AddressLookupTableInstruction, ComputeBudgetProgram, Connection, Keypair, PublicKey,
   SystemProgram, TransactionMessage, VersionedTransaction, type AccountInfo,
 } from '@solana/web3.js';
 import { DEPLOYMENT_DROPS } from '../../../shared/deploymentRegistry.ts';
@@ -32,7 +33,7 @@ import {
   type TwoConfigDeploymentPlan, type TwoConfigJournalTransaction,
 } from '../../../scripts/shared/twoConfigDeployment.ts';
 import {
-  BUBBLEGUM_PROGRAM_ADDRESS, MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS, MPL_CORE_PROGRAM_ADDRESS,
+  MPL_CORE_PROGRAM_ADDRESS,
 } from '../../../shared/solanaProgramAddresses.ts';
 
 const manifest = parseMiNoteDropManifest(JSON.parse(readFileSync(new URL('../../../releases/mi-note-cards-devnet/inventory.json', import.meta.url), 'utf8')));
@@ -64,38 +65,6 @@ function recipe(mainnet = false) {
   });
 }
 
-const int = (value: number | bigint, size: 2 | 4 | 8) => {
-  const bytes = Buffer.alloc(size);
-  if (size === 8) bytes.writeBigUInt64LE(BigInt(value));
-  else if (size === 4) bytes.writeUInt32LE(Number(value));
-  else bytes.writeUInt16LE(Number(value));
-  return bytes;
-};
-const str = (value: string) => Buffer.concat([int(Buffer.byteLength(value), 4), Buffer.from(value)]);
-const account = (data: Buffer, owner: string, lamports = 1_000_000): AccountInfo<Buffer> => ({
-  data, owner: new PublicKey(owner), lamports, executable: false, rentEpoch: 0,
-});
-
-function collectionBytes(authority: PublicKey, delegates: PublicKey[], config: ReturnType<typeof preparePreorderCollectionConfig>) {
-  const metadata = config.collectionMetadata;
-  const base = Buffer.concat([Buffer.from([5]), authority.toBuffer(), str(metadata.name),
-    str(config.collectionMetadataUri), int(22, 4), int(22, 4)]);
-  const plugins = [
-    { type: 0, authority: Buffer.from([2]), data: Buffer.concat([Buffer.from([0]), int(500, 2), int(1, 4),
-      new PublicKey(metadata.creators[0].address).toBuffer(), Buffer.from([100, 0])]) },
-    { type: 4, authority: Buffer.from([2]), data: Buffer.concat([Buffer.from([4]), int(delegates.length, 4), ...delegates.map(key => key.toBuffer())]) },
-    { type: 15, authority: Buffer.concat([Buffer.from([3]), new PublicKey(BUBBLEGUM_PROGRAM_ADDRESS).toBuffer()]), data: Buffer.from([15]) },
-  ];
-  let offset = base.length + 9;
-  const records = plugins.map(plugin => {
-    const record = Buffer.concat([Buffer.from([plugin.type]), plugin.authority, int(offset, 8)]);
-    offset += plugin.data.length;
-    return record;
-  });
-  return Buffer.concat([base, Buffer.from([3]), int(offset, 8), ...plugins.map(plugin => plugin.data),
-    Buffer.from([4]), int(3, 4), ...records, int(0, 4)]);
-}
-
 function roleAccount(plan: TwoConfigDeploymentPlan, kind: 'mint' | 'operations', config: ReturnType<typeof recipe>) {
   const role = kind === 'mint' ? plan.mintConfig : plan.operationsConfig;
   const drop = config.onchain;
@@ -114,27 +83,6 @@ function roleAccount(plan: TwoConfigDeploymentPlan, kind: 'mint' | 'operations',
   PREORDER_PAYMENT_RECIPIENTS.forEach((address, index) => new PublicKey(address).toBuffer().copy(extension, 10 + index * 32));
   extension[106] = 50; extension[107] = 50;
   return account(Buffer.concat([base, Buffer.alloc(376 - base.length), extension]), plan.programId);
-}
-
-function treeAccounts(plan: TwoConfigDeploymentPlan) {
-  const tree = Buffer.alloc(plan.receiptTree.space);
-  tree[0] = 1; tree.writeUInt32LE(64, 2); tree.writeUInt32LE(14, 6);
-  const configKey = bubblegumTreeConfigPda(new PublicKey(plan.receiptTree.address));
-  configKey.toBuffer().copy(tree, 10);
-  const config = Buffer.alloc(96);
-  Buffer.from([122, 245, 175, 248, 171, 34, 0, 207]).copy(config);
-  new PublicKey(plan.authority).toBuffer().copy(config, 8);
-  new PublicKey(plan.authority).toBuffer().copy(config, 40);
-  config.writeBigUInt64LE(16384n, 72); config[90] = 1;
-  return [account(tree, MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS), account(config, BUBBLEGUM_PROGRAM_ADDRESS)] as const;
-}
-
-function lookupAccount(authority: PublicKey, addresses: PublicKey[], slot: number) {
-  const data = Buffer.alloc(56 + addresses.length * 32);
-  data.writeUInt32LE(1); data.writeBigUInt64LE(0xffff_ffff_ffff_ffffn, 4); data.writeBigUInt64LE(BigInt(slot), 12);
-  data[21] = 1; authority.toBuffer().copy(data, 22);
-  addresses.forEach((address, index) => address.toBuffer().copy(data, 56 + index * 32));
-  return account(data, AddressLookupTableProgram.programId.toBase58());
 }
 
 async function fixture(t: TestContext, mainnet = false) {
