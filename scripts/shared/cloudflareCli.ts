@@ -3,17 +3,18 @@ import { mkdirSync, mkdtempDisposableSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { accountId } from '../../cloud/workers/api/resources.ts';
+import { accountId, apiWorkerName, frontendWorkerName } from '../../cloud/workers/api/resources.ts';
 
 export const apiDirectory = fileURLToPath(new URL('../../cloud/workers/api/', import.meta.url));
+const frontendDirectory = fileURLToPath(new URL('../../cloud/workers/frontend/', import.meta.url));
 export const cfBinary = fileURLToPath(new URL('../../node_modules/cf/bin/cf', import.meta.url));
 export const wranglerOperatorArgs = [
   '--config', fileURLToPath(new URL('../ops/cli.wrangler.jsonc', import.meta.url)),
   '--env-file', join(apiDirectory, 'release.env'),
 ] as const;
 
-export function createOperatorDirectory() {
-  const generated = join(apiDirectory, '.cloudflare');
+export function createOperatorDirectory(workerName = apiWorkerName) {
+  const generated = join(workerName === frontendWorkerName ? frontendDirectory : apiDirectory, '.cloudflare');
   mkdirSync(generated, { recursive: true });
   return mkdtempDisposableSync(join(generated, 'cli-'));
 }

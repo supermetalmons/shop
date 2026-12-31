@@ -39,7 +39,7 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     writeFileSync(join(root, file), source, { mode: 0o755 });
   }
   for (const file of ['scripts/release-worker.mjs', 'scripts/shared/cloudflareCli.ts', 'scripts/shared/apiReleaseDatabase.mjs',
-    'scripts/shared/pairedWorkerRelease.ts', 'scripts/shared/workerDeployment.ts', 'scripts/shared/localArtifacts.ts',
+    'scripts/shared/workerRelease.ts', 'scripts/shared/workerDeployment.ts', 'scripts/shared/localArtifacts.ts',
     'scripts/shared/durableJsonJournal.ts', 'scripts/shared/durableFile.ts', 'scripts/shared/ownershipFile.ts',
     'scripts/ethereum-metadata/lock.ts', 'scripts/shared/workerPublication.ts',
     'scripts/shared/workerReleaseSource.mjs', 'scripts/shared/workerReleaseInputs.ts',
@@ -69,9 +69,11 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSyn
 import { basename, dirname, join } from 'node:path';
 const root = process.env.FIXTURE_ROOT;
 const paired = process.env.FIXTURE_TARGET === 'both';
-const resume = process.env.FIXTURE_RESUME === 'yes';
+const command = process.env.FIXTURE_COMMAND;
+const resume = command === 'deploy:both:resume';
 const cache = join(root, 'cloud/workers/api/.cache');
-const snapshot = paired && existsSync(cache) && readdirSync(cache).find(name => name.startsWith('worker-release-'));
+const snapshot = existsSync(cache) && readdirSync(cache).find(name => name.startsWith('worker-release-') &&
+  [import.meta.dirname, process.cwd(), ...process.argv].some(path => path.startsWith(join(cache, name))));
 if (resume) assert.ok(!snapshot);
 const source = snapshot ? join(cache, snapshot) : root;
 const frontendArtifact = [process.cwd(), ...process.argv, process.env.SHOP_HISTORY_MANIFEST]
@@ -112,7 +114,11 @@ function event(name) {
     receipt(process.env.LATE_RECEIPT, 'frontend', deploy('frontend', live('api').tag));
   }
   if (name === 'cf dry-run api' && process.env.TRANSIENT_PUBLIC) write(join(root, 'public/transient.txt'), 'unvalidated');
-  if (name === process.env.EDIT_SOURCE_AT) write(join(process.env.EDIT_COPY ? source : root, process.env.EDIT_SOURCE), 'changed');
+  if (name === process.env.EDIT_SOURCE_AT) {
+    if (process.env.EDIT_COPY) assert.notEqual(source, root);
+    write(join(process.env.EDIT_COPY ? source : root, process.env.EDIT_SOURCE), 'changed');
+  }
+  if (name === process.env.EDIT_PACKAGE_AT) write(join(readFileSync(frozenPath, 'utf8'), file), 'changed');
   if (name === 'check:commerce-d1 --for-deployment') write(audit, 'pending');
   if (name === process.env.FAIL_EVENT) {
     if (name === 'commerce preflight') throw new Error('Invalid Commerce history');
@@ -154,6 +160,7 @@ export async function runAudit() {
   event('check:commerce-d1 --for-deployment');
 }
 export function workerBuild() {
+  assert.notEqual(source, root);
   assert.deepEqual(process.argv.slice(2), ['build', '--config', join(source, 'cloud/workers', target, 'vite.config.ts')]);
   assert.equal(dirname(process.cwd()), join(workspace, '.cloudflare'));
   assert.equal(existsSync('cloudflare.config.ts'), true);
@@ -165,7 +172,7 @@ export function workerBuild() {
     settings: {accountId:'${apiWorker.account_id}'}, buildContext: {isPreview:false,mode:'production'} }));
   const worker = join(output, 'workers/default');
   write(join(worker, 'worker.config.json'), JSON.stringify({ name: names[target],
-    env: target === 'api' ? env : { MONS_API: {type:'worker',worker:names.api} },
+    env: target === 'api' ? env : { MONS_API: {type:'worker',worker:process.env.WRONG_SERVICE ? 'other' : names.api} },
     compatibilityDate:'2026-08-08', manifest:{type:'partial',mainModule:'index.js',modules:{}} }));
   write(join(worker, 'bundle/index.js'), 'export default {};');
   if (target === 'frontend') {
@@ -214,10 +221,13 @@ export function cf(args) {
   }
   assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
   if (args[0] === 'workers' && args[1] !== 'check') {
+    assert.ok(!command?.startsWith('dry-run:'));
     assert.equal(process.env.CLOUDFLARE_ACCOUNT_ID, inventory().accountId);
     const name = args[args.indexOf('--worker') + 1];
     const role = Object.keys(names).find(key => names[key] === name);
     assert.ok(role);
+    if (!paired) assert.equal(role, target);
+    assert.equal(dirname(process.cwd()), join(root, 'cloud/workers', role, '.cloudflare'));
     if (process.env.FAIL_READ === role) process.exit(23);
     if (process.env.ROLLBACK === role && live(role).history.length === 1) {
       const original = live(role);
@@ -252,19 +262,20 @@ export function cf(args) {
   const dry = args.includes('--dry-run');
   const tag = args.includes('--tag') ? args[args.indexOf('--tag') + 1] : '';
   assert.deepEqual(args.toSorted(), ['deploy','--prebuilt', ...(target === 'api' ? ['--no-provision'] : []),
-    ...(paired && !dry ? ['--tag', tag] : []),
-    ...(dry ? ['--dry-run'] : [])].toSorted());
+    ...(dry ? ['--dry-run'] : ['--tag', tag])].toSorted());
   event(dry ? 'cf dry-run' : 'cf publish');
   if (!dry) {
     const output = process.env.WRANGLER_OUTPUT_FILE_PATH;
-    if (paired) assert.ok(output && tag);
+    assert.equal(dirname(dirname(output)), join(root, '.operations/worker-releases'));
+    assert.match(tag, /^shop-[a-f0-9]{64}$/);
     if (process.env.DECLINE === target) {
       receipt(output, target, null);
       process.exit(23);
     }
-    const version = deploy(target, tag);
+    if (process.env.EDIT_JOURNAL) write(join(dirname(output), 'release.json'), '{}');
+    const version = deploy(target, process.env.WRONG_TAG ? 'other' : tag);
     if (process.env.PARTIAL_PUBLISH === target) process.exit(23);
-    if (output) receipt(output, target, version);
+    receipt(output, target, process.env.WRONG_RECEIPT ? crypto.randomUUID() : version);
     if (process.env.LOST_ACK === target) process.exit(23);
   }
   if (dry && process.env.EDIT_DATABASE_INPUT) {
@@ -274,7 +285,7 @@ export function cf(args) {
 }
 if (basename(process.argv[1]) === 'fixture.mjs') {
   assert.equal(process.cwd(), source);
-  if (paired) {
+  if (command !== 'check:frontend') {
     assert.notEqual(source, root);
     assert.equal(existsSync(join(source, 'cloud/workers/frontend/.env.bundle-scan')), false);
     assert.equal(existsSync(join(source, '.operations')), false);
@@ -297,6 +308,7 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
     event('build');
   } else if (process.argv[2] === 'test:shop:history') {
     const { SHOP_HISTORY_ASSETS: assets, SHOP_HISTORY_MANIFEST: manifest } = process.env;
+    if (process.env.SHOP_HEADLESS_CHROMIUM) assert.equal(process.env.SHOP_HEADLESS_CHROMIUM, join(root, '.cache/chromium'));
     assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
     assert.equal(dirname(dirname(manifest)), join(workspace, '.cloudflare'));
     assert.equal(readFileSync(manifest, 'utf8'), 'chunk map');
@@ -354,7 +366,7 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
     const result = spawnSync('npm', ['run', name, ...(args.length ? ['--', ...args] : [])], {
       cwd: root, encoding: 'utf8', timeout: 60_000, env: {
         PATH: process.env.PATH, HOME: root, CI: 'true', DO_NOT_TRACK: '1', FIXTURE_ROOT: root, FIXTURE_TARGET: target,
-        FIXTURE_RESUME: name === 'deploy:both:resume' ? 'yes' : 'no',
+        FIXTURE_COMMAND: name,
         npm_config_offline: 'true', npm_config_loglevel: 'error', npm_config_userconfig: join(root, '.npmrc'), ...environment,
       },
     });
@@ -370,15 +382,28 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
   return Object.assign(run, { root });
 }
 
+function standaloneRelease(root: string, role: 'frontend' | 'api') {
+  const releases = join(root, '.operations/worker-releases');
+  const ids = readdirSync(releases);
+  assert.equal(ids.length, 1);
+  const completed = JSON.parse(readFileSync(join(releases, ids[0], 'complete.json'), 'utf8'));
+  const live = JSON.parse(readFileSync(join(root, '.cache/fixture-' + role + '.json'), 'utf8'));
+  assert.deepEqual(completed, { [role]: { deploymentId: live.id, versionId: live.versions[0].version_id } });
+  return ids[0];
+}
+
 test('frontend checks build once and releases test, scan and publish the same private output', t => {
   const run = releaseFixture(t, { postbuild: 'node fixture.mjs postbuild' });
   for (const [name, final] of [['check:frontend', ['test:shop:history', 'scan local']],
     ['dry-run:frontend', ['worker build', 'test:shop:history', 'scan frontend', 'cf dry-run']],
-    ['deploy', ['worker build', 'test:shop:history', 'scan frontend', 'cf publish']]] as const) {
-    const result = run(name, [], name === 'dry-run:frontend' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
+    ['deploy', ['worker build', 'test:shop:history', 'scan frontend', 'cf dry-run', 'cf publish']]] as const) {
+    const result = run(name, [], name === 'dry-run:frontend'
+      ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run', SHOP_HEADLESS_CHROMIUM: '.cache/chromium' } : {});
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.events, ['check:frontend:source', 'build', 'postbuild', ...final]);
+    assert.equal(readFileSync(join(run.root, 'dist/index.html'), 'utf8'), 'storefront');
   }
+  standaloneRelease(run.root, 'frontend');
 });
 
 test('paired releases validate once and stage both private artifacts before database changes and API-first publication', t => {
@@ -474,16 +499,46 @@ test('a frontend change during readiness stops the paired release before API pub
   assert.doesNotMatch(result.stderr, /deploy:both:resume/);
 });
 
-test('a fresh paired release verifies API traffic before starting migrations', t => {
-  const run = releaseFixture(t);
-  const path = join(run.root, '.cache/fixture-api.json');
-  const live = JSON.parse(readFileSync(path, 'utf8'));
-  live.versions = [live.versions[0].version_id, crypto.randomUUID()].map(version_id => ({ version_id, percentage: 50 }));
-  writeFileSync(path, JSON.stringify(live));
-  const result = run('deploy:both');
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /100 percent/);
-  assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
+test('each release checks the selected Worker traffic before migrating or publishing', t => {
+  for (const [name, role] of [['deploy:both', 'api'], ['deploy:api', 'api'], ['deploy', 'frontend']]) {
+    const run = releaseFixture(t);
+    const path = join(run.root, '.cache/fixture-' + role + '.json');
+    const live = JSON.parse(readFileSync(path, 'utf8'));
+    live.versions = [live.versions[0].version_id, crypto.randomUUID()].map(version_id => ({ version_id, percentage: 50 }));
+    writeFileSync(path, JSON.stringify(live));
+    const result = run(name);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /100 percent/);
+    assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
+  }
+});
+
+test('standalone publication requires a receipt matching the live version and release tag', t => {
+  for (const [name, fault] of [['deploy', 'WRONG_TAG'], ['deploy:api', 'WRONG_RECEIPT'], ['deploy', 'EDIT_JOURNAL']]) {
+    const run = releaseFixture(t);
+    const result = run(name, [], { [fault]: 'yes' });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.events.at(-1), 'cf publish', result.stderr);
+    assert.match(result.stderr, fault === 'EDIT_JOURNAL' ? /journal changed during publication/ : /does not match this release/);
+    const releases = join(run.root, '.operations/worker-releases');
+    const [id] = readdirSync(releases);
+    assert.ok(!existsSync(join(releases, id, 'complete.json')));
+  }
+});
+
+test('releases reject a wrong service binding and discard changed packages before publication', t => {
+  const wrong = releaseFixture(t)('dry-run:frontend', [], { WRONG_SERVICE: 'yes' });
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /frontend package does not target/);
+  for (const [name, stage] of [['deploy', 'cf dry-run'], ['deploy:api', 'check:commerce-ready'], ['deploy:both', 'check:commerce-ready']]) {
+    const run = releaseFixture(t);
+    const result = run(name, [], { EDIT_PACKAGE_AT: stage });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.events.at(-1), stage, result.stderr);
+    assert.match(result.stderr, /changed/i);
+    assert.doesNotMatch(result.stderr, /publication .*unconfirmed/i);
+    assert.deepEqual(readdirSync(join(run.root, '.operations/worker-releases')), []);
+  }
 });
 
 function interruptedPair(t: TestContext, environment: NodeJS.ProcessEnv, command = 'deploy:both') {
@@ -681,6 +736,30 @@ test('a completed frontend receipt arriving during the resume dry run avoids a s
   assert.ok(!existsSync(join(directory, 'frontend')));
 });
 
+test('a frontend receipt arriving during the final package hash prevents a duplicate upload', t => {
+  const { run, directory, id } = interruptedPair(t, { PARTIAL_PUBLISH: 'frontend' });
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { publishWorkers } from './scripts/shared/workerRelease.ts';
+    const [root, id] = process.argv.slice(1);
+    const live = JSON.parse(readFileSync('.cache/fixture-frontend.json', 'utf8'));
+    publishWorkers(root, id, (saved, digest) => ({
+      digest,
+      get output() {
+        writeFileSync(root + '/' + id + '/frontend.jsonl', JSON.stringify({
+          type: 'deploy', version: 1, worker_name: 'mons-shop', worker_name_overridden: false, version_id: live.versions[0].version_id,
+        }));
+        return saved;
+      },
+      publish() { throw new Error('Duplicate storefront upload'); },
+    }));
+  `, dirname(directory), id], {
+    cwd: run.root, stdio: 'pipe', env: { PATH: process.env.PATH, HOME: run.root, FIXTURE_ROOT: run.root, FIXTURE_TARGET: 'both' },
+  });
+  assert.ok(existsSync(join(directory, 'complete.json')));
+  assert.ok(!existsSync(join(directory, 'frontend')));
+});
+
 test('two partial frontend switches with the release tag can finish from the saved package', t => {
   const partial = { PARTIAL_PUBLISH: 'frontend' };
   const { run, resume, directory } = interruptedPair(t, partial);
@@ -774,17 +853,25 @@ test('resume requires one release ID and rejects a Worker name override before t
     assert.notEqual(result.status, 0);
     assert.deepEqual(result.events, []);
   }
-  const overridden = run('deploy:both', [], { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'other' });
-  assert.match(overridden.stderr, /Worker name override/);
-  assert.deepEqual(overridden.events, []);
+  for (const name of ['deploy:both', 'deploy:api', 'deploy']) {
+    const overridden = run(name, [], { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'other' });
+    assert.match(overridden.stderr, /Worker name override/);
+    assert.deepEqual(overridden.events, []);
+  }
 });
 
-test('paired releases reject changes to working-tree inputs before any migrations or publication', t => {
-  for (const [stage, file] of [['check:api:build', 'shared/source.ts'], ['worker build api', 'src/new.ts'],
-    ['scan frontend', 'public/asset.ignored']]) {
-    const result = releaseFixture(t)('deploy:both', [], { EDIT_SOURCE_AT: stage, EDIT_SOURCE: file });
+test('releases reject changed checkout or snapshot inputs before any migrations or publication', t => {
+  for (const [name, stage, file, copy] of [
+    ['deploy:both', 'check:api:build', 'shared/source.ts'],
+    ['deploy:both', 'worker build api', 'src/new.ts'],
+    ['deploy:both', 'scan frontend', 'public/asset.ignored'],
+    ['deploy', 'scan frontend', 'public/asset.ignored'],
+    ['dry-run:frontend', 'cf dry-run', 'shared/source.ts'],
+    ['deploy:api', 'scan api', 'shared/source.ts', 'yes'],
+  ]) {
+    const result = releaseFixture(t)(name, [], { EDIT_SOURCE_AT: stage, EDIT_SOURCE: file, EDIT_COPY: copy });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Source changed during paired Worker validation/);
+    assert.match(result.stderr, /Source changed during Worker validation/);
     assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
   }
 });
@@ -805,7 +892,7 @@ test('paired builds exclude unrelated release history and reject changes to the 
   for (const change of [{ EDIT_COPY: 'yes' }, { EDIT_SOURCE: saleDeployment }]) {
     const result = run('deploy:both', [], { ...edit, ...change });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Source changed during paired Worker validation/);
+    assert.match(result.stderr, /Source changed during Worker validation/);
     assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
   }
 });
@@ -858,7 +945,7 @@ test('paired releases recheck database targets and the source snapshot through r
       PENDING_COMMERCE: '1', EDIT_SOURCE_AT: stage, EDIT_SOURCE: file, EDIT_COPY: copy,
     });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Source changed during paired Worker validation/);
+    assert.match(result.stderr, /Source changed during Worker validation/);
     assert.equal(result.events.at(-1), stage);
   }
 });
@@ -878,6 +965,12 @@ test('both API release modes validate the checkpoint, audit when needed and veri
     assert.equal(current.status, 0, current.stderr);
     const audit = 'check:commerce-d1 --for-deployment';
     assert.deepEqual(current.events, [...gates, ...(name === 'deploy:api' ? [] : [audit]), ...publish]);
+    if (name === 'deploy:api') {
+      const id = standaloneRelease(run.root, 'api');
+      const resume = run('deploy:both:resume', [id]);
+      assert.notEqual(resume.status, 0);
+      assert.deepEqual(resume.events, []);
+    }
     const pending = run(name, [], { PENDING_COMMERCE: '1' });
     assert.equal(pending.status, 0, pending.stderr);
     assert.deepEqual(pending.events, [...gates, 'db:migrate:commerce', audit, ...publish]);
@@ -955,8 +1048,8 @@ test('a matching migration and manifest added after the release starts cannot ch
   for (const step of ['check:api:build', 'cf dry-run', 'db:migrate:data']) {
     const result = releaseFixture(t)('deploy:api', [], { APPEND_MIGRATION_AT: step });
     assert.notEqual(result.status, 0);
-    assert.equal(result.events.at(-1), step === 'db:migrate:data' ? step : 'cf dry-run');
-    assert.match(result.stderr, /Database inputs changed/);
+    assert.equal(result.events.at(-1), step);
+    assert.match(result.stderr, step === 'check:api:build' ? /Source changed during Worker validation/ : /Database inputs changed/);
   }
 });
 

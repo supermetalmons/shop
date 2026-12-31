@@ -7,7 +7,7 @@ import test from 'node:test';
 import { loadAndParseConfig } from '@cloudflare/config';
 import { createServer, resolveConfig } from 'vite';
 import { privateFilePatterns } from '../../../scripts/shared/viteFileAccess.ts';
-import { workerOutputDigest } from '../../../scripts/shared/pairedWorkerRelease.ts';
+import { workerOutputDigest } from '../../../scripts/shared/workerRelease.ts';
 
 for (const project of ['api', 'frontend']) {
   const root = resolve('cloud/workers', project);

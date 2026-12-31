@@ -94,6 +94,10 @@ database with the current migrations. [Runtime fixtures](cloud/workers/api/runti
 apply migrations in the local Worker runtime. Use an earlier schema only to
 test historical behavior or a migration, and make the cutoff explicit.
 
+All [Worker releases](scripts/docs/cloudflare_deployment.md#worker-releases)
+build from a snapshot and check the packaged output before publication.
+The runner verifies the live version and traffic for each selected Worker.
+
 For a [paired Worker release](scripts/docs/cloudflare_deployment.md#paired-worker-releases),
 `npm run dry-run:both` validates both packages with the release scanner and
 the same nonoverlapping test suites. `npm run deploy:both` runs those checks

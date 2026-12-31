@@ -100,7 +100,7 @@ export function readWorkerMetadata(workerName: string, args: string[]): unknown 
   const env = operatorEnvironment();
   let output: string;
   try {
-    using directory = createOperatorDirectory();
+    using directory = createOperatorDirectory(workerName);
     output = execFileSync(process.execPath, [cfBinary, 'workers', ...args, '--worker', workerName], {
       cwd: directory.path, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 60_000, maxBuffer: 8 * 1024 * 1024,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { accountId, apiWorkerName, frontendWorkerName } from '../../cloud/workers/api/resources.ts';
 import { syncDirectory, syncParentDirectory } from './durableFile.ts';
 import { writeJsonOnce } from './durableJsonJournal.ts';
@@ -17,13 +17,14 @@ type StagedWorker = {
   publish: (tag: string, receipt: string) => void;
 };
 type NewRelease = {
-  api: StagedWorker;
-  frontend: StagedWorker;
+  api?: StagedWorker;
+  frontend?: StagedWorker;
   prepareDatabases: () => void;
   verifySource: () => void;
 };
 type Deployment = { deploymentId: string; versionId: string };
-type Release = {
+type PreparedWorker = StagedWorker & { previous: Deployment };
+type PairedRelease = {
   id: string;
   accountId: string;
   apiWorkerName: string;
@@ -57,13 +58,14 @@ export function workerOutputDigest(output: string, copyTo?: string): string {
   return sha256(JSON.stringify(entries));
 }
 
-export function verifyPairedFrontend(output: string) {
+export function verifyWorkerTarget(output: string, target: 'api' | 'frontend') {
   const config = JSON.parse(readFileSync(join(output, 'config.json'), 'utf8'));
   const worker = JSON.parse(readFileSync(join(output, 'workers/default/worker.config.json'), 'utf8'));
+  const matches = target === 'api' ? worker.name === apiWorkerName :
+    worker.name === frontendWorkerName && worker.env?.MONS_API?.type === 'worker' && worker.env.MONS_API.worker === apiWorkerName;
   assert.ok(config.settings?.accountId === accountId && config.buildContext?.isPreview === false &&
-    config.buildContext.mode === 'production' && worker.name === frontendWorkerName &&
-    worker.env?.MONS_API?.type === 'worker' && worker.env.MONS_API.worker === apiWorkerName,
-  'The frontend package does not target the configured shop Workers.');
+    config.buildContext.mode === 'production' && matches,
+  `The ${target} package does not target the configured shop Workers.`);
 }
 
 function deploymentRows(worker: string) {
@@ -115,6 +117,7 @@ function receiptVersion(dir: string, role: 'api' | 'frontend'): string | undefin
 }
 
 function publish(worker: StagedWorker, tag: string, receipt: string) {
+  assert.equal(readJournal(dirname(receipt)).tag, tag, 'Worker release journal changed before publication.');
   const file = openSync(receipt, 'wx', 0o600);
   try {
     syncParentDirectory(receipt);
@@ -132,42 +135,49 @@ function verifyPublished(worker: string, version: string, tag: string, previous?
 }
 
 function prepareRelease(dir: string, id: string, start: NewRelease) {
-  const { api, frontend } = start;
-  const release: Release = {
-    format: 2, id, accountId, apiWorkerName, frontendWorkerName,
-    apiDigest: api.digest, frontendDigest: frontend.digest,
-    previousApi: current(apiWorkerName), previousFrontend: current(frontendWorkerName),
+  const api = start.api && { ...start.api, previous: current(apiWorkerName) };
+  const frontend = start.frontend && { ...start.frontend, previous: current(frontendWorkerName) };
+  const first = api ?? frontend;
+  assert.ok(first, 'A Worker is required for publication.');
+  const record = {
+    format: api && frontend ? 2 : 3, id, accountId,
+    apiWorkerName: api && apiWorkerName, apiDigest: api?.digest, previousApi: api?.previous,
+    frontendWorkerName: frontend && frontendWorkerName, frontendDigest: frontend?.digest, previousFrontend: frontend?.previous,
   };
-  start.prepareDatabases();
+  if (api) start.prepareDatabases();
   mkdirSync(dir, { mode: 0o700 });
   syncParentDirectory(dir);
   try {
-    assert.equal(workerOutputDigest(frontend.output, join(dir, 'frontend')), frontend.digest, 'Validated frontend changed.');
-    writeJsonOnce(join(dir, 'release.json'), release);
-    assert.deepEqual(current(apiWorkerName), release.previousApi, 'The API deployment changed during preparation.');
-    assert.deepEqual(current(frontendWorkerName), release.previousFrontend, 'The frontend changed during preparation.');
+    if (api && frontend) {
+      assert.equal(workerOutputDigest(frontend.output, join(dir, 'frontend')), frontend.digest, 'Validated frontend changed.');
+    }
+    if (api) assert.deepEqual(current(apiWorkerName), api.previous, 'The API deployment changed during preparation.');
+    if (frontend) assert.deepEqual(current(frontendWorkerName), frontend.previous, 'The frontend changed during preparation.');
     start.verifySource();
-    assert.equal(workerOutputDigest(api.output), api.digest, 'Validated API changed.');
+    assert.equal(workerOutputDigest(first.output), first.digest, 'Validated Worker package changed before publication.');
+    writeJsonOnce(join(dir, 'release.json'), record);
+    return { api, frontend };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;
   }
 }
 
-function loadRelease(dir: string, id: string) {
+function readJournal(dir: string) {
   const stat = lstatSync(dir, { throwIfNoEntry: false });
   assert.ok(stat?.isDirectory() && !(stat.mode & 0o077), 'Missing or invalid private Worker release directory.');
   const file = join(dir, 'release.json');
   assert.ok(lstatSync(file).isFile(), 'Invalid Worker release journal.');
   const text = readFileSync(file, 'utf8');
-  const release: Release = JSON.parse(text);
-  assert.ok((release.format === 1 || release.format === 2) && release.id === id && release.accountId === accountId &&
-    release.apiWorkerName === apiWorkerName && release.frontendWorkerName === frontendWorkerName,
-  'Worker release identity differs from the configured shop.');
-  return { release, tag: `shop-${sha256(text)}` };
+  return { text, tag: `shop-${sha256(text)}` };
 }
 
-function verifyApi(dir: string, release: Release, version: string, tag: string) {
+function completeRelease(dir: string, tag: string, live: Record<string, Deployment>) {
+  assert.equal(readJournal(dir).tag, tag, 'Worker release journal changed during publication.');
+  writeJsonOnce(join(dir, 'complete.json'), live);
+}
+
+function verifyApi(dir: string, release: PairedRelease, version: string, tag: string) {
   const checkpoint = join(dir, 'api-live.json');
   const pinned = lstatSync(checkpoint, { throwIfNoEntry: false });
   const previous = release.format === 2 ? release.previousApi : undefined;
@@ -193,7 +203,7 @@ function verifyFrontendHistory(dir: string, previous: Deployment, tag: string, r
   return active;
 }
 
-function publishFrontend(dir: string, release: Release, api: Deployment, tag: string, frontend: StagedWorker) {
+function publishFrontend(dir: string, release: PairedRelease, api: Deployment, tag: string, frontend: StagedWorker) {
   verifyFrontendHistory(dir, release.previousFrontend, tag);
   assert.deepEqual(current(apiWorkerName), api, 'The API deployment changed before frontend publication.');
   assert.equal(workerOutputDigest(frontend.output), release.frontendDigest, 'Validated frontend changed.');
@@ -202,7 +212,24 @@ function publishFrontend(dir: string, release: Release, api: Deployment, tag: st
   publish(frontend, tag, join(dir, `frontend.${randomUUID()}.jsonl`));
 }
 
-export function publishWorkerPair(
+function publishSingle(dir: string, id: string, role: 'api' | 'frontend', worker: PreparedWorker) {
+  const name = role === 'api' ? apiWorkerName : frontendWorkerName;
+  const { tag } = readJournal(dir);
+  console.log(`Worker release ${id} for ${name}`);
+  try {
+    publish(worker, tag, join(dir, role + '.jsonl'));
+    const version = receiptVersion(dir, role);
+    assert.ok(version, `Missing completed deployment receipt for ${name}.`);
+    const live = verifyPublished(name, version, tag, worker.previous);
+    completeRelease(dir, tag, { [role]: live });
+    console.log(`Verified Worker release ${id}. ${name} ${version}.`);
+  } catch (error) {
+    console.error(`Publication of ${name} is unconfirmed. Check the live deployment and ${dir} before retrying.`);
+    throw error;
+  }
+}
+
+export function publishWorkers(
   root: string,
   request: NewRelease | string,
   restore: (saved: string, digest: string) => StagedWorker,
@@ -210,23 +237,29 @@ export function publishWorkerPair(
   const id = typeof request === 'string' ? request : randomUUID();
   assert.match(id, uuid, 'Expected a paired release ID.');
   const dir = join(root, id);
+  const staged = typeof request === 'string' ? undefined : prepareRelease(dir, id, request);
+  if (staged?.api && !staged.frontend) return publishSingle(dir, id, 'api', staged.api);
+  if (staged?.frontend && !staged.api) return publishSingle(dir, id, 'frontend', staged.frontend);
+
   const saved = join(dir, 'frontend');
-  const completed = join(dir, 'complete.json');
-  if (typeof request !== 'string') prepareRelease(dir, id, request);
-  const { release, tag } = loadRelease(dir, id);
+  const { text, tag } = readJournal(dir);
+  const release: PairedRelease = JSON.parse(text);
+  assert.ok((release.format === 1 || release.format === 2) && release.id === id && release.accountId === accountId &&
+    release.apiWorkerName === apiWorkerName && release.frontendWorkerName === frontendWorkerName,
+  'Worker release identity differs from the configured shop.');
   console.log(`Paired Worker release ${id}`);
-  const done = lstatSync(completed, { throwIfNoEntry: false }) !== undefined;
+  const done = lstatSync(join(dir, 'complete.json'), { throwIfNoEntry: false }) !== undefined;
   let apiVersion: string | undefined;
   try {
     try {
-      if (typeof request !== 'string') publish(request.api, tag, join(dir, 'api.jsonl'));
+      if (staged?.api) publish(staged.api, tag, join(dir, 'api.jsonl'));
     } finally {
       apiVersion = receiptVersion(dir, 'api');
     }
     assert.ok(apiVersion, 'Missing completed deployment receipt for the API.');
     const api = verifyApi(dir, release, apiVersion, tag);
     if (!done && !receiptVersion(dir, 'frontend')) {
-      const frontend = typeof request === 'string' ? restore(saved, release.frontendDigest) : request.frontend;
+      const frontend = staged?.frontend ?? restore(saved, release.frontendDigest);
       publishFrontend(dir, release, api, tag, frontend);
     }
     const frontendVersion = receiptVersion(dir, 'frontend');
@@ -234,7 +267,7 @@ export function publishWorkerPair(
     const frontend = done ? verifyPublished(frontendWorkerName, frontendVersion, tag)
       : verifyFrontendHistory(dir, release.previousFrontend, tag, frontendVersion);
     assert.deepEqual(current(apiWorkerName), api, 'The API deployment changed during frontend publication.');
-    writeJsonOnce(completed, { api, frontend });
+    completeRelease(dir, tag, { api, frontend });
     rmSync(saved, { recursive: true, force: true });
     console.log(`Verified paired release ${id}. API ${api.versionId}, frontend ${frontend.versionId}.`);
   } catch (error) {

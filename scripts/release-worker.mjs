@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempDisposableSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { withMetadataLock } from './ethereum-metadata/lock.ts';
 import { snapshotApiReleaseDatabase, verifyApiReleaseDatabase } from './shared/apiReleaseDatabase.mjs';
 import { checkReleaseImports, snapshotReleaseSource } from './shared/workerReleaseSource.mjs';
-import { publishWorkerPair, verifyPairedFrontend, WorkerCommandFailed, workerOutputDigest } from './shared/pairedWorkerRelease.ts';
+import { publishWorkers, verifyWorkerTarget, WorkerCommandFailed, workerOutputDigest } from './shared/workerRelease.ts';
 import { publicationArgs, withWorkerPublication } from './shared/workerPublication.ts';
 
 const [project, action, ...extra] = process.argv.slice(2);
@@ -17,19 +17,18 @@ const resume = action === 'resume';
 if (!Object.hasOwn(actions, project) || !actions[project].includes(action) || extra.length !== (resume ? 1 : 0)) {
   throw new Error('Expected a Worker and a single supported build or release action.');
 }
-if (project === 'both' && process.env.CLOUDFLARE_CI_OVERRIDE_WORKER_NAME) {
-  throw new Error('Remove the Worker name override before a paired release.');
+const buildOnly = action === 'build';
+const dryRun = action === 'dry-run';
+if (!buildOnly && process.env.CLOUDFLARE_CI_OVERRIDE_WORKER_NAME) {
+  throw new Error('Remove the Worker name override before a Worker release.');
 }
 const checkout = fileURLToPath(new URL('../', import.meta.url));
-using source = project === 'both' && !resume ? snapshotReleaseSource(checkout) : null;
+using source = buildOnly || resume ? null : snapshotReleaseSource(checkout);
 const root = source?.path ?? checkout;
-const { cfBinary, createOperatorDirectory, operatorEnvironment } = source
-  ? await import(pathToFileURL(join(root, 'scripts/shared/cloudflareCli.ts')))
-  : await import('./shared/cloudflareCli.ts');
-const { commerceReleaseAction } = resume ? {} : source
+const { cfBinary, createOperatorDirectory, operatorEnvironment } = await import(pathToFileURL(join(root, 'scripts/shared/cloudflareCli.ts')));
+const { commerceReleaseAction } = source && project !== 'frontend'
   ? await import(pathToFileURL(join(root, 'scripts/shared/currentCommerceSchema.ts')))
-  : await import('./shared/currentCommerceSchema.ts');
-const dryRun = action === 'dry-run';
+  : {};
 
 function run(file, args, cwd = root, env = process.env) {
   const { status, signal, error } = spawnSync(file, args, { cwd, env, stdio: 'inherit' });
@@ -53,7 +52,7 @@ function prepareDatabases(output, cfEnv, snapshot) {
     if (!isDeepStrictEqual(snapshot, verifyApiReleaseDatabase(checkout, output))) {
       throw new Error('Database inputs changed during the API release.');
     }
-    source?.verify();
+    source.verify();
   };
   function migrate(role) {
     verify();
@@ -70,7 +69,7 @@ function prepareDatabases(output, cfEnv, snapshot) {
     }
     return npm(script, env);
   }
-  if (action === 'dry-run') return verify();
+  if (dryRun) return verify();
   if (cfEnv.CLOUDFLARE_ACCOUNT_ID !== accountId) throw new Error('API release account changed during the build.');
   migrate('data');
   migrate('ops');
@@ -93,13 +92,15 @@ function stageWorker(target, artifacts, saved, expectedDigest) {
   const historyManifest = join(artifact.path, 'storefront-manifest.json');
   function testStorefront(assets) {
     if (existsSync(join(assets, '.vite/manifest.json'))) throw new Error('Vite manifest found in public storefront assets.');
-    npm('test:shop:history', { ...process.env, SHOP_HISTORY_ASSETS: assets, SHOP_HISTORY_MANIFEST: historyManifest });
+    const env = { ...process.env, SHOP_HISTORY_ASSETS: assets, SHOP_HISTORY_MANIFEST: historyManifest };
+    if (env.SHOP_HEADLESS_CHROMIUM) env.SHOP_HEADLESS_CHROMIUM = resolve(checkout, env.SHOP_HEADLESS_CHROMIUM);
+    npm('test:shop:history', env);
   }
   if (!api && !saved) {
     npm('build', process.env, '--', '--manifest');
     const dist = join(root, 'dist');
     renameSync(join(dist, '.vite/manifest.json'), historyManifest);
-    if (action === 'build') return testStorefront(dist);
+    if (buildOnly) return testStorefront(dist);
   }
   const output = join(artifact.path, '.cloudflare/output/v1');
   if (saved) {
@@ -108,9 +109,9 @@ function stageWorker(target, artifacts, saved, expectedDigest) {
     symlinkSync(join(workspace, 'cloudflare.config.ts'), join(artifact.path, 'cloudflare.config.ts'));
     run(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', join(workspace, 'vite.config.ts')], artifact.path);
   }
-  const digest = project === 'both' ? workerOutputDigest(output) : undefined;
+  const digest = workerOutputDigest(output);
   if (saved && digest !== expectedDigest) throw new Error('Restored frontend package changed.');
-  if (project === 'both' && !api) verifyPairedFrontend(output);
+  verifyWorkerTarget(output, target);
   const worker = join(output, 'workers/default');
   const cfEnv = dryRun ? { ...process.env, CF_SEND_TELEMETRY: 'false' } : operatorEnvironment();
   const cf = (...args) => run(process.execPath, [cfBinary, ...args], artifact.path, cfEnv);
@@ -126,49 +127,42 @@ function stageWorker(target, artifacts, saved, expectedDigest) {
     run(process.execPath, ['--env-file-if-exists=cloud/workers/frontend/.env.bundle-scan',
       join(root, 'scripts/validate-browser-bundle.ts'), '--require-tarot-manifest', '--assets-dir', assets], checkout);
   }
-  if (api || dryRun || project === 'both') cf(...deploy, '--dry-run');
-  if (digest && workerOutputDigest(output) !== digest) throw new Error(`The ${target} package changed during validation.`);
+  cf(...deploy, '--dry-run');
+  if (workerOutputDigest(output) !== digest) throw new Error(`The ${target} package changed during validation.`);
   return {
     output, cfEnv, digest,
     publish(tag, receipt) {
-      if (project === 'both') checkReleaseImports(checkout);
-      run(process.execPath, publicationArgs(tag ? [...deploy, '--tag', tag] : deploy),
-        artifact.path, receipt ? { ...cfEnv, WRANGLER_OUTPUT_FILE_PATH: receipt } : cfEnv);
+      checkReleaseImports(checkout);
+      run(process.execPath, publicationArgs([...deploy, '--tag', tag]),
+        artifact.path, { ...cfEnv, WRANGLER_OUTPUT_FILE_PATH: receipt });
     },
   };
 }
 
 function release(releases) {
   using artifacts = new DisposableStack();
+  if (buildOnly) return stageWorker('frontend', artifacts);
   const restore = (saved, digest) => stageWorker('frontend', artifacts, saved, digest);
   if (resume) {
     checkReleaseImports(checkout);
-    return publishWorkerPair(releases, extra[0], restore);
+    return publishWorkers(releases, extra[0], restore);
   }
-  const snapshot = project !== 'frontend' ? snapshotApiReleaseDatabase(root) : null;
-  if (source) {
-    npm('check:both:source');
-    source.verify();
-  }
-  if (project === 'frontend' && action !== 'build') npm('check:frontend:source');
-  if (project === 'api' && !dryRun) npm('check:api:build');
 
-  const api = project !== 'frontend' && stageWorker('api', artifacts);
-  const frontend = project !== 'api' && stageWorker('frontend', artifacts);
-  if (source && !dryRun) {
-    return publishWorkerPair(releases, {
-      api, frontend, verifySource: source.verify,
-      prepareDatabases: () => prepareDatabases(api.output, api.cfEnv, snapshot),
-    }, restore);
-  }
-  if (api) prepareDatabases(api.output, api.cfEnv, snapshot);
-  if (dryRun || action === 'build') return;
-  if (api) api.publish();
-  if (frontend) frontend.publish();
+  const snapshot = project !== 'frontend' ? snapshotApiReleaseDatabase(root) : null;
+  if (project === 'both') npm('check:both:source');
+  if (project === 'frontend') npm('check:frontend:source');
+  if (project === 'api' && !dryRun) npm('check:api:build');
+  source.verify();
+
+  const api = snapshot ? stageWorker('api', artifacts) : undefined;
+  const frontend = project !== 'api' ? stageWorker('frontend', artifacts) : undefined;
+  const prepare = api ? () => prepareDatabases(api.output, api.cfEnv, snapshot) : source.verify;
+  if (dryRun) return prepare();
+  return publishWorkers(releases, { api, frontend, verifySource: source.verify, prepareDatabases: prepare }, restore);
 }
 
 try {
-  if (dryRun || action === 'build') release();
+  if (dryRun || buildOnly) release();
   else await withWorkerPublication(directory => resume
     ? withMetadataLock(join(checkout, '.111k-assets.lock'), async () => release(directory))
     : release(directory));

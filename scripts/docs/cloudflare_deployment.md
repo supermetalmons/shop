@@ -4,7 +4,9 @@ Install the pinned Cloudflare CLI with `npm ci` at the repository root. For inte
 sign in to the Cloudflare CLI. Automation can supply a scoped `CLOUDFLARE_API_TOKEN`.
 `login` signs in to the default profile. To reauthenticate a named profile, run
 `npm exec -- cf auth create <name>` from the API workspace. Use `whoami` to
-check the credentials selected for that workspace.
+check the credentials selected for that workspace. Deployment checks and
+uploads run in the selected Worker's workspace so they use the same
+directory-scoped profile.
 
 ```bash
 npm run cf:api -- login
@@ -39,19 +41,20 @@ Operators migrating from a global API key can set a scoped `CLOUDFLARE_API_TOKEN
 or remove `CLOUDFLARE_API_KEY` and `CF_API_KEY` from the environment and private
 dotenv files before using `npm run cf:api -- login`.
 
-## Paired Worker releases
+## Worker releases
 
-Use `npm run deploy:both` when releasing the API and storefront together.
-It runs generated data and Ethereum asset checks once, checks both Workers'
-types and tests, and splits the shop tests between `test:api` and `test:unit`.
-Each new release validates both private packages, including API startup,
-Chromium history, the [frontend release scan](#frontend-worker) and both
-Cloudflare dry runs, before starting any database changes.
+| Target | Validate locally | Publish | Publish with full Commerce audit |
+| --- | --- | --- | --- |
+| Storefront | `npm run dry-run:frontend` | `npm run deploy` | — |
+| API | `npm run dry-run:api` | `npm run deploy:api` | `npm run deploy:api:full` |
+| API then storefront | `npm run dry-run:both` | `npm run deploy:both` | `npm run deploy:both:full` |
 
-For local validation alone, run `npm run dry-run:both`. It skips remote D1
-operations and publication. A dry run cannot be resumed or promoted.
+Dry runs check the selected packages without reading live deployments,
+running remote D1 operations or publishing. They cannot be resumed or promoted.
+Use `npm run check:api` to include the API source tests with its dry run.
+Follow the [API rollout rules](#api-worker) when selecting a full audit.
 
-The paired runner copies the current source into a disposable workspace in
+Each release and dry run copies the current source into a disposable workspace in
 `cloud/workers/api/.cache/`. The copy includes uncommitted changes, nonignored
 new files and public assets, excluding Finder's `.DS_Store` files. Under
 `releases/`, it copies only the [declared build and test inputs](../shared/workerReleaseInputs.ts)
@@ -64,12 +67,12 @@ Adding undeclared evidence to the build copy fails verification.
 
 Archive tests rebuild historical exports in temporary directories using
 [compressed catalog sources and public metadata](../../tests/helpers/catalogArchiveInputs.ts).
-The original checksums still apply. Keep raw exports out of the paired
+The original checksums still apply. Keep raw exports out of the release
 snapshot when the tests can reproduce them. Run `npm run check:catalog-archives`
 in the full checkout to verify the published files, including the v6 and v7
 cutoff bundles.
 
-Both builds, their tests and the D1 checks use that copy. The storefront
+Builds, tests and D1 checks use that copy. The storefront
 build leaves the checkout's `dist/` untouched. The runner checks for interrupted 111k imports
 in the checkout without copying recovery journals. Only the browser scanner
 reads the original private scan configuration and manifests.
@@ -77,22 +80,40 @@ reads the original private scan configuration and manifests.
 Keep the checkout and installed dependencies stable. The runner links the
 installed dependencies and checks both source trees after the source tests,
 before each migration, database check and Commerce preflight, and immediately
-before API publication. If the source changes, the runner stops at the next
+before the first upload. If the source changes, the runner stops at the next
 check. Any migrations that have already run remain applied.
 
-The [API rollout rules](#api-worker) apply unchanged. Use `npm run deploy:both:full`
-when the release requires a full Commerce audit. Both commands publish the API
-first and leave the frontend untouched if API publication fails. There is no
-automatic rollback. The operator needs access to read the deployments and
-versions of both Workers. Keep one version at 100% traffic on each Worker
-and avoid concurrent deployments from other checkouts.
+The runner checks the production account and Worker name, the frontend's API
+binding and the API's D1 bindings. It hashes each package before validation,
+after the Cloudflare dry run and immediately before uploading it. The scanner,
+tests and publication use the same private package.
 
-All publication commands in one checkout share a lock. If the runner stops
-while the Cloudflare CLI is publishing or migrating D1, or while the full
-Commerce audit is running, wait for the surviving process to exit before
-retrying. The next command recovers the lock. Paired
-releases record both active deployments before database preparation and
-check them again before publishing the API.
+Publishing requires read access to deployments and versions for each selected
+Worker. Keep one version at 100% traffic and avoid concurrent deployments
+from other checkouts. The runner records the active deployments before
+database preparation and checks them again before the first upload. All
+publication commands in one checkout share a lock. If the runner stops
+during a CLI upload, D1 migration or full Commerce audit, wait for the
+surviving process to exit. The next command recovers the lock.
+
+The release ID printed before publication identifies the private journal at
+`.operations/worker-releases/<release-id>/`. Each upload carries a tag derived
+from `release.json`. The runner checks the CLI receipt, deployment history,
+live version, tag and traffic before recording the deployment and version IDs
+in `complete.json`. Standalone releases check only the selected Worker.
+If a standalone upload is unconfirmed, inspect its receipt and Cloudflare's
+live deployment before retrying. A new standalone command builds a new
+release. Only paired releases save a frontend package for recovery.
+
+## Paired Worker releases
+
+Use `npm run deploy:both` when releasing the API and storefront together.
+It runs generated data and Ethereum asset checks once, checks both Workers'
+types and tests, and splits the shop tests between `test:api` and `test:unit`.
+It validates both packages before starting any database changes, including
+API startup, Chromium history, the [frontend release scan](#frontend-worker)
+and both Cloudflare dry runs. The runner verifies the API before publishing
+the storefront. There is no automatic rollback.
 
 ### Resuming a paired release
 
@@ -129,7 +150,7 @@ live deployments before starting a new release. A transient metadata lookup
 failure or a version that has yet to appear can be checked again by resuming.
 
 Resume holds the 111K asset import lock and checks for interrupted imports at
-startup. Each paired upload rechecks the journals immediately before starting.
+startup. Each upload rechecks the journals immediately before starting.
 Complete any interrupted import before retrying.
 
 When another upload is needed, the runner restores the saved storefront in
@@ -185,8 +206,9 @@ even while mainnet claims are disabled. The default manifest is
 
 Each command below runs the storefront history tests in headless Chromium.
 Install it with `npx --no-install playwright install chromium` or set
-`SHOP_HEADLESS_CHROMIUM` to an existing Chromium executable. A failed test
-stops the release before the bundle scan and publication.
+`SHOP_HEADLESS_CHROMIUM` to an existing Chromium executable. Relative paths
+resolve from the checkout root, including during snapshot builds. A failed
+test stops the release before the bundle scan and publication.
 
 ```bash
 npm run check:frontend
@@ -196,13 +218,12 @@ npm run deploy
 
 `check:frontend` scans the Vite build in `dist/`. To check that build against
 the release manifests, run `npm run build && npm run validate:browser-bundle:release`.
-Release commands build the storefront in `dist/` and move Vite's chunk manifest
-into the private release directory before packaging the frontend Worker.
+Release commands build in the disposable copy's `dist/` and move Vite's
+chunk manifest into the private release directory before packaging the frontend Worker.
 Chromium uses the manifest to identify the chunks to delay. It reads the HTML,
 JavaScript and CSS from the same packaged assets that the release scanner checks.
-`dry-run:frontend` then runs
-`cf deploy --prebuilt --dry-run`. `deploy` publishes the scanned artifact with
-`cf deploy --prebuilt`.
+Both `dry-run:frontend` and `deploy` run `cf deploy --prebuilt --dry-run`.
+Only `deploy` proceeds to publish and verify the tagged version.
 Run these commands in the [POSIX validation environment](../../README.md#validation).
 
 ### DMX Sepolia replacement

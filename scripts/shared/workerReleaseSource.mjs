@@ -61,7 +61,7 @@ function verifySource(root, inputs, tree) {
     if (!expected && !stat) continue;
     if (!expected || !stat?.isFile() || (tree === 'original' && !names.has(name)) ||
       stat.ctimeNs !== expected[tree] || createHash('sha256').update(readFileSync(file)).digest('hex') !== expected.digest) {
-      throw new Error(`Source changed during paired Worker validation: ${name}. Restart the release.`);
+      throw new Error(`Source changed during Worker validation: ${name}. Restart the release.`);
     }
   }
 }
