@@ -89,7 +89,8 @@ test('active status rejects frozen markers without inventing work for unmarked o
 test('active pack-status inspection surfaces corrupt rows and parent mismatches', async (t) => {
   const { harness, query } = fixture(t);
   seedPackStatusOutbox(harness, record(1));
-  for (const patch of [{ parent_kind: 'stripe_checkout' }, { parent_drop_id: 'other' }, { failure_count: -1 }]) {
+  for (const patch of [{ parent_document_path: 'drops/drop/deliveryOrders/2' },
+    { parent_kind: 'stripe_checkout' }, { parent_drop_id: 'other' }, { failure_count: -1 }]) {
     const result = await runPackStatusOutboxControl(['status'], { query: (sql) => query(sql).map((row) =>
       sql.includes('SELECT outbox.*, document.document_kind') ? { ...row, ...patch } : row) });
     assert.ok(result.validationError);

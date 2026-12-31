@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { parseNotificationOutboxRow } from '../../shared/notificationOutbox.ts';
+import { NOTIFICATION_OUTBOX_SCAN, validateNotificationOutboxRow } from '../shared/commerceRowValidation.ts';
 import { COMMERCE_D1_NOW_MS_SQL, queryRemoteCommerceD1, type CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRowsAsync } from '../shared/commerceD1Audit.ts';
 import { commerceInspectionValidation, parseCommerceStatusArgs, readCommerceStorageState, type CommerceInspectionCommand } from '../shared/commerceStateControl.ts';
@@ -14,16 +14,8 @@ async function summary(query: CommerceAuthorityQuery, command: CommerceInspectio
   try {
     if (current.mode !== 'table') throw new Error('Storage is not initialized. See scripts/docs/commerce_operations.md.');
     if (command !== 'summary') {
-      for await (const row of commerceD1AuditRowsAsync(query, {
-        table: 'commerce_notification_outbox', alias: 'outbox', keys: ['parent_path', 'family'], pageSize: 25,
-        columns: 'outbox.*, document.document_kind AS parent_kind, document.drop_id AS parent_drop_id',
-        joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = outbox.parent_path',
-      })) {
-        const record = parseNotificationOutboxRow(row);
-        if (row.parent_drop_id !== record.dropId || row.parent_kind !==
-          (record.family === 'stripe_terminal' ? 'stripe_checkout' : 'delivery_order')) {
-          throw new Error(`Notification outbox parent identity is invalid: ${record.parentPath}.`);
-        }
+      for await (const row of commerceD1AuditRowsAsync(query, { ...NOTIFICATION_OUTBOX_SCAN, pageSize: 25 })) {
+        validateNotificationOutboxRow(row, `Notification outbox parent identity is invalid: ${String(row.parent_path)}.`);
       }
     }
   } catch (error) { validationError = error instanceof Error ? error.message : 'Invalid notification outbox.'; }

@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { parsePackStatusOutboxRow } from '../../shared/packStatusOutbox.ts';
+import { PACK_STATUS_OUTBOX_SCAN, validatePackStatusOutboxRow } from '../shared/commerceRowValidation.ts';
 import { queryRemoteCommerceD1, type CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRowsAsync } from '../shared/commerceD1Audit.ts';
 import { commerceInspectionValidation, parseCommerceStatusArgs, readCommerceInspectionCount, readCommerceStorageState, type CommerceInspectionCommand } from '../shared/commerceStateControl.ts';
@@ -15,15 +15,8 @@ export function parsePackStatusOutboxControlArgs(argv: string[]) {
 }
 async function verifyState(query: CommerceAuthorityQuery): Promise<number> {
   let count = 0;
-  for await (const row of commerceD1AuditRowsAsync(query, {
-    table: 'commerce_pack_status_outbox', alias: 'outbox', keys: ['parent_path'], pageSize: 25,
-    columns: 'outbox.*, document.document_kind AS parent_kind, document.drop_id AS parent_drop_id',
-    joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = outbox.parent_path',
-  })) {
-    const actual = parsePackStatusOutboxRow(row);
-    if (row.parent_kind !== 'delivery_order' || actual.dropId !== row.parent_drop_id) {
-      throw new Error(`Pack-status outbox parent is invalid: ${actual.parentPath}.`);
-    }
+  for await (const row of commerceD1AuditRowsAsync(query, { ...PACK_STATUS_OUTBOX_SCAN, pageSize: 25 })) {
+    validatePackStatusOutboxRow(row, `Pack-status outbox parent is invalid: ${String(row.parent_path)}.`);
     count += 1;
   }
   const legacy = await query(`SELECT document_path FROM commerce_documents

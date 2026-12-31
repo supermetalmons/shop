@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { parseStripeCheckoutStateRow } from '../../shared/stripeCheckoutState.ts';
+import { STRIPE_CHECKOUT_AUDIT_COLUMNS, validateStripeCheckoutRow } from '../shared/commerceRowValidation.ts';
 import { COMMERCE_D1_NOW_MS_SQL, queryRemoteCommerceD1, safeInteger, type CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRowsAsync } from '../shared/commerceD1Audit.ts';
 import { commerceInspectionValidation, parseCommerceStatusArgs, readCommerceInspectionCount, readCommerceStorageState, type CommerceInspectionCommand } from '../shared/commerceStateControl.ts';
@@ -12,14 +12,11 @@ async function verifyState(query: CommerceAuthorityQuery): Promise<number> {
   let count = 0;
   for await (const row of commerceD1AuditRowsAsync(query, {
     table: 'commerce_documents', alias: 'document', keys: ['document_path'], rowKeys: ['parent_path'], pageSize: 25,
-    columns: 'checkout.*, document.document_path AS parent_path, document.version AS parent_version',
+    columns: STRIPE_CHECKOUT_AUDIT_COLUMNS,
     joins: 'LEFT JOIN commerce_stripe_checkout_state AS checkout ON checkout.document_path = document.document_path',
     where: "document.document_kind = 'stripe_checkout'",
   })) {
-    const actual = parseStripeCheckoutStateRow(row);
-    if (actual.documentPath !== row.parent_path || actual.documentVersion !== row.parent_version) {
-      throw new Error(`Stripe checkout state differs from source: ${String(row.parent_path)}.`);
-    }
+    validateStripeCheckoutRow(row, `Stripe checkout state differs from source: ${String(row.parent_path)}.`);
     count += 1;
   }
   const invalid = await query(`SELECT COUNT(*) AS count FROM commerce_stripe_checkout_state AS checkout

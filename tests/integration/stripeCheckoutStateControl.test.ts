@@ -117,6 +117,10 @@ test('checkout status and hydration reject missing, mismatched, and malformed st
   seed(harness, 'cs_1');
   const query = commerceTestQuery(harness.database);
   const before = query('SELECT * FROM commerce_stripe_checkout_state');
+  const wrongKind = await runStripeCheckoutStateControl(['validate'], { query: (sql) => query(sql).map((row) =>
+    sql.startsWith('SELECT checkout.*,') ? { ...row, parent_kind: 'delivery_order' } : row) });
+  assert.equal(wrongKind.validation, 'failed');
+  assert.equal(wrongKind.validationError, 'Stripe checkout state differs from source: drops/drop/stripeCheckouts/cs_1.');
   for (const change of [{ document_version: 2 }, { processing_attempt_count: -1 }]) {
     const status = await runStripeCheckoutStateControl(['status'], { query: (sql) => {
       assert.match(sql, /^SELECT/);

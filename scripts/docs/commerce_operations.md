@@ -133,12 +133,15 @@ State-control commands are read-only inspectors; their old `prepare` and
 for new drops.
 
 Notification, checkout, pack-status, and delivery-recovery inspectors accept
-`summary`, `validate`, and `status`. Use `summary` for routine inspection: it reads
+`summary`, `validate`, and `status`. Use `summary` for routine inspection. It reads
 control state and SQL aggregates without fetching business-record pages, and
 reports `validation: "not_run"`. Aggregate database work still grows with the
-records being summarized. `validate` performs the existing row and parent checks
-and reports `validation: "passed"` or `"failed"`; `validationError` retains the
-diagnostic. Existing `status` commands keep their full validation and output shape.
+records being summarized. The inspectors and the full audit share
+[row and parent checks](../shared/commerceRowValidation.ts). Delivery recovery
+also rejects a stored `receiptRecovery` field on a delivery order, even when
+its value is JSON null. The summary reports this count as `legacyMetadataCount`.
+`validate` reports `validation: "passed"` or `"failed"` and gives the reason in
+`validationError`. Existing `status` commands keep their full validation and output shape.
 Validation scans use the shared final-key and cursor guards, with pages of 25
 rows or five delivery-recovery rows to preserve payload-size bounds.
 

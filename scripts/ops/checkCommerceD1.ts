@@ -1,20 +1,22 @@
 import { pathToFileURL } from 'node:url';
-import { parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
-import { parseNotificationOutboxRow } from '../../shared/notificationOutbox.ts';
 import { LEGACY_NOTIFICATION_FIELDS } from '../shared/frozenCommerceMetadata.ts';
-import { parsePackStatusOutboxRow } from '../../shared/packStatusOutbox.ts';
 import { parseReceiptClaimFailureOutboxRow } from '../../shared/receiptClaimFailureOutbox.ts';
 import { LEGACY_PACK_STATUS_PROJECTION_FIELDS } from '../shared/packStatusProjectionFields.ts';
-import { STRIPE_CHECKOUT_STATE_FIELDS, parseStripeCheckoutStateRow } from '../../shared/stripeCheckoutState.ts';
+import { STRIPE_CHECKOUT_STATE_FIELDS } from '../../shared/stripeCheckoutState.ts';
 import { assertCanonicalCommerceIdentity } from '../shared/commerceIdentityValidation.ts';
 import {
   commerceD1DocumentIdentity,
-  parseCommerceD1DocumentRow,
   queryRemoteCommerceD1 as defaultQueryRemoteCommerceD1,
   queryRemoteCommerceD1Batch,
   safeInteger,
 } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRows, sequentialD1QueryBatch } from '../shared/commerceD1Audit.ts';
+import {
+  DELIVERY_RECOVERY_AUDIT_COLUMNS, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
+  NOTIFICATION_OUTBOX_SCAN, PACK_STATUS_OUTBOX_SCAN, STRIPE_CHECKOUT_AUDIT_COLUMNS,
+  inspectLegacyDeliveryRecovery, validateDeliveryRecoveryRow,
+  validateNotificationOutboxRow, validatePackStatusOutboxRow, validateStripeCheckoutRow,
+} from '../shared/commerceRowValidation.ts';
 import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
 import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
 import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../shared/dmxRedemptionAudit.ts';
@@ -131,8 +133,7 @@ function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
         LEFT JOIN commerce_document_path_revisions AS path_revision
           ON path_revision.document_path = document.document_path
         WHERE path_revision.document_path IS NULL) AS missing_live_count`,
-    legacyRecovery: `SELECT COUNT(*) AS count FROM commerce_documents
-      WHERE document_kind = 'delivery_order' AND json_type(document_json, '$.receiptRecovery') IS NOT NULL`,
+    legacyRecovery: LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
     checkoutExpiryMismatch: `SELECT 1 FROM ethereum_delivery_checkouts AS checkout
       LEFT JOIN ethereum_checkout_expiry AS draft USING (checkout_id)
       WHERE (draft.checkout_id IS NOT NULL) <> (
@@ -310,11 +311,8 @@ export function checkCommerceD1(
     safeInteger(documentPathRevisionState[0].missing_live_count, 'Commerce missing live path-revision count') !== 0
   ) fail('Commerce D1 contains noncanonical schema or identity state.');
 
-  {
-    if (legacyRecovery.length !== 1 || safeInteger(legacyRecovery[0].count, 'Legacy delivery recovery metadata count') !== 0) {
-      fail('Commerce D1 delivery recovery metadata is not canonical.');
-    }
-  }
+  const legacyMetadata = inspectLegacyDeliveryRecovery(legacyRecovery);
+  if (legacyMetadata.error) fail(legacyMetadata.error);
 
   const inventoryConfigs = new Map(inventoryDropConfigs().map((config) => [config.dropId, config]));
   const manifestGenerations = new Map<string, string>();
@@ -592,15 +590,8 @@ export function checkCommerceD1(
   if (notificationControls.length !== 1 || notificationControl.storage_mode !== 'table' ||
     notificationControl.preparation_state !== 'ready') fail('Notification outbox control is invalid.');
   let notificationRows = 0;
-  for (const joined of commerceD1AuditRows(queryRemoteCommerceD1, {
-    table: 'commerce_notification_outbox', alias: 'outbox', keys: ['parent_path', 'family'],
-    columns: `outbox.*, document.document_path AS parent_document_path,
-      document.document_kind AS parent_kind, document.drop_id AS parent_drop_id`,
-    joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = outbox.parent_path',
-  })) {
-    const row = parseNotificationOutboxRow(joined);
-    if (joined.parent_document_path !== row.parentPath || joined.parent_drop_id !== row.dropId || joined.parent_kind !==
-      (row.family === 'stripe_terminal' ? 'stripe_checkout' : 'delivery_order')) fail('Notification outbox parent identity is invalid.');
+  for (const row of commerceD1AuditRows(queryRemoteCommerceD1, NOTIFICATION_OUTBOX_SCAN)) {
+    validateNotificationOutboxRow(row);
     notificationRows += 1;
   }
   let receiptClaimFailureRows = 0;
@@ -629,20 +620,14 @@ export function checkCommerceD1(
   }
   safeInteger(recoveryControl.source_documents_revision, 'Delivery recovery source revision');
   safeInteger(recoveryControl.prepared_at_ms, 'Delivery recovery preparation timestamp');
-  const recoveryParentColumns = `document.document_path, document.document_kind, document.drop_id, document.document_id,
-    json_remove(document.document_json, '$.receiptRecovery') AS document_json,
-    document.version, document.create_time, document.update_time`;
   if (missingRecovery.length > 0) fail(`Delivery recovery state is missing: ${String(missingRecovery[0].document_path)}.`);
   let recoveryRows = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
     table: 'commerce_delivery_recovery', alias: 'recovery', keys: ['parent_path'],
-    columns: `recovery.*, ${recoveryParentColumns}`,
+    columns: DELIVERY_RECOVERY_AUDIT_COLUMNS,
     joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = recovery.parent_path',
   })) {
-    if (row.parent_path === null) fail(`Delivery recovery state is missing: ${String(row.document_path)}.`);
-    if (row.document_kind !== 'delivery_order' || row.document_path !== row.parent_path) fail('Delivery recovery state parent is invalid.');
-    parseCommerceD1DocumentRow(row);
-    parseDeliveryRecoveryRow(row);
+    validateDeliveryRecoveryRow(row);
     recoveryRows += 1;
   }
 
@@ -655,27 +640,18 @@ export function checkCommerceD1(
   safeInteger(packStatusControl.source_documents_revision, 'Pack-status outbox source revision');
   safeInteger(packStatusControl.prepared_at_ms, 'Pack-status outbox preparation timestamp');
   let packStatusRows = 0;
-  for (const joined of commerceD1AuditRows(queryRemoteCommerceD1, {
-    table: 'commerce_pack_status_outbox', alias: 'outbox', keys: ['parent_path'],
-    columns: `outbox.*, document.document_path AS parent_document_path,
-      document.document_kind AS parent_kind, document.drop_id AS parent_drop_id`,
-    joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = outbox.parent_path',
-  })) {
-    const row = parsePackStatusOutboxRow(joined);
-    if (joined.parent_document_path !== row.parentPath || joined.parent_kind !== 'delivery_order' || joined.parent_drop_id !== row.dropId) {
-      fail('Pack-status outbox parent identity is invalid.');
-    }
+  for (const row of commerceD1AuditRows(queryRemoteCommerceD1, PACK_STATUS_OUTBOX_SCAN)) {
+    validatePackStatusOutboxRow(row);
     packStatusRows += 1;
   }
 
   let stripeCheckoutRows = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
     table: 'commerce_stripe_checkout_state', alias: 'checkout', keys: ['document_path'],
-    columns: `checkout.*, document.document_kind AS parent_kind, document.version AS parent_version`,
+    columns: STRIPE_CHECKOUT_AUDIT_COLUMNS,
     joins: 'LEFT JOIN commerce_documents AS document ON document.document_path = checkout.document_path',
   })) {
-    parseStripeCheckoutStateRow(row);
-    if (row.parent_kind !== 'stripe_checkout' || row.parent_version !== row.document_version) fail('Stripe checkout state parent or version is invalid.');
+    validateStripeCheckoutRow(row);
     stripeCheckoutRows += 1;
   }
   {

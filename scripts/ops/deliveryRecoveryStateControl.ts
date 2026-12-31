@@ -1,8 +1,11 @@
 import { pathToFileURL } from 'node:url';
-import { parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
-import { COMMERCE_D1_NOW_MS_SQL, parseCommerceD1DocumentRow, queryRemoteCommerceD1, safeInteger,
+import { COMMERCE_D1_NOW_MS_SQL, queryRemoteCommerceD1, safeInteger,
   type CommerceAuthorityQuery } from '../shared/commerceD1Maintenance.ts';
 import { commerceD1AuditRowsAsync } from '../shared/commerceD1Audit.ts';
+import {
+  DELIVERY_RECOVERY_AUDIT_COLUMNS, LEGACY_DELIVERY_RECOVERY_COUNT_SQL,
+  inspectLegacyDeliveryRecovery, validateDeliveryRecoveryRow,
+} from '../shared/commerceRowValidation.ts';
 import { commerceInspectionValidation, parseCommerceStatusArgs, readCommerceInspectionCount, readCommerceStorageState, type CommerceInspectionCommand } from '../shared/commerceStateControl.ts';
 
 type Dependencies = { query: CommerceAuthorityQuery };
@@ -13,17 +16,11 @@ async function verifyState(query: CommerceAuthorityQuery): Promise<number> {
   let count = 0;
   for await (const row of commerceD1AuditRowsAsync(query, {
     table: 'commerce_documents', alias: 'document', keys: ['document_path'], pageSize: 5,
-    columns: `document.document_path, document.document_kind, document.drop_id,
-        document.document_id, json_remove(document.document_json, '$.receiptRecovery') AS document_json,
-        document.version, document.create_time, document.update_time,
-        recovery.*`,
+    columns: DELIVERY_RECOVERY_AUDIT_COLUMNS,
     joins: 'LEFT JOIN commerce_delivery_recovery AS recovery ON recovery.parent_path = document.document_path',
     where: "document.document_kind = 'delivery_order'",
   })) {
-    const document = parseCommerceD1DocumentRow(row);
-    const state = row.parent_path === null ? null : parseDeliveryRecoveryRow(row);
-    if (state && state.parentPath !== document.path) throw new Error(`Delivery recovery state parent is invalid: ${document.path}.`);
-    if (!state) throw new Error(`Delivery recovery state is missing: ${document.path}.`);
+    validateDeliveryRecoveryRow(row, `Delivery recovery state parent is invalid: ${String(row.document_path)}.`);
     count += 1;
   }
   const invalid = await query(`SELECT COUNT(*) AS count FROM commerce_delivery_recovery AS recovery
@@ -54,11 +51,9 @@ async function summary(query: CommerceAuthorityQuery, command: CommerceInspectio
     FROM commerce_delivery_recovery AS recovery
     JOIN commerce_documents AS document ON document.document_path = recovery.parent_path
     GROUP BY document.status ORDER BY document.status`);
-  const legacyMetadata = await query(`SELECT COUNT(*) AS count FROM commerce_documents
-    WHERE document_kind = 'delivery_order' AND json_type(document_json, '$.receiptRecovery') IS NOT NULL`);
-  if (legacyMetadata.length !== 1) throw new Error('Invalid legacy delivery recovery metadata count.');
-  const legacyMetadataCount = safeInteger(legacyMetadata[0].count, 'Legacy delivery recovery metadata count');
-  return { ...current, ...commerceInspectionValidation(command, validationError), deliveryCount, legacyMetadataCount, validationError, groups };
+  const legacy = inspectLegacyDeliveryRecovery(await query(LEGACY_DELIVERY_RECOVERY_COUNT_SQL));
+  if (command !== 'summary') validationError ??= legacy.error;
+  return { ...current, ...commerceInspectionValidation(command, validationError), deliveryCount, legacyMetadataCount: legacy.count, validationError, groups };
 }
 
 export async function runDeliveryRecoveryStateControl(argv: string[], overrides: Partial<Dependencies> = {}) {

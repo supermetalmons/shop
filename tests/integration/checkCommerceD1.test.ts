@@ -46,6 +46,7 @@ import { resolveStripeWebhookAction } from '../../shared/stripeWebhook.ts';
 import { dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../../shared/ethereum/dmxStripe.ts';
 import { dmxAllocationOrderId } from '../../shared/ethereum/dmxStripeAllocation.ts';
 import { checkCommerceReadiness } from '../../scripts/ops/checkCommerceReadiness.ts';
+import { runDeliveryRecoveryStateControl } from '../../scripts/ops/deliveryRecoveryStateControl.ts';
 import { commerceReleaseAction } from '../../scripts/shared/currentCommerceSchema.ts';
 import { DMX_REDEMPTION_AUDIT_QUERIES } from '../../scripts/shared/dmxRedemptionAudit.ts';
 
@@ -469,6 +470,8 @@ test('active checkout health uses authoritative state and rejects missing or sta
   try {
     const query = localQuery(database);
     assert.equal(checkCommerceD1(query).stripeCheckoutStateRows, 256);
+    assert.throws(() => checkCommerceD1((sql) => query(sql).map((row) => sql.startsWith('SELECT checkout.*,')
+      ? { ...row, parent_path: 'drops/drop/stripeCheckouts/other' } : row)), /parent or version is invalid/);
     assert.equal(checkCommerceD1((sql) => query(sql).map((row) => sql.startsWith('SELECT checkout.*,')
       ? { ...row, document_version: Number(row.document_version) + 1, parent_version: Number(row.parent_version) + 1 }
       : row)).stripeCheckoutStateRows, 256);
@@ -1667,7 +1670,7 @@ test('Commerce D1 checker rejects missing or stale Stripe due lookup entries', (
   }
 });
 
-test('delivery recovery checker rejects reintroduced frozen metadata after cleanup', () => {
+test('delivery recovery validation and full audit reject the same frozen metadata, including JSON null', async () => {
   const database = currentDatabase();
   try {
     const query = localQuery(database);
@@ -1677,7 +1680,17 @@ test('delivery recovery checker rejects reintroduced frozen metadata after clean
         WHERE document_path = 'drops/drop/deliveryOrders/0';
       UPDATE commerce_authority_control SET documents_revision = documents_revision + 1;
       ${updateGuard}`);
-    assert.throws(() => checkCommerceD1(query), /delivery recovery metadata is not canonical/);
+    const summary = await runDeliveryRecoveryStateControl(['summary'], { query });
+    assert.equal(summary.legacyMetadataCount, 1);
+    assert.equal(summary.validation, 'not_run');
+    assert.equal(summary.validationError, null);
+    const { validation, ...result } = await runDeliveryRecoveryStateControl(['validate'], { query });
+    assert.equal(validation, 'failed');
+    assert.equal(result.legacyMetadataCount, 1);
+    assert.equal(result.deliveryCount, summary.deliveryCount);
+    assert.match(result.validationError!, /delivery recovery metadata is not canonical/);
+    assert.deepEqual(await runDeliveryRecoveryStateControl(['status'], { query }), result);
+    assert.throws(() => checkCommerceD1(query), { message: result.validationError });
   } finally { database.close(); }
 });
 

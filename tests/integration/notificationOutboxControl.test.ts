@@ -105,7 +105,8 @@ test('notification diagnostics retain current validation errors and failed-state
   const status = await runNotificationOutboxControl(['status'], { query });
   assert.equal(status.validationError, null);
   assert.equal(status.failures[0].last_error_code, 'expired');
-  for (const patch of [{ parent_kind: 'stripe_checkout' }, { parent_drop_id: 'other' }, { attempt_count: -1 }]) {
+  for (const patch of [{ parent_document_path: 'drops/drop/deliveryOrders/2' },
+    { parent_kind: 'stripe_checkout' }, { parent_drop_id: 'other' }, { attempt_count: -1 }]) {
     const result = await runNotificationOutboxControl(['status'], { query: (sql) => query(sql).map((row) =>
       sql.includes('SELECT outbox.*, document.document_kind') ? { ...row, ...patch } : row) });
     assert.ok(result.validationError);
