@@ -334,8 +334,9 @@ export class EthereumRevealMixedAllocation {
       COUNT(CASE WHEN t.status='ready' THEN 1 END) AS pending,COUNT(CASE WHEN b.claimed_by IS NULL THEN 1 END) AS unclaimed,
       COUNT(CASE WHEN t.batch_id!=f.batch_id OR t.grail_asset_id IS NOT NULL
         OR (t.status='ready')!=(f.token_id IS NULL) OR (f.token_id IS NOT NULL AND f.token_id!=b.sponsor)
-        OR b.claimed_by IS NOT c.token_id THEN 1 END) AS inconsistent
+        OR b.claimed_by IS NOT c.token_id OR (r.egg_id IS NOT NULL AND b.claimed_by IS NOT f.token_id) THEN 1 END) AS inconsistent
       FROM owner_hatching_ordinary_backing b JOIN owner_hatching_tokens t ON t.token_id=b.sponsor
+      LEFT JOIN owner_hatching_fixed_rewards r ON r.egg_id=b.egg_id
       JOIN owner_hatching_fresh_eggs f ON f.egg_id=b.egg_id LEFT JOIN owner_hatching_artwork_claims c ON c.category=b.category AND c.asset_id=b.asset_id`).toArray()[0];
     if (backing.pending !== backing.unclaimed || backing.inconsistent) throw new Error('Ordinary hatch backing is inconsistent.');
     const poolBalances = new Map<string, number>();

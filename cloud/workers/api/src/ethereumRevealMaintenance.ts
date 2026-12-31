@@ -1,5 +1,6 @@
 import { currentTwinDeployment } from './ethereumTwinMetadata.js';
 import { parseDrifellaTargets } from './ethereumDrifellaPages.js';
+import { requireDroweeScope } from './ethereumDroweePreassignment.js';
 import { parseTwinMetadataRequest, type TwinMetadataMaintenanceResult } from '../../../../shared/ethereum/twinMetadataMaintenance.js';
 import { duplicateCorrectionDefinition, duplicateCorrectionIdentity } from '../../../../shared/ethereum/installedDuplicateCorrection.js';
 import { parseDuplicateCorrectionRequest, requireDuplicateCorrectionScope, type DuplicateCorrectionResult } from '../../../../shared/ethereum/duplicateCorrection.js';
@@ -38,6 +39,14 @@ export class EthereumRevealMaintenance extends WorkerEntrypoint<Env> {
       finally { timeout.dispose(); }
     }
     return this.#coordinator(deployment).artistMetadata(deployment, request);
+  }
+
+  async preassignDrowee(value: unknown, action: unknown) {
+    const request = parseRevealMaintenanceRequest(value);
+    const deployment = await this.#mixedDeployment(request);
+    const operation = requireDroweeScope(deployment, request.expectedRevision, action);
+    if (operation === 'apply') await verifyRevealDeployment(this.env, deployment, AbortSignal.timeout(25_000));
+    return this.#coordinator(deployment).preassignDrowee(request, operation);
   }
 
   async drifellaPages(value: unknown, input: unknown) {

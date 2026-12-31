@@ -1,0 +1,80 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+  "batchId": "owner-drowee-20261113",
+  "registryRevision": 63,
+  "catalogRevision": 19,
+  "catalogVersion": "111k-v26",
+  "manifestSha256": "4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153",
+  "assignedUtc": "2026-12-31T11:12:52.110Z",
+  "previousOrdinaryHatches": 157,
+  "fixedAssignments": 18,
+  "distinctRewards": 18,
+  "distinctReplacementSlots": 18,
+  "formerlyAvailableRewardsStillFree": 0,
+  "duplicateUses": 0,
+  "remainingDraws": 0,
+  "before": {
+    "readyEggs": 3144,
+    "futureCrateEggSlots": 9142,
+    "freeArtworks": 56509,
+    "outstandingDraws": 18,
+    "emptySlotsExcludingReady": 12103
+  },
+  "after": {
+    "readyEggs": 3144,
+    "futureCrateEggSlots": 9160,
+    "freeArtworks": 56491,
+    "outstandingDraws": 0,
+    "emptySlotsExcludingReady": 12121
+  },
+  "initialVerification": {
+    "utc": "2026-12-31T11:12:57Z",
+    "slots": 111111,
+    "free": 65651,
+    "reserved": 0,
+    "revealed": 45460,
+    "futureCrateEggSlots": 9160,
+    "unassignedRevealedEggs": 2961,
+    "available": 12121,
+    "readyEggs": 3144,
+    "publicReadyEggs": 3144,
+    "publicMinted": 45460,
+    "convertedEggsHatched": 0,
+    "unmatchedRewards": 0,
+    "conflicts": 0
+  },
+  "finalVerification": {
+    "utc": "2026-12-31T11:20:14Z",
+    "slots": 111111,
+    "free": 65651,
+    "reserved": 0,
+    "revealed": 45460,
+    "futureCrateEggSlots": 9160,
+    "unassignedRevealedEggs": 2961,
+    "available": 12121,
+    "readyEggs": 3144,
+    "publicReadyEggs": 3144,
+    "publicMinted": 45460,
+    "convertedEggsHatched": 0,
+    "unmatchedRewards": 0,
+    "conflicts": 0
+  },
+  "readyListUnchangedAtInitialVerification": true,
+  "validation": {
+    "fullCatalogRollback": true,
+    "restartReplay": true,
+    "reverseOrderTestClaims": 18,
+    "apiTests": 6533,
+    "runtimeTests": 110
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "versionId": "002c80b3-ba02-403b-8f19-9ea9b49d6ab3",
+    "scheduledUtc": "2026-12-31T11:20:07.000Z",
+    "jobs": 12,
+    "reveal": "succeeded",
+    "revealCompleted": 2
+  }
+}

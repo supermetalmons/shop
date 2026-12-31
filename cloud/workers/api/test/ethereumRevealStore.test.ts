@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
+import { requireDroweeScope, runDroweePreassignment } from '../src/ethereumDroweePreassignment.ts';
+import { initializeDuplicateReplacementReads } from './historicalDuplicateCorrection.ts';
 import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.ts';
 import { buildRevealedArtwork, REVEAL_ARTWORK_COUNT, revealCategoryCounts,
   revealCrateSize, revealRandomInteger } from '../src/ethereumRevealCatalog.ts';
@@ -2124,4 +2126,80 @@ test('mixed future reveals and owner-only draws preserve a fresh deployment acro
   assert.equal(mixed.verify(future).futureCount, activated.futureCount);
   assert.equal(mixed.verify(ownerBatch).hatched, 2);
   assert.equal(store.catalogUpdate.reader.effectiveCatalog()?.manifestSha256, target.manifestSha256);
+});
+
+test('DROWEE preassignment is locked to its reviewed mainnet release', () => {
+  const current = { ...deployment, deploymentId: 'mainnet-v1', contractAddress: '0x08cded8258730bda384ff198001e47a1b50f7f9d',
+    chainId: 1, metadataBaseUri: 'https://cdn.mons.shop/111k/', dropId: '111k', deploymentBlock: 26387160,
+    catalogVersion: '111k-v8', catalogRevision: 19, revision: 63, effectiveCatalogVersion: '111k-v26',
+    effectiveCatalogSha256: '4dc813ad3ff4a800910326a6efdb285fe15714a7d8b99ea2094de7036ac27153',
+    effectivePackageSha256: '96e678133d0185a0ce2cf1daa3790cf6d68cdacaed6fd46755d8bf9c1ac08aa9' };
+  assert.equal(requireDroweeScope(current, 63, 'inspect'), 'inspect');
+  assert.equal(requireDroweeScope(current, 63, 'apply'), 'apply');
+  assert.throws(() => requireDroweeScope(current, 62, 'apply'));
+  assert.throws(() => requireDroweeScope(current, 63, true));
+  for (const change of [{ deploymentId: 'other' }, { chainId: 11155111 }, { contractAddress: deployment.contractAddress },
+    { catalogUpdateId: 'updating' }, { lastError: 'conflict' }, { revision: 64 }, { catalogRevision: 20 },
+    { effectiveCatalogSha256: '0'.repeat(64) }, { effectivePackageSha256: '0'.repeat(64) }]) {
+    assert.throws(() => requireDroweeScope({ ...current, ...change }, 63, 'apply'));
+  }
+});
+
+test('DROWEE conversion conserves a full catalog through rollback, restart, replay and all holder claims', t => {
+  const generation = 'mainnet-alien-triptych-v26-20261231';
+  const catalog = getRevealCatalog('111k-v26')!;
+  const descriptor = computeRevealCatalogDescriptor(catalog);
+  const local = { ...deployment, catalogVersion: catalog.catalogVersion };
+  const { database, store, sql, rows } = fixture(t, () => 0, true, local);
+  const crates = Array.from({ length: 18 }, (_, i) => ({ crateTokenId: crateId(i), tokenIds: ids(1 + i * 20) }));
+  for (const crate of crates) reserveEggSlots(database, crate.crateTokenId, crate.tokenIds.map((_, i) => i));
+  store.freeze(local, observation(1), crates, 1);
+  database.prepare(`INSERT INTO reveal_catalog_generations(batch_id,batch_sha256,predecessor_json,target_json,target_manifest_json,
+    source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,activated_at_ms,seeded)
+    VALUES(?,'fixture','{}',?,?,18,19,0,'fixture','complete',1,2,111111)`).run(generation, JSON.stringify(descriptor), JSON.stringify(catalog));
+  database.prepare('INSERT INTO reveal_catalog_pools SELECT ?,category,total,seeded,available FROM pools').run(generation);
+  database.prepare('INSERT INTO reveal_catalog_free SELECT ?,category,slot,category,asset_id,asset_id FROM free_slots').run(generation);
+  database.exec(`DELETE FROM free_slots; DELETE FROM pools;
+    CREATE TABLE reveal_duplicate_replacements (origin_category TEXT, origin_asset_id INTEGER, egg_id INTEGER PRIMARY KEY);
+    CREATE TABLE owner_hatching_preparations (phase TEXT);`);
+  initializeDuplicateReplacementReads(sql);
+  database.prepare('UPDATE settings SET active_catalog_generation=?,catalog_revision=19,effective_catalog_version=?,effective_catalog_sha256=?')
+    .run(generation, descriptor.catalogVersion, descriptor.manifestSha256);
+  const batch = 'owner-drowee-20261113';
+  const owner = store.catalogUpdate.ownerHatching;
+  owner.prepare({ batchId: batch, sourceSha256: ownerSupplement.batches[0].source.sha256, candidateTokenIds: ids(1, 350),
+    readyCount: 350, grails: ownerSupplement.batches[0].artworks.map(({ assetId }) => ({ category: 'animated', assetId })),
+    freshEggIds: Array.from({ length: 175 }, (_, i) => 56000 + i) });
+  for (const token of ids(176, 157)) assert.equal(owner.hatch(token).kind, 'hatched');
+  const pending = ids(333, 18);
+  const visible = store.frozen(pending);
+  const run = (action: 'apply' | 'inspect') => {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const restored = new EthereumRevealStore(sql, action => action());
+      const result = runDroweePreassignment(sql, restored, action);
+      database.exec('COMMIT');
+      return result;
+    } catch (error) { database.exec('ROLLBACK'); throw error; }
+  };
+  const before = run('inspect');
+  assert.equal(before.pending, 18);
+  assert.equal(before.unbacked, 18);
+  database.exec("INSERT INTO owner_hatching_preparations VALUES('staging')");
+  assert.throws(() => run('apply'), /catalog changed/);
+  database.exec('DELETE FROM owner_hatching_preparations');
+  database.exec(`CREATE TRIGGER late_failure AFTER INSERT ON owner_hatching_fixed_rewards
+    WHEN (SELECT COUNT(*) FROM owner_hatching_fixed_rewards)=18
+    BEGIN UPDATE reveal_catalog_pools SET total=total+1 WHERE category='egg'; END`);
+  assert.throws(() => run('apply'), /inventory changed/);
+  database.exec('DROP TRIGGER late_failure');
+  assert.deepEqual(run('inspect'), before);
+  const after = run('apply');
+  assert.deepEqual(after, { ...before, applied: true, fixed: 18, pending: 0, unbacked: 0, assignedAtMs: after.assignedAtMs,
+    freeEggs: before.freeEggs + 18, totalEggs: before.totalEggs + 18, freeArtworks: before.freeArtworks - 18 });
+  assert.deepEqual(store.frozen(pending), visible);
+  assert.deepEqual(run('apply'), { ...after, applied: false });
+  for (const token of pending.reverse()) assert.equal(owner.hatch(token).kind, 'hatched');
+  assert.deepEqual(run('apply'), { ...after, applied: false, ready: after.ready - 18, claimed: 18, totalEggs: after.totalEggs - 18 });
+  assert.equal(rows('SELECT * FROM owner_hatching_ordinary_backing WHERE sponsor IS NOT claimed_by').length, 0);
 });

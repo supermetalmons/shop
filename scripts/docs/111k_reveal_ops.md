@@ -325,6 +325,41 @@ input paths to inspect the full changes.
 Review all public files, including decompressed records, before committing.
 Keep assignments, raw observations and operation journals private.
 
+### Counting empty mainnet slots
+
+Use the active ledger to count empty slots. The query below returns a row
+when no crates have pending reservations. If it returns no row, repeat
+after those reservations settle. The available total excludes every egg
+already marked ready, including eggs with private rewards.
+
+```sql
+WITH pools AS (
+ SELECT p.available, p.total FROM reveal_catalog_pools p JOIN settings s
+ ON s.active_catalog_generation=p.generation WHERE s.id=1 AND p.category='egg'
+), claims AS (
+ SELECT COUNT(*) AS ready, COUNT(CASE WHEN t.grail_asset_id IS NULL AND r.egg_id IS NULL THEN 1 END) AS drawAtHatch,
+ COUNT(CASE WHEN t.grail_asset_id IS NULL AND b.egg_id IS NULL THEN 1 END) AS pendingReplacement
+ FROM owner_hatching_tokens t LEFT JOIN owner_hatching_ordinary_backing b ON b.sponsor=t.token_id
+ LEFT JOIN owner_hatching_fixed_rewards r ON r.egg_id=b.egg_id
+ WHERE t.status='ready'
+)
+SELECT pools.available AS futureCrateSlots,
+ pools.total-pools.available-claims.ready AS unassignedEggs,
+ pools.total-claims.ready AS emptyNow,claims.drawAtHatch,claims.pendingReplacement
+FROM pools CROSS JOIN claims
+WHERE NOT EXISTS(SELECT 1 FROM assignments WHERE token_id IS NULL)
+```
+
+The [December 31 DROWEE conversion](../../releases/111k-owner-hatching-drowee-1/fixed-rewards.json)
+assigned a distinct artwork to each of the last 18 ordinary claims from the
+[original batch](../../releases/111k-owner-hatching-drowee-1/verification.json).
+The 18 replacement eggs entered the crate pool immediately. A signed holder
+claim consumes its fixed artwork and leaves the free pool unchanged.
+The original batch still records the historical draw type. Use
+`owner_hatching_fixed_rewards` to identify the converted claims. Keep fixed
+reward support in subsequent Workers and any rollback while these claims
+remain ready.
+
 ### Historical cutoff migration
 
 New allocation writes use [mixed allocation](#mixed-allocation) exclusively. Historical owner batches support status and verification, and the holder claim API remains active. When restoring an older deployment, check for unfinished operations on **mainnet and active Sepolia**. Keep sales, reveals and holder claims online. Compare outstanding ordinary claims with free non-egg inventory and resolve any existing shortfall.

@@ -25,6 +25,7 @@ import {
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const CATEGORIES = new Set(REVEAL_ARTWORK_CATEGORIES);
+const SHARED_BACKING = 'claimed_by IS NULL AND egg_id NOT IN (SELECT egg_id FROM owner_hatching_fixed_rewards)';
 
 function integer(value: number, maximum = 111_111): boolean {
   return Number.isSafeInteger(value) && value > 0 && value <= maximum;
@@ -90,20 +91,81 @@ export class EthereumOwnerHatchingStore {
           AND NOT EXISTS(SELECT 1 FROM owner_hatching_ordinary_backing b WHERE b.sponsor=t.token_id)
         ORDER BY CAST(t.token_id AS INTEGER) LIMIT 1`).toArray()[0];
       if (!sponsor) throw new Error('Missing pending ordinary hatch.');
-      const fresh = this.unusedFreshEgg(sponsor.batch_id);
-      if (!fresh) throw new Error('Missing fresh egg for pending ordinary hatch.');
-      // The sponsor supplies the replacement egg slot. The artwork is drawn separately at claim time.
-      this.sql.exec(`INSERT INTO owner_hatching_ordinary_backing(egg_id,sponsor,category,asset_id,attributes_json)
-        VALUES(?,?,?,?,?)`, fresh.egg_id, sponsor.token_id, asset.category, asset.assetId, asset.attributesJson ?? null);
-      const replacement = { category: 'egg' as const, assetId: fresh.egg_id };
-      this.overrideSlot(origin, replacement, sponsor.token_id, now);
-      this.hooks.transitionSlot(origin, asset, replacement);
+      this.backOrdinary(sponsor.batch_id, sponsor.token_id, origin, asset, now);
+    });
+  }
+
+  private backOrdinary(batchId: string, tokenId: string, origin: RevealOriginUnit, asset: OwnerHatchingAsset, now: number) {
+    const fresh = this.unusedFreshEgg(batchId);
+    if (!fresh || this.reader.hasProtectedEgg(fresh.egg_id)) throw new Error('Missing fresh egg for pending ordinary hatch.');
+    this.sql.exec(`INSERT INTO owner_hatching_ordinary_backing(egg_id,sponsor,category,asset_id,attributes_json)
+      VALUES(?,?,?,?,?)`, fresh.egg_id, tokenId, asset.category, asset.assetId, asset.attributesJson ?? null);
+    const replacement = { category: 'egg' as const, assetId: fresh.egg_id };
+    this.overrideSlot(origin, replacement, tokenId, now);
+    this.hooks.transitionSlot(origin, asset, replacement);
+    return fresh.egg_id;
+  }
+
+  preassignOrdinary(batchId: string, expected: number, now = Date.now()): void {
+    if (!integer(expected) || !integer(now, Number.MAX_SAFE_INTEGER)) throw new Error('Invalid ordinary assignment request.');
+    this.transaction(() => {
+      const pending = this.sql.exec<{ token_id: string; egg_id: number; original_json: string; backed: number }>(
+        `SELECT t.token_id,t.egg_id,t.original_json,b.egg_id IS NOT NULL AS backed
+          FROM owner_hatching_tokens t LEFT JOIN owner_hatching_ordinary_backing b ON b.sponsor=t.token_id
+          WHERE t.batch_id=? AND t.status='ready' AND t.grail_asset_id IS NULL ORDER BY CAST(t.token_id AS INTEGER)`, batchId).toArray();
+      if (pending.length !== expected || pending.some(row => row.backed)) throw new Error('Pending ordinary hatches changed.');
+      for (const token of pending) {
+        const original = parseMetadataJson(token.original_json) as OwnerHatchingCanonical;
+        if (original.category !== 'egg' || original.tokenId !== token.token_id || original.assetId !== token.egg_id ||
+          this.reader.isRetiredEgg(token.egg_id) || !this.hooks.eligibleEgg(token.token_id, token.egg_id)) {
+          throw new Error('Ineligible ordinary hatch.');
+        }
+        const chosen = this.hooks.takeOrdinary();
+        if (!chosen) throw new Error('Insufficient ordinary artwork inventory.');
+        this.requireOrdinary(chosen.effective);
+        this.buildHatch(token.token_id, chosen.effective, original);
+        const eggId = this.backOrdinary(batchId, token.token_id, chosen.origin, chosen.effective, now);
+        this.sql.exec('INSERT INTO owner_hatching_fixed_rewards(egg_id,assigned_at_ms) VALUES(?,?)', eggId, now);
+        this.hooks.releaseReplacement(chosen.origin, eggId);
+      }
     });
   }
 
   private unusedFreshEgg(batchId: string) {
     return this.sql.exec<{ egg_id: number }>(`SELECT egg_id FROM owner_hatching_fresh_eggs f WHERE batch_id=? AND token_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM owner_hatching_ordinary_backing b WHERE b.egg_id=f.egg_id) ORDER BY egg_id LIMIT 1`, batchId).toArray()[0];
+  }
+
+  private requireOrdinary(asset: OwnerHatchingAsset) {
+    if (!validAsset(asset) || this.reader.reservedGrail(asset) || this.reader.claimedArtwork(asset)) {
+      throw new Error('Ordinary hatch selected unavailable artwork.');
+    }
+  }
+
+  private claimBacking(tokenId: string, eggId: number, fixed: boolean): OwnerHatchingAsset {
+    let selection = 'egg_id=? AND claimed_by IS NULL';
+    let parameter = eggId;
+    if (!fixed) {
+      const count = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM owner_hatching_ordinary_backing WHERE ${SHARED_BACKING}`).toArray()[0].n;
+      if (!count) throw new Error('Pending ordinary hatch has no backing artwork.');
+      selection = `${SHARED_BACKING} ORDER BY egg_id LIMIT 1 OFFSET ?`;
+      parameter = this.randomInteger(count);
+    }
+    const backing = this.sql.exec<{ egg_id: number; category: OwnerHatchingAsset['category']; asset_id: number; attributes_json: string | null }>(
+      `SELECT egg_id,category,asset_id,attributes_json FROM owner_hatching_ordinary_backing WHERE ${selection}`, parameter).toArray()[0];
+    if (!backing) throw new Error('Pending ordinary hatch has no backing artwork.');
+    this.sql.exec('UPDATE owner_hatching_ordinary_backing SET claimed_by=? WHERE egg_id=? AND claimed_by IS NULL', tokenId, backing.egg_id);
+    return { category: backing.category, assetId: backing.asset_id, ...(backing.attributes_json ? { attributesJson: backing.attributes_json } : {}) };
+  }
+
+  private buildHatch(tokenId: string, asset: OwnerHatchingAsset, original: OwnerHatchingCanonical) {
+    const built = this.hooks.build(tokenId, asset, original);
+    if (built.artwork.tokenId !== tokenId || built.artwork.category !== asset.category ||
+      built.artwork.crateTokenId !== original.artwork.crateTokenId ||
+      new TextEncoder().encode(built.metadataJson).byteLength > MAX_REVEAL_METADATA_BYTES) throw new Error('Invalid hatch result.');
+    const metadata = parseMetadataJson(built.metadataJson);
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || 'readyToHatch' in metadata) throw new Error('Invalid hatched metadata.');
+    return built;
   }
 
   eligibleCandidate(tokenId: string): OwnerHatchingCanonical | null {
@@ -184,17 +246,13 @@ export class EthereumOwnerHatchingStore {
         const attributes = grail.attributes_json ?? this.hooks.reservedAttributes?.(token.batch_id, asset);
         if (attributes !== undefined) asset.attributesJson = attributes;
       } else {
-        const sponsored = this.sql.exec<{ egg_id: number }>('SELECT egg_id FROM owner_hatching_ordinary_backing WHERE sponsor=?', tokenId).toArray()[0];
+        const sponsored = this.sql.exec<{ egg_id: number; fixed: number }>(
+          `SELECT b.egg_id,f.egg_id IS NOT NULL AS fixed FROM owner_hatching_ordinary_backing b
+            LEFT JOIN owner_hatching_fixed_rewards f ON f.egg_id=b.egg_id WHERE b.sponsor=?`, tokenId).toArray()[0];
         const fresh = sponsored ?? this.unusedFreshEgg(token.batch_id);
         if (!fresh) return { kind: 'unavailable' };
         if (sponsored) {
-          const count = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM owner_hatching_ordinary_backing WHERE claimed_by IS NULL').toArray()[0].n;
-          if (!count) throw new Error('Pending ordinary hatch has no backing artwork.');
-          const backing = this.sql.exec<{ egg_id: number; category: OwnerHatchingAsset['category']; asset_id: number; attributes_json: string | null }>(
-            `SELECT egg_id,category,asset_id,attributes_json FROM owner_hatching_ordinary_backing
-              WHERE claimed_by IS NULL ORDER BY egg_id LIMIT 1 OFFSET ?`, this.randomInteger(count)).toArray()[0];
-          asset = { category: backing.category, assetId: backing.asset_id, ...(backing.attributes_json ? { attributesJson: backing.attributes_json } : {}) };
-          this.sql.exec('UPDATE owner_hatching_ordinary_backing SET claimed_by=? WHERE egg_id=? AND claimed_by IS NULL', tokenId, backing.egg_id);
+          asset = this.claimBacking(tokenId, sponsored.egg_id, Boolean(sponsored.fixed));
         } else {
           const chosen = this.hooks.takeOrdinary();
           if (!chosen) return { kind: 'unavailable' };
@@ -203,16 +261,12 @@ export class EthereumOwnerHatchingStore {
           this.hooks.transitionSlot(chosen.origin, chosen.effective, { category: 'egg', assetId: fresh.egg_id });
           replacement = { origin: chosen.origin, eggId: fresh.egg_id };
         }
-        if (!validAsset(asset) || this.reader.reservedGrail(asset) || this.reader.claimedArtwork(asset)) throw new Error('Ordinary hatch selected unavailable artwork.');
-        this.sql.exec('UPDATE owner_hatching_fresh_eggs SET token_id=? WHERE egg_id=? AND token_id IS NULL', tokenId, fresh.egg_id);
+        this.requireOrdinary(asset);
+        if (!this.sql.exec('UPDATE owner_hatching_fresh_eggs SET token_id=? WHERE egg_id=? AND token_id IS NULL RETURNING egg_id',
+          tokenId, fresh.egg_id).toArray().length) throw new Error('Pending ordinary hatch has no fresh egg.');
       }
       if (!validAsset(asset)) throw new Error('Invalid hatch artwork.');
-      const built = this.hooks.build(tokenId, asset, original);
-      if (built.artwork.tokenId !== tokenId || built.artwork.category !== asset.category ||
-        built.artwork.crateTokenId !== original.artwork.crateTokenId ||
-        new TextEncoder().encode(built.metadataJson).byteLength > MAX_REVEAL_METADATA_BYTES) throw new Error('Invalid hatch result.');
-      const metadata = parseMetadataJson(built.metadataJson);
-      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || 'readyToHatch' in metadata) throw new Error('Invalid hatched metadata.');
+      const built = this.buildHatch(tokenId, asset, original);
       const metadataRevision = previous.metadataRevision + 2;
       const artwork = { ...built.artwork, metadataRevision };
       const canonical: OwnerHatchingCanonical = { ...original, category: asset.category, assetId: asset.assetId,
