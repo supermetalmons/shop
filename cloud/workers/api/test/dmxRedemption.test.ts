@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encodeAbi, decodeReturn } from '../../../../shared/ethereum/abi.ts';
 import { DMX_REDEMPTION_PATHS } from '../../../../shared/ethereum/dmxRedemption.ts';
+import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.ts';
 import { reconcileDmxRedemption } from '../src/dmxRedemption.ts';
 import { matchingDmxRedemptionProof } from '../src/dmxRedemptionProof.ts';
 import { RpcProviderError } from '../src/ethereumProvider.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
-import { insertDmxRedemption, recordDmxRedemptionProof } from '../src/dmxRedemptionStore.ts';
+import { insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan } from '../src/dmxRedemptionStore.ts';
 import { reconcileDmxRedemptions } from '../src/dmxRedemptionReconciliation.ts';
 import { dmxRedemptionWorker as fixture, hashAt, hex, nowMs, receiptFor, transactionHash, wallet } from './dmxRedemptionWorker.ts';
 
@@ -63,6 +64,25 @@ test('DMX server recovers a successful burn without browser hash reporting', asy
   const row = await f.load(); f.state.receipt = receiptFor(row); f.state.head = 103; f.state.final = 102;
   const result = await reconcileDmxRedemptions(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => nowMs + 60_000 });
   assert.equal(result.completed, 1); assert.ok((await f.load()).published_at_ms);
+});
+
+test('DMX recovery filters wrong-chain collections before the 12-row limit', async t => {
+  const f = await fixture(t, 11155111);
+  await f.prepare(f.request);
+  const row = await f.load();
+  await recordDmxRedemptionScan(f.db, row, row.next_block, false, nowMs);
+  const mainnet = dmxStripeNetwork(1);
+  for (let id = 1; id <= 12; id++) {
+    assert.equal(await insertDmxRedemption(f.db, {
+      ...row, chain_id: mainnet.chainId, order_id: id, request_id: crypto.randomUUID(), token_ids_json: JSON.stringify([String(id)]),
+    }, mainnet.dropId), true);
+  }
+  f.state.receipt = receiptFor(row); f.state.head = 103; f.state.final = 102;
+  const result = await reconcileDmxRedemptions(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => nowMs + 30_000 });
+  assert.equal(result.completed, 1);
+  assert.equal(result.attempted, 1);
+  assert.ok((await f.load()).published_at_ms);
+  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM dmx_redemptions WHERE chain_id = 1 AND checked_at_ms = 0').get()!.n, 12);
 });
 
 test('DMX overlap, different address, owner, pause, signer and stale time fail before another authorization', async t => {

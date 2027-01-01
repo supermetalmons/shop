@@ -1,6 +1,7 @@
 import { STRIPE_CHECKOUT_STATUS } from '../../../../shared/stripeCheckoutSession.js';
 import { STRIPE_CHECKOUT_FULFILLMENT_PROCESSOR } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
+import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
 import type { CommerceTimestamp } from './commerceRepositoryTypes.js';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.js';
 import type { FulfillmentManualReviewCursor } from '../../../../shared/contracts.js';
@@ -166,6 +167,18 @@ export function dmxCheckoutsQuery(owner: string, paths: readonly string[]): Comm
         LIMIT 1 OFFSET 1
       ) END AS conflicting_shipments FROM checkouts`,
     bindings: [JSON.stringify(paths), owner, STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE],
+  };
+}
+
+export function dueDmxRedemptionsQuery(beforeMs: number, limit: number): CommerceSqlQuery {
+  const mainnet = dmxStripeNetwork(1);
+  const sepolia = dmxStripeNetwork(11155111);
+  return {
+    sql: `SELECT * FROM dmx_redemptions
+      WHERE published_at_ms IS NULL AND status != 'failed' AND checked_at_ms <= ?
+        AND contract_address = CASE chain_id WHEN ? THEN ? WHEN ? THEN ? END
+      ORDER BY checked_at_ms, chain_id, contract_address, order_id LIMIT ?`,
+    bindings: [beforeMs, mainnet.chainId, mainnet.collectionAddress, sepolia.chainId, sepolia.collectionAddress, limit],
   };
 }
 

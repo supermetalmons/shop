@@ -1,5 +1,6 @@
 import type { DmxSaleChainId } from '../../../../shared/ethereum/dmxSale.js';
 import { decodeDmxRedemptionTokenIds, type DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.js';
+import { dueDmxRedemptionsQuery } from './commerceQueries.js';
 
 export type DmxRedemptionRow = {
   chain_id: DmxSaleChainId; contract_address: string; order_id: number; request_id: string; wallet: string;
@@ -73,7 +74,7 @@ export async function acknowledgeDmxRedemption(db: D1Database, row: DmxRedemptio
 }
 
 export async function dueDmxRedemptions(db: D1Database, beforeMs: number, limit: number): Promise<DmxRedemptionRow[]> {
-  const rows = await db.prepare(`SELECT * FROM dmx_redemptions WHERE published_at_ms IS NULL AND status != 'failed'
-    AND checked_at_ms <= ? ORDER BY checked_at_ms, chain_id, contract_address, order_id LIMIT ?`).bind(beforeMs, limit).all<DmxRedemptionRow>();
+  const { sql, bindings } = dueDmxRedemptionsQuery(beforeMs, limit);
+  const rows = await db.prepare(sql).bind(...bindings).all<DmxRedemptionRow>();
   return rows.results;
 }

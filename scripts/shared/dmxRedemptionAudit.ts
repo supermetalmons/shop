@@ -1,3 +1,4 @@
+import { dueDmxRedemptionsQuery } from '../../cloud/workers/api/src/commerceQueries.ts';
 import { dmxRedemptionReceiptTokenId } from '../../shared/ethereum/dmx.ts';
 import { matchesDmxRedemptionAddress } from '../../shared/ethereum/dmxRedemptionAddress.ts';
 import { decodeDmxRedemptionTokenIds, parseDmxRedemptionProof } from '../../shared/ethereum/dmxRedemption.ts';
@@ -7,6 +8,7 @@ import { DMX_REDEMPTION_DELIVERY_ORDER_SOURCE } from '../../shared/fulfillmentSo
 import { parseProfileAddress } from '../../shared/profileD1.ts';
 import { commerceD1AuditRows, sequentialD1QueryBatch } from './commerceD1Audit.ts';
 import { safeInteger, type CommerceD1Row } from './commerceD1Maintenance.ts';
+import { renderCommerceQuerySql } from './commerceQuerySql.ts';
 
 type Query = (sql: string) => CommerceD1Row[];
 const DROP_SQL = `CASE redemption.chain_id WHEN 1 THEN '${DMX_MAINNET_STRIPE_DROP_ID}' ELSE '${DMX_STRIPE_DROP_ID}' END`;
@@ -32,9 +34,7 @@ export const DMX_REDEMPTION_AUDIT_QUERIES = {
       AND redemption.order_id = CAST('42' AS INTEGER) AND CAST(redemption.order_id AS TEXT) = '42'
       AND ('stripe_offchain' IS NOT 'dmx_redemption'
         OR json_extract('{}', '$.requestId') IS NOT redemption.request_id OR 'owner' IS NOT redemption.wallet)`,
-  dmxReconciliationPlan: `EXPLAIN QUERY PLAN SELECT * FROM dmx_redemptions
-    WHERE published_at_ms IS NULL AND status != 'failed' AND checked_at_ms <= 1
-    ORDER BY checked_at_ms, chain_id, contract_address, order_id LIMIT 50`,
+  dmxReconciliationPlan: `EXPLAIN QUERY PLAN ${renderCommerceQuerySql(dueDmxRedemptionsQuery(1, 12))}`,
 } as const;
 
 type DmxAuditChecks = Record<keyof typeof DMX_REDEMPTION_AUDIT_QUERIES, CommerceD1Row[]>;
