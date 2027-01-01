@@ -1,7 +1,29 @@
+import { useEffect, useSyncExternalStore } from 'react';
 import { MediaWithFallback } from '../../components/MediaWithFallback';
+import type { DropRevealFrameSourceSequence } from '../../config/dropsExtraContent';
 import { joinDropAssetUrl } from '../../lib/dropContent';
+import { resolveRevealFrameSrc } from '../../lib/revealFrameSequence';
 import type { ShopRevealController } from './useShopReveal';
-import { RevealOverlayShell } from './RevealOverlayShell';
+import { RevealBoxImage, RevealOverlayShell } from './RevealOverlayShell';
+
+export function RevealFrame({ reveal, sequence, fallback }: {
+  reveal: Pick<ShopRevealController, 'playback' | 'revealOverlay' | 'revealOverlayClosing'>;
+  sequence?: DropRevealFrameSourceSequence;
+  fallback?: string;
+}) {
+  const { playback, revealOverlay, revealOverlayClosing } = reveal;
+  const frame = useSyncExternalStore(playback.subscribe, playback.getSnapshot, playback.getSnapshot);
+  const playing = revealOverlay?.autoOpening && !revealOverlayClosing;
+  useEffect(() => {
+    if (!playing) return;
+    const timeout = window.setTimeout(playback.tick, 30);
+    return () => window.clearTimeout(timeout);
+  }, [playback, playing, frame]);
+
+  if (!revealOverlay) return null;
+  const image = frame ? resolveRevealFrameSrc(sequence, frame) || revealOverlay.image || fallback : undefined;
+  return <RevealBoxImage name={revealOverlay.name} src={image} />;
+}
 
 export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended }: {
   reveal: ShopRevealController;
@@ -13,13 +35,18 @@ export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended
   } = reveal;
   const {
     revealOverlayStage, revealOverlayStyle, showRevealOutcome, revealMediaItems,
-    revealMediaStyle, revealOverlayContent, revealMediaBase, revealBoxFrameSrc,
+    revealMediaStyle, revealOverlayContent, revealMediaBase,
   } = reveal.presentation;
   const { revealFrameCountForDropId } = reveal.assets;
+  const animated = revealOverlayContent.reveal.mode === 'animated';
   return revealOverlay ? (
     <RevealOverlayShell
       name={revealOverlay.name}
-      imageSrc={revealBoxFrameSrc}
+      image={<RevealFrame
+        reveal={reveal}
+        sequence={animated ? revealOverlayContent.reveal.frameSequence : undefined}
+        fallback={revealOverlayContent.box.previewImageUrl}
+      />}
       stage={revealOverlayStage}
       active={revealOverlayActive}
       closing={revealOverlayClosing}
@@ -27,7 +54,7 @@ export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended
       style={revealOverlayStyle}
       busy={revealLoading === revealOverlay.id}
       disabled={Boolean(revealOverlayClosing || revealOverlay.phase !== 'ready' || revealOverlay.autoOpening ||
-        (revealOverlayContent.reveal.mode === 'animated' && revealOverlay.frame >= revealFrameCountForDropId(revealOverlay.dropId)))}
+        (animated && revealOverlay.frame >= revealFrameCountForDropId(revealOverlay.dropId)))}
       showOutcome={showRevealOutcome}
       onDismiss={handleRevealOverlayDismiss}
       onReveal={handleRevealOverlayClick}

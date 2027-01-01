@@ -197,7 +197,6 @@ const PONCHO_REVEAL_CARD_STACK_CYCLE_IN_DURATION_MS =
   PONCHO_REVEAL_CARD_STACK_CYCLE_DURATION_MS - PONCHO_REVEAL_CARD_STACK_CYCLE_OUT_DURATION_MS;
 const PONCHO_REVEAL_CARD_STACK_CYCLE_SETTLE_MS = 120;
 const PONCHO_REVEAL_CARD_ROW_DURATION_MS = 560;
-const PONCHO_REVEAL_CARD_STACK_DISCARD_FALLBACK_MS = 420;
 const PONCHO_REVEAL_CARD_STACK_CYCLE_FALLBACK_MS =
   PONCHO_REVEAL_CARD_STACK_CYCLE_DURATION_MS + 80;
 const PONCHO_REVEAL_CARD_ROW_FALLBACK_MS =
@@ -205,7 +204,6 @@ const PONCHO_REVEAL_CARD_ROW_FALLBACK_MS =
 const PONCHO_REVEAL_PACK_DISCARD_FALLBACK_MS =
   PONCHO_DRIFELLA_PACK_DISCARD_DELAY_MS + PONCHO_DRIFELLA_PACK_DISCARD_DURATION_MS + 120;
 const PONCHO_REVEAL_PACK_DISCARD_ANIMATION = 'wip-pack-discard';
-const PONCHO_REVEAL_CARD_DISCARD_ANIMATION = 'wip-card-stack-discard-left';
 const PONCHO_REVEAL_CARD_CYCLE_OUT_ANIMATION = 'wip-card-stack-cycle-out';
 const PONCHO_REVEAL_CARD_CYCLE_IN_ANIMATION = 'wip-card-stack-cycle-in';
 const PONCHO_REVEAL_CARD_ROW_ANIMATION = 'wip-card-row-spread';
@@ -220,7 +218,7 @@ function clearWindowTimeoutRef(timeoutRef: { current: number | null }) {
   timeoutRef.current = null;
 }
 
-type PonchoCardStackEntryRole = 'active' | 'cycling' | 'discarding' | 'next' | 'row';
+type PonchoCardStackEntryRole = 'active' | 'cycling' | 'next' | 'row';
 
 type PonchoCardStackEntryModel = {
   card: DrifCardConfig;
@@ -243,18 +241,16 @@ function clampCardStackRowSlotIndex(rowSlot: number) {
 function cardStackEntryRoleState(entry: PonchoCardStackEntryModel) {
   const isActiveEntry = entry.role === 'active';
   const isCyclingEntry = entry.role === 'cycling';
-  const isDiscardingEntry = entry.role === 'discarding';
   const isNextEntry = entry.role === 'next';
   const isRowEntry = entry.role === 'row';
   return {
     isActiveEntry,
     isCyclingEntry,
-    isDiscardingEntry,
     isNextEntry,
     isRowEntry,
-    interactiveEntry: isActiveEntry || isCyclingEntry || isDiscardingEntry || isRowEntry,
+    interactiveEntry: !isNextEntry,
     rowSlotIndex: isRowEntry ? clampCardStackRowSlotIndex(entry.rowSlot ?? entry.index) : 0,
-    stackDepth: isNextEntry || isCyclingEntry || isRowEntry ? clampCardStackDepth(entry.depth) : 0,
+    stackDepth: isActiveEntry ? 0 : clampCardStackDepth(entry.depth),
   };
 }
 
@@ -288,15 +284,6 @@ function cardStackEntryClassName(
     isRowEntry && rowTransitioning ? 'wip-reveal__card-item--row-spreading' : '',
     (isActiveEntry || isRowEntry) && cardInteractive ? 'wip-reveal__card-item--interactive' : '',
     isActiveEntry && cardLocked ? 'wip-reveal__card-item--locked' : '',
-  ].filter(Boolean).join(' ');
-}
-
-function cardStackEntryInnerClassName(entry: PonchoCardStackEntryModel) {
-  const { isDiscardingEntry, isNextEntry } = cardStackEntryRoleState(entry);
-  return [
-    'wip-reveal__card-stack-entry',
-    isNextEntry ? 'wip-reveal__card-stack-entry--next' : '',
-    isDiscardingEntry ? 'wip-reveal__card-stack-entry--discarding' : '',
   ].filter(Boolean).join(' ');
 }
 
@@ -344,39 +331,6 @@ function buildCyclingCardStackEntries(
     });
   });
   return stackEntries.reverse();
-}
-
-function buildSingleCardStackEntries({
-  activeStackCard,
-  cardStackTransitioning,
-  discardingCardIndex,
-  remainingStackCards,
-  singleActiveCardIndex,
-}: {
-  activeStackCard?: DrifCardConfig;
-  cardStackTransitioning: boolean;
-  discardingCardIndex: number | null;
-  remainingStackCards: readonly DrifCardConfig[];
-  singleActiveCardIndex: number;
-}): PonchoCardStackEntryModel[] {
-  const nextEntries = remainingStackCards
-    .map((remainingCard, remainingIndex) => ({
-      card: remainingCard,
-      index: singleActiveCardIndex + remainingIndex + 1,
-      role: 'next' as PonchoCardStackEntryRole,
-      depth: remainingIndex + 1,
-    }))
-    .reverse();
-  if (!activeStackCard) return cardStackTransitioning ? nextEntries : [];
-  return [
-    ...(cardStackTransitioning ? nextEntries : []),
-    {
-      card: activeStackCard,
-      index: singleActiveCardIndex,
-      role: discardingCardIndex === singleActiveCardIndex ? 'discarding' : 'active',
-      depth: 0,
-    },
-  ];
 }
 
 function usePonchoDrifellaCardStackAssets({
@@ -452,7 +406,6 @@ function PonchoRevealCardStackEntry({
   const {
     isActiveEntry,
     isCyclingEntry,
-    isDiscardingEntry,
     isRowEntry,
     interactiveEntry,
   } = cardStackEntryRoleState(entry);
@@ -483,18 +436,16 @@ function PonchoRevealCardStackEntry({
       onClick={interactiveEntry ? onCardClick : undefined}
       onAnimationEnd={handleMotionAnimationEnd}
     >
-      <div className={cardStackEntryInnerClassName(entry)}>
-        <div className="reveal-overlay__media-float">
-          <WipInteractiveCard
-            card={card}
-            interactive={interactiveEntry && cardInteractive}
-            onImageReadyChange={isActiveEntry && trackImageReady ? handleImageReadyChange : undefined}
-            wakeOnInteractiveUnlock={false}
-            interactionMode={isCyclingEntry || isDiscardingEntry ? 'settling' : 'normal'}
-            ariaLabel={cardLabel}
-            imageAlt={cardLabel}
-          />
-        </div>
+      <div className="reveal-overlay__media-float">
+        <WipInteractiveCard
+          card={card}
+          interactive={interactiveEntry && cardInteractive}
+          onImageReadyChange={isActiveEntry && trackImageReady ? handleImageReadyChange : undefined}
+          wakeOnInteractiveUnlock={false}
+          interactionMode={isCyclingEntry ? 'settling' : 'normal'}
+          ariaLabel={cardLabel}
+          imageAlt={cardLabel}
+        />
       </div>
     </div>
   );
@@ -537,7 +488,7 @@ export function PonchoRevealOverlay({
   const discardAnimationReportedRef = useRef(false);
   const packDiscardFallbackTimeoutRef = useRef<number | null>(null);
   const cardStackAdvanceLockedRef = useRef(false);
-  const cardStackMotionFallbackTimeoutRef = useRef<number | null>(null);
+  const cardStackCycleFallbackTimeoutRef = useRef<number | null>(null);
   const cardStackCycleRestackTimeoutRef = useRef<number | null>(null);
   const cardStackCycleSettleTimeoutRef = useRef<number | null>(null);
   const cardStackRowFallbackTimeoutRef = useRef<number | null>(null);
@@ -553,9 +504,7 @@ export function PonchoRevealOverlay({
   const stackCardsKey = useMemo(() => stackCards.map(cardStackKeyForCard).join('|'), [stackCards]);
   const initialCardStackOrder = useMemo(() => stackCards.map((_card, index) => index), [stackCardsKey]);
   const [hasCommittedBoxVisual, setHasCommittedBoxVisual] = useState(false);
-  const [singleActiveCardIndex, setSingleActiveCardIndex] = useState(0);
   const [cardStackOrder, setCardStackOrder] = useState<number[]>(() => initialCardStackOrder);
-  const [cardStackDiscard, setCardStackDiscard] = useState<number | null>(null);
   const [cardStackCycle, setCardStackCycle] = useState<number | null>(null);
   const [cardStackCycleRestacked, setCardStackCycleRestacked] = useState<number | null>(null);
   const [cardStackCycleSettled, setCardStackCycleSettled] = useState<number | null>(null);
@@ -573,18 +522,9 @@ export function PonchoRevealOverlay({
     if (orderedIndexes.length !== stackCards.length) return initialCardStackOrder;
     return orderedIndexes;
   }, [cardStackOrder, initialCardStackOrder, stackCards.length]);
-  const activeCardIndex = stackRevealEnabled
-    ? (normalizedCardStackOrder[0] ?? 0)
-    : singleActiveCardIndex;
+  const activeCardIndex = normalizedCardStackOrder[0] ?? 0;
   const activeStackCard = stackCards[activeCardIndex];
   const activeStackCardKey = activeStackCard ? cardStackKeyForCard(activeStackCard, activeCardIndex) : '';
-  const nextStackCard = stackRevealEnabled
-    ? stackCards[normalizedCardStackOrder[1] ?? -1]
-    : stackCards[singleActiveCardIndex + 1];
-  const remainingStackCards = useMemo(
-    () => stackCards.slice(singleActiveCardIndex + 1),
-    [singleActiveCardIndex, stackCards],
-  );
   const cardAssetsReady = usePonchoDrifellaCardAssetsReady({
     active,
     card: activeStackCard,
@@ -593,52 +533,25 @@ export function PonchoRevealOverlay({
     releaseOnCleanup: false,
   });
   const playerCardReady = cardReady && Boolean(activeStackCard);
-  const discardingCardIndex = cardStackDiscard;
-  const cyclingCardIndex = cardStackCycle;
-  const cardStackCycling = cardStackCycle !== null;
+  const cyclingCardIndex = stackRevealEnabled ? cardStackCycle : null;
   const cardStackRowVisible = stackRevealEnabled && cardStackViewMode === 'row';
   const cardStackRowTransitioning = cardStackRowVisible && !cardStackRowTransitionComplete;
-  const cardStackTransitioning = cardStackDiscard !== null || cardStackCycling || cardStackRowTransitioning;
+  const cardStackTransitioning = cyclingCardIndex !== null || cardStackRowTransitioning;
   const cardStackFixedLayerMounted = stackRevealEnabled && Boolean(activeStackCard) && playerState.cardVisible;
   const cardStackFixedLayerReady = cardStackFixedLayerMounted && packDiscardAnimationComplete;
   const cardStackFixedLayerVisible = cardStackFixedLayerReady && !closing;
-  const activeCardIsLastRevealedCard = stackCards.length > 0 && activeCardIndex >= stackCards.length - 1;
   const activeStackCardReady = Boolean(
     activeStackCardKey &&
       cardAssetsReady &&
       arePonchoDrifellaCardAssetsReady(activeStackCard, imageCache) &&
       (readyCardKey === activeStackCardKey || fallbackReadyCardKey === activeStackCardKey),
   );
-  const cardStackReadyForAction =
-    playerState.cardInteractive &&
-    activeStackCardReady &&
-    packDiscardAnimationComplete &&
-    !cardStackTransitioning &&
-    !closing;
-  const finalCardReadyForDismiss =
-    playerState.cardInteractive &&
-    activeStackCardReady &&
-    packDiscardAnimationComplete &&
-    activeCardIsLastRevealedCard;
-  const cardStackCanAdvance =
-    !stackRevealEnabled &&
-    cardStackReadyForAction &&
-    Boolean(nextStackCard) &&
-    !activeCardIsLastRevealedCard;
-  const cardStackCanCycle =
-    stackRevealEnabled &&
-    cardStackViewMode === 'stack' &&
-    cardStackReadyForAction &&
-    Boolean(nextStackCard) &&
-    !activeCardIsLastRevealedCard;
-  const cardStackCanSpreadToRow =
-    stackRevealEnabled &&
-    cardStackViewMode === 'stack' &&
-    cardStackReadyForAction &&
-    activeCardIsLastRevealedCard;
+  const cardReadyForAction = playerState.cardInteractive && activeStackCardReady && packDiscardAnimationComplete;
+  const canActivateStack = stackRevealEnabled && !cardStackRowVisible && cardReadyForAction &&
+    cyclingCardIndex === null && !closing && !suspended;
   const cardStackDismissReady = stackRevealEnabled
-    ? Boolean(cardStackRowVisible && cardStackRowTransitionComplete && !closing)
-    : Boolean(finalCardReadyForDismiss && !cardStackTransitioning);
+    ? cardStackRowVisible && cardStackRowTransitionComplete && !closing
+    : cardReadyForAction;
   usePonchoDrifellaCardStackAssets({
     active,
     activeCardIndex,
@@ -691,8 +604,8 @@ export function PonchoRevealOverlay({
     clearWindowTimeoutRef(packDiscardFallbackTimeoutRef);
   }, []);
 
-  const clearCardStackMotionFallbackTimeout = useCallback(() => {
-    clearWindowTimeoutRef(cardStackMotionFallbackTimeoutRef);
+  const clearCardStackCycleFallbackTimeout = useCallback(() => {
+    clearWindowTimeoutRef(cardStackCycleFallbackTimeoutRef);
   }, []);
 
   const clearCardStackCycleRestackTimeout = useCallback(() => {
@@ -708,18 +621,17 @@ export function PonchoRevealOverlay({
   }, []);
 
   const clearCardStackTransitionState = useCallback(() => {
-    clearCardStackMotionFallbackTimeout();
+    clearCardStackCycleFallbackTimeout();
     clearCardStackCycleRestackTimeout();
     clearCardStackCycleSettleTimeout();
     clearCardStackRowFallbackTimeout();
-    setCardStackDiscard(null);
     setCardStackCycle(null);
     setCardStackCycleRestacked(null);
     setCardStackCycleSettled(null);
   }, [
     clearCardStackCycleRestackTimeout,
     clearCardStackCycleSettleTimeout,
-    clearCardStackMotionFallbackTimeout,
+    clearCardStackCycleFallbackTimeout,
     clearCardStackRowFallbackTimeout,
   ]);
 
@@ -741,40 +653,9 @@ export function PonchoRevealOverlay({
     setPackDiscardAnimationComplete(false);
   }, [active, clearPackDiscardFallbackTimeout, playerState.revealComplete]);
 
-  const finishCardStackDiscard = useCallback(
-    (discardedIndex: number) => {
-      clearCardStackMotionFallbackTimeout();
-      cardStackAdvanceLockedRef.current = false;
-      setSingleActiveCardIndex((currentIndex) => Math.max(currentIndex, discardedIndex + 1));
-      setCardStackDiscard((currentDiscard) => (currentDiscard === discardedIndex ? null : currentDiscard));
-    },
-    [clearCardStackMotionFallbackTimeout],
-  );
-
-  const startCardStackDiscard = useCallback(
-    (discardedIndex: number) => {
-      if (cardStackAdvanceLockedRef.current) return true;
-      cardStackAdvanceLockedRef.current = true;
-      clearCardStackTransitionState();
-      setCardStackViewMode('stack');
-      setCardStackRowTransitionComplete(false);
-      setCardStackDiscard(discardedIndex);
-      if (typeof window === 'undefined') {
-        finishCardStackDiscard(discardedIndex);
-        return true;
-      }
-      cardStackMotionFallbackTimeoutRef.current = window.setTimeout(() => {
-        cardStackMotionFallbackTimeoutRef.current = null;
-        finishCardStackDiscard(discardedIndex);
-      }, PONCHO_REVEAL_CARD_STACK_DISCARD_FALLBACK_MS);
-      return true;
-    },
-    [clearCardStackTransitionState, finishCardStackDiscard],
-  );
-
   const finishCardStackCycle = useCallback(
     (cycledIndex: number) => {
-      clearCardStackMotionFallbackTimeout();
+      clearCardStackCycleFallbackTimeout();
       clearCardStackCycleRestackTimeout();
       clearCardStackCycleSettleTimeout();
       cardStackAdvanceLockedRef.current = false;
@@ -795,7 +676,7 @@ export function PonchoRevealOverlay({
     [
       clearCardStackCycleRestackTimeout,
       clearCardStackCycleSettleTimeout,
-      clearCardStackMotionFallbackTimeout,
+      clearCardStackCycleFallbackTimeout,
     ],
   );
 
@@ -808,35 +689,21 @@ export function PonchoRevealOverlay({
   );
 
   const startCardStackCycle = useCallback(() => {
-    if (!cardStackCanCycle) return false;
-    if (cardStackAdvanceLockedRef.current) return true;
     const cycledIndex = activeCardIndex;
-    cardStackAdvanceLockedRef.current = true;
-    clearCardStackTransitionState();
-    setCardStackViewMode('stack');
-    setCardStackRowTransitionComplete(false);
     setCardStackCycle(cycledIndex);
-    setCardStackCycleRestacked(null);
     if (typeof window === 'undefined') {
       finishCardStackCycle(cycledIndex);
-      return true;
+      return;
     }
     cardStackCycleRestackTimeoutRef.current = window.setTimeout(() => {
       cardStackCycleRestackTimeoutRef.current = null;
       startCardStackCycleReturn(cycledIndex);
     }, PONCHO_REVEAL_CARD_STACK_CYCLE_OUT_DURATION_MS);
-    cardStackMotionFallbackTimeoutRef.current = window.setTimeout(() => {
-      cardStackMotionFallbackTimeoutRef.current = null;
+    cardStackCycleFallbackTimeoutRef.current = window.setTimeout(() => {
+      cardStackCycleFallbackTimeoutRef.current = null;
       finishCardStackCycle(cycledIndex);
     }, PONCHO_REVEAL_CARD_STACK_CYCLE_FALLBACK_MS);
-    return true;
-  }, [
-    activeCardIndex,
-    cardStackCanCycle,
-    clearCardStackTransitionState,
-    finishCardStackCycle,
-    startCardStackCycleReturn,
-  ]);
+  }, [activeCardIndex, finishCardStackCycle, startCardStackCycleReturn]);
 
   const completeCardStackRowTransition = useCallback(() => {
     if (!stackRevealEnabled) return;
@@ -846,60 +713,34 @@ export function PonchoRevealOverlay({
   }, [clearCardStackRowFallbackTimeout, stackRevealEnabled]);
 
   const spreadCardStackToRow = useCallback(() => {
-    if (!cardStackCanSpreadToRow) return false;
-    if (cardStackAdvanceLockedRef.current) return true;
-    cardStackAdvanceLockedRef.current = true;
-    clearCardStackTransitionState();
     setCardStackViewMode('row');
-    setCardStackRowTransitionComplete(false);
     if (typeof window === 'undefined') {
       completeCardStackRowTransition();
-      return true;
+      return;
     }
     cardStackRowFallbackTimeoutRef.current = window.setTimeout(() => {
       cardStackRowFallbackTimeoutRef.current = null;
       completeCardStackRowTransition();
     }, PONCHO_REVEAL_CARD_ROW_FALLBACK_MS);
-    return true;
-  }, [
-    cardStackCanSpreadToRow,
-    clearCardStackTransitionState,
-    completeCardStackRowTransition,
-  ]);
-
-  const advanceCardStack = useCallback(() => {
-    if (!cardStackCanAdvance) return false;
-    return startCardStackDiscard(activeCardIndex);
-  }, [activeCardIndex, cardStackCanAdvance, startCardStackDiscard]);
+  }, [completeCardStackRowTransition]);
 
   useEffect(() => {
     cardImageReadyRef.current = false;
     cardStackAdvanceLockedRef.current = false;
     discardAnimationReportedRef.current = false;
     clearPackDiscardFallbackTimeout();
-    clearCardStackMotionFallbackTimeout();
-    clearCardStackCycleRestackTimeout();
-    clearCardStackCycleSettleTimeout();
-    clearCardStackRowFallbackTimeout();
+    clearCardStackTransitionState();
     clearActiveCardReadyFallbackTimeout();
     setReadyCardKey('');
     setFallbackReadyCardKey('');
-    setSingleActiveCardIndex(0);
     setCardStackOrder(initialCardStackOrder);
-    setCardStackDiscard(null);
-    setCardStackCycle(null);
-    setCardStackCycleRestacked(null);
-    setCardStackCycleSettled(null);
     setCardStackViewMode('stack');
     setCardStackRowTransitionComplete(false);
     setPackDiscardAnimationComplete(false);
   }, [
     active,
     clearActiveCardReadyFallbackTimeout,
-    clearCardStackCycleRestackTimeout,
-    clearCardStackCycleSettleTimeout,
-    clearCardStackMotionFallbackTimeout,
-    clearCardStackRowFallbackTimeout,
+    clearCardStackTransitionState,
     clearPackDiscardFallbackTimeout,
     initialCardStackOrder,
     resetKey,
@@ -980,7 +821,7 @@ export function PonchoRevealOverlay({
   useEffect(() => {
     return () => {
       clearPackDiscardFallbackTimeout();
-      clearCardStackMotionFallbackTimeout();
+      clearCardStackCycleFallbackTimeout();
       clearCardStackCycleRestackTimeout();
       clearCardStackCycleSettleTimeout();
       clearCardStackRowFallbackTimeout();
@@ -991,7 +832,7 @@ export function PonchoRevealOverlay({
     clearActiveCardReadyFallbackTimeout,
     clearCardStackCycleRestackTimeout,
     clearCardStackCycleSettleTimeout,
-    clearCardStackMotionFallbackTimeout,
+    clearCardStackCycleFallbackTimeout,
     clearCardStackRowFallbackTimeout,
     clearPackDiscardFallbackTimeout,
     onDismissReadyChange,
@@ -1134,26 +975,17 @@ export function PonchoRevealOverlay({
         completeCardStackRowTransition();
         return;
       }
+      if (cyclingCardIndex !== cardIndex) return;
       if (evt.animationName === PONCHO_REVEAL_CARD_CYCLE_OUT_ANIMATION) {
-        if (cyclingCardIndex !== cardIndex) return;
         startCardStackCycleReturn(cardIndex);
-        return;
-      }
-      if (evt.animationName === PONCHO_REVEAL_CARD_CYCLE_IN_ANIMATION) {
-        if (cyclingCardIndex !== cardIndex) return;
+      } else if (evt.animationName === PONCHO_REVEAL_CARD_CYCLE_IN_ANIMATION) {
         finishCardStackCycle(cardIndex);
-        return;
       }
-      if (evt.animationName !== PONCHO_REVEAL_CARD_DISCARD_ANIMATION) return;
-      if (discardingCardIndex !== cardIndex) return;
-      finishCardStackDiscard(cardIndex);
     },
     [
       completeCardStackRowTransition,
       cyclingCardIndex,
-      discardingCardIndex,
       finishCardStackCycle,
-      finishCardStackDiscard,
       startCardStackCycleReturn,
       stackCards.length,
     ],
@@ -1171,50 +1003,31 @@ export function PonchoRevealOverlay({
   };
 
   const handleOverlayClick = useCallback(() => {
-    if (suspended) return;
-    if (stackRevealEnabled) {
-      if (cardStackRowVisible && cardStackRowTransitionComplete) {
-        onDismiss?.();
-      }
-      return;
-    }
-    if (advanceCardStack()) return;
+    if (suspended || (stackRevealEnabled && !cardStackDismissReady)) return;
     onDismiss?.();
-  }, [
-    advanceCardStack,
-    cardStackRowTransitionComplete,
-    cardStackRowVisible,
-    onDismiss,
-    stackRevealEnabled,
-    suspended,
-  ]);
+  }, [cardStackDismissReady, onDismiss, stackRevealEnabled, suspended]);
 
   const activateCardStack = useCallback(() => {
-    if (suspended) return;
-    if (stackRevealEnabled) {
-      if (cardStackRowVisible) return;
-      if (cardStackCanCycle && !cardStackAdvanceLockedRef.current) {
-        onPlayCardSwipe?.();
-      }
-      if (startCardStackCycle()) return;
-      if (cardStackCanSpreadToRow && !cardStackAdvanceLockedRef.current) {
-        onPlayCardSpread?.();
-      }
+    if (!canActivateStack || cardStackAdvanceLockedRef.current) return;
+    cardStackAdvanceLockedRef.current = true;
+    clearCardStackTransitionState();
+    setCardStackRowTransitionComplete(false);
+    if (activeCardIndex === stackCards.length - 1) {
+      onPlayCardSpread?.();
       spreadCardStackToRow();
-      return;
+    } else {
+      onPlayCardSwipe?.();
+      startCardStackCycle();
     }
-    if (advanceCardStack()) return;
   }, [
-    advanceCardStack,
-    cardStackCanCycle,
-    cardStackCanSpreadToRow,
-    cardStackRowVisible,
+    activeCardIndex,
+    canActivateStack,
+    clearCardStackTransitionState,
     onPlayCardSpread,
     onPlayCardSwipe,
     spreadCardStackToRow,
-    stackRevealEnabled,
+    stackCards.length,
     startCardStackCycle,
-    suspended,
   ]);
 
   const handleCardClick = useCallback((evt: SyntheticEvent) => {
@@ -1311,32 +1124,12 @@ export function PonchoRevealOverlay({
     };
   }, []);
 
-  const cardStackEntries = useMemo<PonchoCardStackEntryModel[]>(() => {
-    if (stackRevealEnabled) {
-      if (cardStackViewMode === 'row') {
-        return buildRowCardStackEntries(stackCards, normalizedCardStackOrder);
-      }
-      return buildCyclingCardStackEntries(stackCards, normalizedCardStackOrder, cyclingCardIndex);
-    }
-    return buildSingleCardStackEntries({
-      activeStackCard,
-      cardStackTransitioning,
-      discardingCardIndex,
-      remainingStackCards,
-      singleActiveCardIndex,
-    });
-  }, [
-    activeStackCard,
-    cardStackTransitioning,
-    cardStackViewMode,
-    cyclingCardIndex,
-    discardingCardIndex,
-    normalizedCardStackOrder,
-    remainingStackCards,
-    singleActiveCardIndex,
-    stackCards,
-    stackRevealEnabled,
-  ]);
+  const cardStackEntries = useMemo(
+    () => cardStackRowVisible
+      ? buildRowCardStackEntries(stackCards, normalizedCardStackOrder)
+      : buildCyclingCardStackEntries(stackCards, normalizedCardStackOrder, cyclingCardIndex),
+    [cardStackRowVisible, cyclingCardIndex, normalizedCardStackOrder, stackCards],
+  );
   const renderCardStackEntry = (
     entry: PonchoCardStackEntryModel,
     {

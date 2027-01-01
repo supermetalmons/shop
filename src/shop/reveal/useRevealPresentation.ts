@@ -12,7 +12,6 @@ import {
 import { clearCardModelUrl } from '../../lib/clearCardModels';
 import { getMiNotePackPreviewOriginRect, getMiNotePackPreviewRect } from '../../lib/miNotePackPreviewLayout';
 import packRenderSetups from '../../lib/miNotePackRenderSetups.json';
-import { resolveRevealFrameSrc } from '../../lib/revealFrameSequence';
 import {
   PONCHO_DRIFELLA_REVEAL_ROW_SLOT_COUNT,
   getRevealOverlayViewport as getOverlayViewport,
@@ -37,9 +36,8 @@ export function useRevealPresentation({ options, assets, revealOverlay, revealOv
   const {
     usesInteractiveCardPackRevealForDropId, usesClearCard3dRevealForDropId, usesMiNotePack3dRevealForDropId,
     revealMediaStartForDropId, playRevealSoundForDropId, preloadRevealVideos,
-    boxImageForDropId, revealFrameSequenceForDropId, revealMediaBaseForDropId,
+    revealMediaBaseForDropId,
   } = assets;
-  const revealFrameSequence = revealFrameSequenceForDropId(revealOverlay?.dropId || routeDrop?.dropId);
   const revealMediaBase = revealMediaBaseForDropId(revealOverlay?.dropId || routeDrop?.dropId);
   const revealOverlayUsesPonchoViewer = revealOverlay?.viewerMode === 'poncho-card';
   const revealOverlayClearCardViewerMode: 'card' | 'pack' | undefined =
@@ -241,14 +239,6 @@ export function useRevealPresentation({ options, assets, revealOverlay, revealOv
     if (revealOverlayContent.figures.revealPresentation !== 'videos') return;
     preloadRevealVideos(revealMediaIds, revealOverlay?.dropId || routeDrop?.dropId);
   }, [preloadRevealVideos, revealMediaIds, revealOverlay?.dropId, revealOverlayContent.figures.revealPresentation, routeDrop?.dropId]);
-  const animatedRevealFrameSrc =
-    revealOverlay && revealOverlay.frame && revealOverlayContent.reveal.mode === 'animated' && revealFrameSequence
-      ? resolveRevealFrameSrc(revealFrameSequence, revealOverlay.frame)
-      : undefined;
-  const revealBoxFrameSrc =
-    revealOverlay && !revealOverlayCanRenderInteractiveCardPack && revealOverlay.frame
-      ? animatedRevealFrameSrc || revealOverlay.image || boxImageForDropId(revealOverlay.dropId)
-      : undefined;
 
   return {
     revealOverlayUsesPonchoViewer,
@@ -269,7 +259,6 @@ export function useRevealPresentation({ options, assets, revealOverlay, revealOv
     revealOverlayStage,
     revealMediaItems,
     revealMediaStyle,
-    revealBoxFrameSrc,
     revealMediaBase,
   };
 }

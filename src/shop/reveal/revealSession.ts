@@ -39,6 +39,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
   let mounted = true;
   let generation = 0;
   let state: State = { view: null, startOpenLoading: null, request: null };
+  let shopSnapshot = state;
   let pendingOpening: Opening | null = null;
   let deferred: Array<DeferredOverlayAction & { owner: string | undefined }> = [];
   let complete = false;
@@ -46,8 +47,14 @@ export function createRevealSession(initial: RevealSessionOptions) {
   let lockedUntil = 0;
   const listeners = new Set<() => void>();
 
-  function publish(next: Partial<State>) {
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+
+  function publish(next: Partial<State>, frameOnly = false) {
     state = { ...state, ...next };
+    if (!frameOnly) shopSnapshot = state;
     for (const listener of listeners) listener();
   }
 
@@ -81,7 +88,11 @@ export function createRevealSession(initial: RevealSessionOptions) {
     if (!state.view || state.view.generation !== key) return;
     const view = transitionOverlay(state.view, event);
     if (view === state.view) return;
-    if (view && view.stage !== 'closing') return publish({ view });
+    if (view && view.stage !== 'closing') {
+      const frameOnly = event.type === 'tick' && view.overlay.phase === state.view.overlay.phase &&
+        view.overlay.autoOpening === state.view.overlay.autoOpening;
+      return publish({ view }, frameOnly);
+    }
     state.request?.controller.abort();
     pendingOpening?.settle(false);
     if (!view) {
@@ -152,6 +163,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
     generation++;
     cancelOperations();
     state = { view: null, startOpenLoading: null, request: null };
+    shopSnapshot = state;
     deferred = [];
   }
 
@@ -249,6 +261,19 @@ export function createRevealSession(initial: RevealSessionOptions) {
 
   function forPresentation(key: number) {
     return {
+      playback: {
+        subscribe,
+        getSnapshot: () => state.view?.generation === key ? state.view.overlay.frame : 0,
+        tick() {
+          if (!isCurrent(key) || !state.view) return;
+          const { dropId } = state.view.overlay;
+          transition(key, {
+            type: 'tick',
+            frameCount: options.assets.revealFrameCountForDropId(dropId),
+            mediaStart: options.assets.revealMediaStartForDropId(dropId),
+          });
+        },
+      },
       isCurrentPresentation: () => state.view !== null && isCurrent(key),
       beginRevealAttempt(boxAssetId: string, dropId: string, mode: DropRevealMode) {
         const { assets } = options;
@@ -298,12 +323,8 @@ export function createRevealSession(initial: RevealSessionOptions) {
   }
 
   return {
-    sync, dispose, transition, forPresentation, flush,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    getSnapshot: () => state,
+    sync, dispose, transition, forPresentation, flush, subscribe,
+    getShopSnapshot: () => shopSnapshot,
     onEscape: () => dismissWhenReady(generation, true),
     commands: {
       getSessionGeneration: () => generation,

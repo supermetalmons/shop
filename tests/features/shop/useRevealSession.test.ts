@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
+import { createElement } from 'react';
+import { resolveDropContent } from '../../../src/lib/dropContent.ts';
+import type { DropRevealFrameSourceSequence } from '../../../src/config/dropsExtraContent.ts';
 import type { InventoryItem, PendingOpenBox } from '../../../src/types.ts';
 import type { RevealOverlayState, ViewerOverlayInput } from '../../../src/shop/reveal/types.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
 setupFrontendDom();
 
-const { act, cleanup, renderHook } = await import('@testing-library/react');
+const { act, cleanup, render, renderHook } = await import('@testing-library/react');
+const { RevealFrame } = await import('../../../src/shop/reveal/DefaultRevealOverlay.tsx');
 const { useRevealSession } = await import('../../../src/shop/reveal/useRevealSession.ts');
 
 type Options = Parameters<typeof useRevealSession>[0];
@@ -561,12 +565,35 @@ function pressEscape() {
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
 }
 
+function mountPlayback(sequence: DropRevealFrameSourceSequence) {
+  const initial = options();
+  initial.assets.dropRevealIsAnimated = () => true;
+  initial.assets.revealFrameCountForDropId = () => sequence.frameCount;
+  initial.assets.revealMediaStartForDropId = () => sequence.mediaStart;
+  initial.assets.revealClickMaxForDropId = () => sequence.clickMax;
+  initial.assets.revealAutoplayStartForDropId = () => sequence.autoplayStart;
+  let current!: ReturnType<typeof useRevealSession>;
+  let renders = 0;
+  function Shop() {
+    current = useRevealSession(initial);
+    renders++;
+    return current.revealOverlay && createElement(RevealFrame, { reveal: current, sequence });
+  }
+  const { container, unmount } = render(createElement(Shop));
+  return {
+    get current() { return current; },
+    get renders() { return renders; },
+    get image() { return container.querySelector('img')?.src; },
+    unmount,
+  };
+}
+
 for (const tap of ['box', 'outside']) {
   test(`${tap} taps start autoplay after results arrive and reveal media at frame seven`, () => {
     const clock = scheduler();
-    const initial = options();
-    initial.assets.dropRevealIsAnimated = () => true;
-    const { result } = renderHook(useRevealSession, { initialProps: initial });
+    const result = mountPlayback({
+      baseUrl: 'https://example.test/frames/', ext: 'webp', frameCount: 10, clickMax: 5, autoplayStart: 6, mediaStart: 7,
+    });
     const advance = () => { result.current.beginRevealAttempt('box-a', 'drop-a', 'animated'); };
     act(() => result.current.presentRevealOverlay(overlay({ frame: 4 })));
     act(clock.flushFrame);
@@ -581,7 +608,8 @@ for (const tap of ['box', 'outside']) {
     act(tap === 'box' ? advance : result.current.dismissRevealWhenReady);
     assert.equal(result.current.revealOverlay?.autoOpening, true);
     for (let frame = tap === 'box' ? 6 : 5; frame <= 10; frame++) {
-      assert.equal(result.current.revealOverlay?.frame, frame);
+      assert.equal(result.image, `https://example.test/frames/${frame}.webp`);
+      assert.equal(result.current.getCurrentOverlay()?.frame, frame);
       assert.equal(result.current.revealOverlay?.phase, frame < 7 ? 'ready' : 'revealed');
       if (frame < 10) act(() => clock.fireTimer(30));
     }
@@ -589,6 +617,68 @@ for (const tap of ['box', 'outside']) {
     assert.equal(clock.timers.size, 0);
   });
 }
+
+test('Little Swag Boxes autoplay renders each image while the shop updates only at reveal and completion', () => {
+  const clock = scheduler();
+  const sequence = resolveDropContent('little_swag_boxes').reveal.frameSequence!;
+  const result = mountPlayback(sequence);
+  act(() => result.current.presentRevealOverlay(overlay({
+    dropId: 'little_swag_boxes', frame: sequence.clickMax, revealedIds: [1],
+  })));
+  act(clock.flushFrame);
+  act(clock.flushFrame);
+  act(() => result.current.beginRevealAttempt('box-a', 'little_swag_boxes', 'animated'));
+  const start = result.renders;
+  for (let frame = sequence.autoplayStart + 1; frame <= sequence.frameCount; frame++) {
+    act(() => clock.fireTimer(30));
+    assert.ok(result.image?.endsWith(`/${frame}.webp`));
+    assert.equal(result.renders - start, Number(frame >= sequence.mediaStart) + Number(frame === sequence.frameCount));
+  }
+  assert.equal(clock.timers.size, 0);
+});
+
+test('resizing a playing reveal preserves the current image and its next tick', () => {
+  const clock = scheduler();
+  const result = mountPlayback(resolveDropContent('little_swag_boxes').reveal.frameSequence!);
+  act(() => result.current.presentRevealOverlay(overlay({ autoOpening: true, revealedIds: [1] })));
+  act(clock.flushFrame);
+  act(clock.flushFrame);
+  act(() => clock.fireTimer(30));
+  const before = result.current.revealOverlay?.targetRect;
+  const timers = [...clock.timers.keys()];
+  act(() => window.dispatchEvent(new window.Event('resize')));
+  act(clock.flushFrame);
+  assert.notDeepEqual(result.current.revealOverlay?.targetRect, before);
+  assert.ok(result.image?.endsWith('/2.webp'));
+  assert.deepEqual([...clock.timers.keys()], timers);
+  act(() => clock.fireTimer(30));
+  assert.ok(result.image?.endsWith('/3.webp'));
+});
+
+test('closing cancels autoplay and a late timer cannot advance a replacement for the same box', () => {
+  const clock = scheduler();
+  const result = mountPlayback(resolveDropContent('little_swag_boxes').reveal.frameSequence!);
+  const open = () => {
+    act(() => result.current.presentRevealOverlay(overlay({ autoOpening: true, revealedIds: [1] })));
+    act(clock.flushFrame);
+    act(clock.flushFrame);
+  };
+  open();
+  act(() => clock.fireTimer(30));
+  const timer = [...clock.timers.values()].find(value => value.delay === 30)!;
+  act(pressEscape);
+  assert.equal(result.current.revealOverlayClosing, true);
+  assert.ok(result.image?.endsWith('/2.webp'));
+  assert.deepEqual([...clock.timers.values()].map(value => value.delay), [380]);
+  act(() => clock.fireTimer(380));
+  open();
+  act(timer.callback);
+  assert.ok(result.image?.endsWith('/1.webp'));
+  act(() => clock.fireTimer(30));
+  assert.ok(result.image?.endsWith('/2.webp'));
+  result.unmount();
+  assert.equal(clock.timers.size, 0);
+});
 
 test('Escape bypasses the outside tap lock unless the wallet or transfer dialog is open', () => {
   scheduler();

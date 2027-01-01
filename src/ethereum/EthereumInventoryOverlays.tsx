@@ -4,7 +4,7 @@ import { BackgroundBlurPortal } from '../components/BackgroundBlurLayer';
 import { MediaWithFallback } from '../components/MediaWithFallback';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { MediaViewerOverlay } from '../shop/reveal/MediaViewerOverlay';
-import { RevealOverlayShell } from '../shop/reveal/RevealOverlayShell';
+import { RevealBoxImage, RevealOverlayShell } from '../shop/reveal/RevealOverlayShell';
 import { EthereumArtworkMedia } from './EthereumArtworkMedia';
 import { ethereumHtmlArtworkUrl } from './artworkMedia';
 import { ethereumRevealTiles } from './revealLayout';
@@ -46,7 +46,7 @@ export function EthereumInventoryOverlays({ presentation, suspended = false }: {
     {overlay && item && !suspended ? overlay.mode === 'viewer' ?
       <ArtworkViewer key={item.id} item={item} active={overlay.active} closing={overlay.closing} suspended={suspended}
         style={style} onDismiss={close} onTransitionEnd={transitionEnd} /> :
-      <RevealOverlayShell name={item.name} imageSrc={ethereumInventoryView(item).image}
+      <RevealOverlayShell name={item.name} image={<RevealBoxImage name={item.name} src={ethereumInventoryView(item).image} />}
         stage={overlay.results.length ? 'revealed' : 'ready'} active={overlay.active} closing={overlay.closing}
         suspended={suspended} style={style} className="reveal-overlay--dense-results"
         busy={overlay.attempted && !overlay.results.length} disabled={overlay.closing || overlay.results.length > 0}

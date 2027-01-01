@@ -4,7 +4,7 @@ import { ModalFocusScope } from '../../components/ModalFocusScope';
 
 type RevealOverlayShellProps = {
   name: string;
-  imageSrc?: string;
+  image: ReactNode;
   stage: string;
   active: boolean;
   closing: boolean;
@@ -20,7 +20,13 @@ type RevealOverlayShellProps = {
   children?: ReactNode;
 };
 
-export function RevealOverlayShell({ name, imageSrc, stage, active, closing, suspended, style, className = '',
+export function RevealBoxImage({ name, src }: { name: string; src?: string }) {
+  return <MediaWithFallback imageSources={src ? [src] : []}
+    imageProps={{ alt: name, className: 'reveal-overlay__image', draggable: false }}
+    renderPlaceholder={hidden => <div className="reveal-overlay__image reveal-overlay__image--placeholder" hidden={hidden} aria-hidden="true" />} />;
+}
+
+export function RevealOverlayShell({ name, image, stage, active, closing, suspended, style, className = '',
   busy, disabled, showOutcome, onDismiss, onReveal, onTransitionEnd, children }: RevealOverlayShellProps) {
   return <ModalFocusScope
     ariaLabel={`${name} unboxing`}
@@ -38,9 +44,7 @@ export function RevealOverlayShell({ name, imageSrc, stage, active, closing, sus
       <button type="button" className="reveal-overlay__box" aria-label={`Reveal ${name}`}
         aria-busy={busy} aria-disabled={disabled}
         onClick={event => { event.stopPropagation(); if (!disabled && !suspended) onReveal(); }}>
-        <MediaWithFallback imageSources={imageSrc ? [imageSrc] : []}
-          imageProps={{ alt: name, className: 'reveal-overlay__image', draggable: false }}
-          renderPlaceholder={hidden => <div className="reveal-overlay__image reveal-overlay__image--placeholder" hidden={hidden} aria-hidden="true" />} />
+        {image}
       </button>
     </div>
   </ModalFocusScope>;

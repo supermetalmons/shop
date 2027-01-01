@@ -488,6 +488,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     openReceiptImageViewerGroup,
     openReceiptImageViewer,
     openItemViewer,
+    playback: session.playback,
     presentation,
     boxImageForDropId: assets.boxImageForDropId,
     assets,

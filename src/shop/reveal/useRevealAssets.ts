@@ -164,13 +164,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     },
     [getDropContent],
   );
-  const revealFrameSequenceForDropId = useCallback(
-    (dropId?: string) => {
-      const content = getDropContent(dropId);
-      return content.reveal.frameSequence;
-    },
-    [getDropContent],
-  );
   const revealMediaBaseForDropId = useCallback(
     (dropId?: string): string | undefined => {
       const content = getDropContent(dropId);
@@ -183,14 +176,14 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
       if (typeof window === 'undefined') return;
       if (usesInteractiveCardPackRevealForDropId(dropId)) return;
       preloadRevealFrames(
-        revealFrameSequenceForDropId(dropId),
+        getDropContent(dropId).reveal.frameSequence,
         preloadedBoxFramesRef.current,
         boxFramePreloadImagesRef.current,
         fromFrame,
         toFrame,
       );
     },
-    [revealFrameSequenceForDropId, usesInteractiveCardPackRevealForDropId],
+    [getDropContent, usesInteractiveCardPackRevealForDropId],
   );
 
   const ensureVideoPreloadRoot = useCallback(() => {
@@ -437,7 +430,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     revealSoundUrlsForDropId,
     boxImageForDropId,
     boxAspectRatioForDropId,
-    revealFrameSequenceForDropId,
     revealMediaBaseForDropId,
     preloadBoxFrames,
     preloadRevealVideos,

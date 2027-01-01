@@ -11,15 +11,13 @@ import type { ViewerOverlayInput } from './types';
 
 export function useRevealSession(options: RevealSessionOptions) {
   const [session] = useState(() => createRevealSession(options));
-  const { view, startOpenLoading, request } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { view, startOpenLoading, request } = useSyncExternalStore(session.subscribe, session.getShopSnapshot, session.getShopSnapshot);
   useLayoutEffect(() => { session.sync(options); });
   useLayoutEffect(() => session.dispose, [session]);
   useEffect(session.flush, [session, options.owner, options.suspended]);
 
   const { assets, walletModalVisible, receiptTransferOpen } = options;
-  const {
-    revealRendererForDropId, boxAspectRatioForDropId, revealFrameCountForDropId, revealMediaStartForDropId,
-  } = assets;
+  const { revealRendererForDropId, boxAspectRatioForDropId } = assets;
   const revealOverlay = view?.overlay ?? null;
   const revealOverlayClosing = view?.stage === 'closing';
   const revealOverlayCloseMode = view?.stage === 'closing' ? view.mode : 'return';
@@ -51,15 +49,6 @@ export function useRevealSession(options: RevealSessionOptions) {
     });
     return () => cancelAnimationFrame(frame);
   }, [session, key, view?.stage, finalizeRevealOverlayDismissal]);
-
-  useEffect(() => {
-    if (!revealOverlay?.autoOpening || revealOverlayClosing) return;
-    const { dropId } = revealOverlay;
-    const frameCount = revealFrameCountForDropId(dropId);
-    const mediaStart = revealMediaStartForDropId(dropId);
-    const timeout = window.setTimeout(() => session.transition(key, { type: 'tick', frameCount, mediaStart }), 30);
-    return () => window.clearTimeout(timeout);
-  }, [session, key, revealOverlay, revealOverlayClosing, revealFrameCountForDropId, revealMediaStartForDropId]);
 
   const freezePage = Boolean(revealOverlay && !revealOverlay.viewerMode &&
     (assets.usesClearCard3dRevealForDropId(revealOverlay.dropId) || usesMiNotePack3dRevealFlow(revealRendererForDropId(revealOverlay.dropId))));
