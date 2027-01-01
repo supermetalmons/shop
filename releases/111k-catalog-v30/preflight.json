@@ -1,0 +1,76 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-mifella-v30-20270101",
+  "definitionSha256": "2897fd44c70b5dede4a1d7d73e887f421d85af887e0347baf772e0ace44446c8",
+  "packageSha256": "8787a85043bc012b46a398d6a011041545f15e5f822861aef5d63b9cf9ea4b87",
+  "sourceSha256": "9a1fdfbda9db3d0735f1f9c0bf7b4bc2e683a3ab03109e4b646ba6e0cec7fa55",
+  "predecessor": {
+    "catalogVersion": "111k-v29",
+    "manifestSha256": "173b8908bbf62bd594768c2c916ed14ddd4ad9e8d7f18c7411b542c2a9dcd5b9"
+  },
+  "target": {
+    "catalogVersion": "111k-v30",
+    "manifestSha256": "7e66a754b99a668260d14dba407cdf8394d6e590529a38166146cc2dbf2868d5"
+  },
+  "preassignedCount": 12,
+  "totalCount": 12,
+  "ordinaryCount": 0,
+  "readyCount": 12,
+  "futureCount": 0,
+  "originalRevision": 72,
+  "sourceCatalogRevision": 22,
+  "observationUntilMs": 1798778304732,
+  "collectionBlocksFileSha256": "67b6596e1438a37c26e141cf6d6fe20939fc131a3530d0881e0371448e677bb9",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "2820d2dfb080a143a498d73636b06f62865bcb102723db1489ffdd010fe0774f",
+      "families": [
+        "paintings"
+      ],
+      "rows": 166772
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "2897fd44c70b5dede4a1d7d73e887f421d85af887e0347baf772e0ace44446c8",
+    "checkedAt": "2027-01-01T04:20:21.911Z",
+    "traitSources": 12,
+    "mediaObjects": 12
+  },
+  "applyMedia": {
+    "definitionSha256": "2897fd44c70b5dede4a1d7d73e887f421d85af887e0347baf772e0ace44446c8",
+    "checkedAt": "2027-01-01T04:20:49.268Z",
+    "traitSources": 12,
+    "mediaObjects": 12
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 12,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "png": 12
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "untitled test from mifella studios",
+        "added": 12,
+        "credits": [
+          {
+            "artists": [
+              "mifella"
+            ],
+            "count": 12
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "85c9ba15194a142bb39d1ccf34465f7a27be457f8da5f68b498bca9a1d4406f1"
+  }
+}

@@ -734,5 +734,37 @@
         "pool": "quota-2"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-mifella-v30-20270101",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "9a1fdfbda9db3d0735f1f9c0bf7b4bc2e683a3ab03109e4b646ba6e0cec7fa55",
+    "predecessor": {
+      "catalogVersion": "111k-v29",
+      "manifestSha256": "173b8908bbf62bd594768c2c916ed14ddd4ad9e8d7f18c7411b542c2a9dcd5b9"
+    },
+    "target": {
+      "catalogVersion": "111k-v30",
+      "manifestSha256": "7e66a754b99a668260d14dba407cdf8394d6e590529a38166146cc2dbf2868d5"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "1bafdb4750361fb90aace0285c9db0724b9bdf167e503aa0c1ca4699c946a33b",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "untitled test from mifella studios",
+        "firstId": 97781,
+        "lastId": 97792,
+        "ownerCount": 12,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]
