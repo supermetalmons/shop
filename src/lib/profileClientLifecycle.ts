@@ -96,7 +96,7 @@ export type OwnerRecoveryKey = {
   key: string;
 };
 
-export function stripeRecoveryKeyForResolvedSessions(
+function stripeRecoveryKeyForResolvedSessions(
   authSubject: string | null | undefined,
   sessionIds: readonly string[],
 ): string {

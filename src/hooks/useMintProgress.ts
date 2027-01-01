@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useCallback, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Connection } from '@solana/web3.js';
 import { fetchMintStatsFromProgram } from '../lib/boxMinter';
 import { MintStats } from '../types';
@@ -21,8 +22,11 @@ export function useMintProgress(
     | null,
   enabled = true,
 ) {
-  return useQuery<MintStats>({
-    queryKey: ['mint-stats', dropConfig?.dropId || 'none'],
+  const client = useQueryClient();
+  const dropId = dropConfig?.dropId || 'none';
+  const queryKey = useMemo(() => ['mint-stats', dropId] as const, [dropId]);
+  const { data } = useQuery<MintStats>({
+    queryKey,
     queryFn: () => {
       if (!connection || !dropConfig) {
         throw new Error('Mint progress requires an explicit drop');
@@ -32,4 +36,10 @@ export function useMintProgress(
     refetchInterval: enabled ? 30_000 : false,
     enabled: enabled && Boolean(connection && dropConfig),
   });
+  const refetch = useCallback(() => {
+    const target = { queryKey, exact: true };
+    void client.cancelQueries(target);
+    return client.invalidateQueries(target, { cancelRefetch: false });
+  }, [client, queryKey]);
+  return { data, refetch };
 }

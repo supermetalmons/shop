@@ -10,7 +10,7 @@ import { buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from
 import { stripeCheckoutSessionOrderHash } from '../src/stripeCheckout/contract.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
 import { dmxAllocationOrderId, type DmxStripeAllocationInput } from '../src/dmxStripeAllocation.ts';
-import { dmxCheckoutsQuery } from '../src/commerceQueries.ts';
+import { dmxCheckoutsQuery, dmxShipmentHistoryPageQuery } from '../src/commerceQueries.ts';
 import { commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
 import { handleDmxStripeHistory } from '../src/dmxStripeHistory.ts';
 import { handleDmxStripeOrders } from '../src/dmxStripeOrders.ts';
@@ -89,7 +89,7 @@ function fixture(context: TestContext) {
     assert.equal(result.metrics.upstreamCalls, 0);
     return result.response.json() as Promise<DmxShipmentPage>;
   };
-  return { env, repository, dependencies, checkout, delivery, history, providerOverrides, providerCalls, previewCalls, d1Calls };
+  return { env, harness, repository, dependencies, checkout, delivery, history, providerOverrides, providerCalls, previewCalls, d1Calls };
 }
 
 test('DMX customer order states expose only the owning anonymous session and safe shipment summary', async context => {
@@ -138,7 +138,7 @@ test('DMX checkout reads keep processing state separate from payment metadata an
   f.delivery({ deliveryId: 41 });
   f.delivery({ deliveryId: 42 });
   const [record] = await f.repository.stripeCheckouts.getDmxCheckouts({
-    dropId: DMX_STRIPE_DROP_ID, owner: createStripeCheckoutIdentity(SUBJECT).owner, sessionIds: [SESSION], history: false,
+    dropId: DMX_STRIPE_DROP_ID, owner: createStripeCheckoutIdentity(SUBJECT).owner, sessionIds: [SESSION],
   });
   assert.ok(record);
   assert.equal(record.state.documentVersion, 7);
@@ -159,7 +159,22 @@ test('DMX conflict detection uses the shipment index for both buyer and checkout
   assert.doesNotMatch(plan, /SCAN commerce_documents/);
 });
 
-test('DMX history batches the whole page and only returns confirmed shipments', async context => {
+test('DMX history uses the shipment and document indexes for the first and following pages', context => {
+  const { database } = createCommerceD1Harness();
+  context.after(() => database.close());
+  const owner = createStripeCheckoutIdentity(SUBJECT).owner;
+  const cursor = { version: 1 as const, owner, sortAtMs: 100, documentPath: commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, '7').path };
+  for (const startAfter of [undefined, cursor]) {
+    const query = dmxShipmentHistoryPageQuery({ owner, dropId: DMX_STRIPE_DROP_ID, limit: 50, startAfter });
+    const plan = database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.bindings).map(row => row.detail).join('\n');
+    assert.match(plan, /SEARCH .* USING INDEX commerce_delivery_orders_shipment_cursor \(owner=\?/);
+    assert.match(plan, /SEARCH .* USING INDEX commerce_delivery_orders_shipment_session \(owner=\? AND <expr>=\?\)/);
+    assert.equal(plan.match(/SEARCH commerce_documents .*\(document_path=\?\)/g)?.length, 2);
+    assert.doesNotMatch(plan, /SCAN commerce_documents|USE TEMP B-TREE/);
+  }
+});
+
+test('DMX history reads a whole page in one batch and only returns confirmed shipments', async context => {
   const f = fixture(context);
   const sessions = Array.from({ length: 29 }, (_, index) => `cs_test_history_${index}`);
   for (const [index, sessionId] of sessions.entries()) {
@@ -176,7 +191,7 @@ test('DMX history batches the whole page and only returns confirmed shipments', 
   f.checkout();
   f.delivery();
   const page = await f.history();
-  assert.deepEqual(f.d1Calls, ['batch', 'batch', 'batch']);
+  assert.deepEqual(f.d1Calls, ['batch']);
   assert.equal(page.nextCursor, null);
   assert.deepEqual(page.orders.map(row => row.deliveryId), sessions.map((_, i) => 100 + i).reverse());
   for (const row of page.orders) assert.deepEqual(row.orderRevision, { checkout: 5, delivery: 3 });
@@ -198,6 +213,31 @@ test('history and checkout agree on tracking revisions even when timestamps tie'
   }
   assert.deepEqual(f.providerCalls, []);
   assert.deepEqual(f.previewCalls, []);
+});
+
+test('DMX history keeps page order and revisions together across a concurrent delivery correction', async context => {
+  const f = fixture(context);
+  const fulfilled = { status: 'fulfilled', paymentStatus: 'paid' };
+  f.checkout({ ...fulfilled, deliveryId: 41 }, SESSION, 7);
+  f.delivery({ deliveryId: 41 }, 3);
+  f.checkout({ ...fulfilled, deliveryId: 42 }, 'cs_test_neighbor', 4);
+  f.delivery({ deliveryId: 42, stripeCheckoutSessionId: 'cs_test_neighbor' }, 2);
+  const batch = f.env.COMMERCE_DB.batch.bind(f.env.COMMERCE_DB);
+  let corrected = false;
+  context.mock.method(f.env.COMMERCE_DB, 'batch', async (statements: D1PreparedStatement[]) => {
+    const results = await batch(statements);
+    results[1].results.reverse();
+    if (!corrected) {
+      corrected = true;
+      f.checkout({ ...fulfilled, deliveryId: 43 }, SESSION, 8);
+      f.delivery({ deliveryId: 43 }, 1);
+    }
+    return results;
+  });
+  const revisions = async () => (await f.history()).orders.map(order => [order.deliveryId, order.orderRevision]);
+  assert.deepEqual(await revisions(), [[42, { checkout: 4, delivery: 2 }], [41, { checkout: 7, delivery: 3 }]]);
+  assert.deepEqual(await revisions(), [[43, { checkout: 8, delivery: 1 }], [42, { checkout: 4, delivery: 2 }]]);
+  assert.deepEqual(f.d1Calls, ['batch', 'batch']);
 });
 
 test('a broken checkout link withdraws a previously confirmed history row until the replacement arrives', async context => {
@@ -339,24 +379,43 @@ test('malformed checkout rows are isolated in history without losing adjacent or
   }
 });
 
+test('a malformed checkout cannot link a delivery from another drop or break the rest of the page', async context => {
+  const f = fixture(context);
+  for (const deliveryId of [41, 42]) {
+    const sessionId = 'cs_test_valid_' + deliveryId;
+    f.checkout({ status: 'fulfilled', deliveryId }, sessionId);
+    f.delivery({ deliveryId, stripeCheckoutSessionId: sessionId });
+  }
+  const otherDrop = 'card_nft_2';
+  seedCommerceDocument(f.harness, {
+    key: { ...commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, SESSION), dropId: otherDrop },
+    data: { ...createStripeCheckoutIdentity(SUBJECT), status: 'fulfilled', deliveryId: 43, sessionId: SESSION },
+  });
+  f.delivery({ deliveryId: 43 });
+  f.delivery({ deliveryId: 43 }, 1, otherDrop);
+  const first = await f.history({ limit: 2 });
+  assert.deepEqual(first.orders.map(order => order.deliveryId), [42]);
+  assert.equal(first.disputes, undefined);
+  assert.equal(first.nextCursor?.documentPath, commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, '42').path);
+  const last = await f.history({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(last.orders.map(order => order.deliveryId), [41]);
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual(f.d1Calls, ['batch', 'batch']);
+  const explicit = await handleDmxStripeOrders(request(), f.env, {}, f.dependencies);
+  assert.equal(explicit.response.status, 503);
+});
+
 test('a repository failure cannot turn DMX history into a successful empty page', async context => {
   const f = fixture(context);
   f.checkout({ status: 'fulfilled', paymentStatus: 'paid', deliveryId: 42 });
   f.delivery();
-  const fail = async () => { throw new Error(PRIVATE); };
-  for (const stub of [
-    () => context.mock.method(f.repository.stripeCheckouts, 'getDmxCheckouts', fail),
-    () => context.mock.method(f.repository, 'getMany', fail),
-  ]) {
-    const read = stub();
-    const result = await handleDmxStripeHistory(request({}, 'POST', 'history'), f.env, {}, {
-      verifyIdentity: f.dependencies.verifyIdentity, createRepository: () => f.repository,
-    });
-    assert.equal(read.mock.callCount(), 1);
-    assert.ok(result.response.status >= 500);
-    assert.ok(!(await result.response.text()).includes(PRIVATE));
-    read.mock.restore();
-  }
+  const read = context.mock.method(f.repository, 'queryDmxShipmentHistoryPage', async () => { throw new Error(PRIVATE); });
+  const result = await handleDmxStripeHistory(request({}, 'POST', 'history'), f.env, {}, {
+    verifyIdentity: f.dependencies.verifyIdentity, createRepository: () => f.repository,
+  });
+  assert.equal(read.mock.callCount(), 1);
+  assert.ok(result.response.status >= 500);
+  assert.ok(!(await result.response.text()).includes(PRIVATE));
 });
 
 test('history isolates a missing checkout state row but still requires an authoritative read', async context => {

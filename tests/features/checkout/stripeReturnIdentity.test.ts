@@ -4,7 +4,7 @@ import { createElement, useState, type PropsWithChildren } from 'react';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { mockMethod } from '../../helpers/mockMethod.ts';
 import { deferred, emptyState, readyState, RuntimeHarness, shipment, WALLET_A, WALLET_B, walletState } from '../../helpers/solanaAuth.ts';
-import { completeStripeCheckoutMarker, rememberStripeCheckoutStarted } from '../../../src/lib/stripeCheckoutMarkers.ts';
+import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted } from '../../../src/lib/stripeCheckoutMarkers.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
@@ -12,7 +12,7 @@ const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query
 const { useSolanaAuthWithRuntime } = await import('../../../src/hooks/useSolanaAuth.ts');
 const { browserSolanaAuthRuntime } = await import('../../../src/lib/solanaAuthRuntime.ts');
 const { useStripeCheckoutRecovery } = await import('../../../src/hooks/useStripeCheckoutRecovery.ts');
-const { STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS } = await import('../../../src/hooks/useStripeCheckoutReturn.ts');
+const { STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS } = await import('../../../src/shop/purchase/stripeReturn.ts');
 const { useShopFeedback } = await import('../../../src/shop/ui/useShopFeedback.ts');
 const { anonymousSessionTestHooks, ensureAnonymousSession } = await import('../../../src/lib/anonymousSession.ts');
 
@@ -112,6 +112,56 @@ test('a guest checkout still confirms with an unsigned wallet connected', async 
   assert.equal(result.current.auth.sessionWallet, null);
   assert.equal(result.current.recovery.anonymousHistory.visible, false);
 });
+
+for (const connected of [false, true]) {
+  test(`${connected ? 'disconnecting' : 'connecting'} the restored wallet during a Stripe merge keeps recovery active`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const harness = new RuntimeHarness();
+    harness.uid = buyer;
+    const first = deferred<void>();
+    let merges = 0;
+    let found = false;
+    harness.runtime.reconcileProfileState = async options => {
+      if (!options?.mergeStripeDeliveryOrders) return { mergedStripeDeliveryOrders: 0 };
+      if (++merges === 1) {
+        await first.promise;
+        return { mergedStripeDeliveryOrders: 0 };
+      }
+      found = true;
+      return { mergedStripeDeliveryOrders: 1 };
+    };
+    mockMethod(t, globalThis, 'fetch', async input => {
+      if (String(input) === '/api/auth/anonymous/session') return Response.json(session(buyer));
+      assert.equal(String(input), '/api/profile/shipment-presence');
+      return Response.json({ stripeSessionIds: found ? [sessionId] : [], deliveries: [] });
+    });
+    rememberStripeCheckoutStarted({ sessionId, authSubject: buyer, dropId: 'drop' });
+    window.history.replaceState(null, '', '/?stripe_checkout=success&session_id=' + sessionId);
+    const client = new QueryClient();
+    t.after(() => client.clear());
+    const completed = t.mock.fn();
+    const { result, rerender } = renderHook((isConnected: boolean) => {
+      const connectedWallet = isConnected ? WALLET_A : undefined;
+      const auth = useSolanaAuthWithRuntime(walletState(connectedWallet ?? null), harness.runtime);
+      return useStripeCheckoutRecovery({
+        auth, connectedWallet, dropId: undefined, mintStats: undefined, shouldFetchMintStats: false,
+        refetchStats: async () => undefined, onStatus: () => undefined, onCompleted: completed,
+      });
+    }, {
+      initialProps: connected,
+      wrapper: ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children),
+    });
+    await act(async () => undefined);
+    assert.equal(merges, 1);
+    rerender(!connected);
+    await act(async () => { first.resolve(); });
+    await act(async () => { t.mock.timers.tick(3_000); });
+    assert.equal(merges, 2);
+    assert.equal(completed.mock.callCount(), 1);
+    assert.equal(result.current.recoveredProfile?.owner, WALLET_A);
+    assert.deepEqual(loadStripeCheckoutMarkers(), []);
+  });
+}
 
 for (const reload of [true, false]) {
   const scenario = reload ? 'a reload with a saved marker' : 'cancellation during a markerless return';

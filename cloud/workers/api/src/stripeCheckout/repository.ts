@@ -98,6 +98,32 @@ class StripeCheckoutReader {
 
 type CheckoutQuery = (query: CommerceSqlQuery) => Promise<D1Result<Record<string, unknown>>>;
 
+export type DmxCheckoutSnapshot = StripeCheckoutSnapshot & { conflictingShipments: boolean };
+
+export function parseDmxCheckouts(
+  rows: Record<string, unknown>[],
+  keys: CheckoutKey[],
+  mode: 'orders' | 'history',
+) {
+  const byPath = new Map(keys.map(key => [key.path, key]));
+  const documents = new Map<string, DmxCheckoutSnapshot>();
+  for (const row of rows) {
+    if (row.conflicting_shipments !== 0 && row.conflicting_shipments !== 1) throw unavailableCommerceData();
+    let document;
+    try {
+      document = parseRow(row);
+    } catch (error) {
+      if (mode === 'history' && error instanceof CommerceRepositoryError) continue;
+      throw error;
+    }
+    const key = byPath.get(document.key.path);
+    if (!key && mode === 'history') continue;
+    if (!key || documents.has(key.path)) throw unavailableCommerceData();
+    documents.set(key.path, { ...stripeCheckoutSnapshot(key, document), conflictingShipments: row.conflicting_shipments === 1 });
+  }
+  return keys.map(key => documents.get(key.path) ?? null);
+}
+
 export class StripeCheckoutRepository extends StripeCheckoutReader {
   constructor(load: LoadCheckout, private readonly query: CheckoutQuery) {
     super(load);
@@ -117,29 +143,14 @@ export class StripeCheckoutRepository extends StripeCheckoutReader {
     return stripeCheckoutSnapshot(commerceKeys.stripeCheckout(dropId, document.key.documentId), document);
   }
 
-  async getDmxCheckouts(args: { dropId: string; owner: string; sessionIds: readonly string[]; history: boolean }) {
+  async getDmxCheckouts(args: { dropId: string; owner: string; sessionIds: readonly string[] }) {
     if (!args.sessionIds.length) return [];
     if (args.sessionIds.length > MAX_SHIPMENT_PAGE_LIMIT) throw new CommerceRepositoryError('invalid-argument', 'Too many DMX sessions.');
     const keys = args.sessionIds.map(id => commerceKeys.stripeCheckout(args.dropId, id));
-    const byPath = new Map(keys.map(key => [key.path, key]));
-    const query = dmxCheckoutsQuery(deliveryOwner(args.owner), [...byPath.keys()]);
+    const query = dmxCheckoutsQuery(deliveryOwner(args.owner), keys.map(key => key.path));
     const result = await this.query(query);
     reportInefficientQuery('dmx-checkouts', 'stripe_checkout', result, result.results.length);
-    const documents = new Map<string, StripeCheckoutSnapshot & { conflictingShipments: boolean }>();
-    for (const row of result.results) {
-      if (row.conflicting_shipments !== 0 && row.conflicting_shipments !== 1) throw unavailableCommerceData();
-      let document;
-      try {
-        document = parseRow(row);
-      } catch (error) {
-        if (args.history && error instanceof CommerceRepositoryError) continue;
-        throw error;
-      }
-      const key = byPath.get(document.key.path);
-      if (!key || documents.has(key.path)) throw unavailableCommerceData();
-      documents.set(key.path, { ...stripeCheckoutSnapshot(key, document), conflictingShipments: row.conflicting_shipments === 1 });
-    }
-    return keys.map(key => documents.get(key.path) ?? null);
+    return parseDmxCheckouts(result.results, keys, 'orders');
   }
 }
 

@@ -12,6 +12,8 @@ import { STRIPE_FULFILLMENT_REQUEUE_AFTER_MS } from '../src/stripeCheckoutReconc
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.ts';
+import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
+import { MAX_SHIPMENT_PAGE_LIMIT } from '../../../../shared/shipmentHistory.ts';
 import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.ts';
 import { MAX_FULFILLMENT_ORDER_DROPS } from '../../../../shared/fulfillmentOrdersPagination.ts';
 import {
@@ -1387,6 +1389,38 @@ test('commerce repository reads and transaction guards run through the real D1 r
     observedBatchSizes.length = 0;
     observedPreparedSql.length = 0;
 
+    await context.test('native D1 reads a full DMX page, checkout states and linked deliveries in one guarded batch', async () => {
+      const owner = 'anonymous:dmx-runtime';
+      const dropId = DMX_STRIPE_DROP_ID;
+      const pairs = Array.from({ length: MAX_SHIPMENT_PAGE_LIMIT + 1 }, (_, i): LoadDocument[] => {
+        const deliveryId = 1000 + i;
+        const sessionId = 'cs_test_runtime_' + deliveryId;
+        return [
+          { key: commerceKeys.deliveryOrder(dropId, String(deliveryId)), data: {
+            owner, dropId, deliveryId, stripeCheckoutSessionId: sessionId, status: 'ready_to_ship', createdAt: deliveryId,
+          } },
+          { key: commerceKeys.stripeCheckout(dropId, sessionId), data: { owner, sessionId, deliveryId, status: 'fulfilled' } },
+        ];
+      });
+      for (let i = 0; i < pairs.length; i += 25) {
+        await batchDocuments(env.COMMERCE_DB, insertLoadPage(env.COMMERCE_DB, pairs.slice(i, i + 25).flat()));
+      }
+      observedBatchSizes.length = 0;
+      const args = { owner, dropId, limit: MAX_SHIPMENT_PAGE_LIMIT } as const;
+      const first = await observedRepository.queryDmxShipmentHistoryPage(args);
+      assert.deepEqual(observedBatchSizes, [2]);
+      assert.equal(first.orders.length, args.limit);
+      assert.equal(first.checkouts.length, args.limit);
+      assert.equal(first.deliveries.size, args.limit);
+      assert.equal(first.deliveries.has(pairs[0][0].key.path), false);
+      assert.ok(first.nextCursor);
+      const tail = await observedRepository.queryDmxShipmentHistoryPage({ ...args, startAfter: first.nextCursor });
+      assert.deepEqual(observedBatchSizes, [2, 2]);
+      assert.equal(tail.nextCursor, null);
+      assert.equal(tail.checkouts[0]?.state.status, 'fulfilled');
+      assert.deepEqual([...tail.deliveries.keys()], [pairs[0][0].key.path]);
+    });
+
     await context.test('native D1 counts projected loose and boxed figures in claim order', async () => {
       await batchDocuments(env.COMMERCE_DB, [
         insertDocument(env.COMMERCE_DB, commerceKeys.deliveryOrder(LITTLE_SWAG_BOXES_DROP_ID, '1'), {
@@ -1550,6 +1584,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
 
     for (const read of [
       () => observedRepository.queryShipmentHistoryPage({ owner: 'named-owner', limit: 2 }),
+      () => observedRepository.queryDmxShipmentHistoryPage({ owner: 'anonymous:dmx-runtime', dropId: DMX_STRIPE_DROP_ID, limit: 2 }),
       () => observedRepository.queryFulfillmentOrders({ dropId: 'named-reads', limit: 2 }),
       () => observedRepository.queryFulfillmentOrders({ dropIds: allDrops, includeUndated: true, visibility: 'all', limit: 20 }),
       () => observedRepository.queryManualReviewCheckouts({ dropId: 'named-reads', limit: 26 }),

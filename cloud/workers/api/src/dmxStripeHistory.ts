@@ -1,5 +1,5 @@
 import { profileRoutes } from '../../../../shared/api/profile.js';
-import { dmxStripeNetwork, isDmxStripeSessionId } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
 import { DMX_STRIPE_HISTORY_PATH } from '../../../../shared/ethereum/dmxGuest.js';
 import { stripeCheckoutAnonymousOwnerId } from '../../../../shared/checkoutIdentity.js';
 import { DEFAULT_SHIPMENT_PAGE_LIMIT, isShipmentHistoryCursor } from '../../../../shared/shipmentHistory.js';
@@ -7,7 +7,7 @@ import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { raceReadWithSignal } from './boundedRequest.js';
 import { D1CommerceRepository } from './commerceRepository.js';
 import { ProfileReadError } from './dataAccess.js';
-import { readDmxOrderProjections, type DmxOrderRepository } from './dmxStripeOrderProjection.js';
+import { projectDmxHistory } from './dmxStripeOrderProjection.js';
 import { apiResponse } from './httpResponse.js';
 import { exactKeys, parseShipmentsPage, profileReadFailure, readMethodNotAllowed, readProfileRequestBody,
   type ReadRequestResult } from './profileReadSupport.js';
@@ -16,7 +16,7 @@ import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity, type RequestAuthC
 export { DMX_STRIPE_HISTORY_PATH };
 
 const defaults = {
-  createRepository: (db: D1Database): Pick<D1CommerceRepository, 'queryShipmentHistoryPage'> & DmxOrderRepository => new D1CommerceRepository(db),
+  createRepository: (db: D1Database): Pick<D1CommerceRepository, 'queryDmxShipmentHistoryPage'> => new D1CommerceRepository(db),
   verifyIdentity: verifyDmxGuestRequestIdentity,
   nowMs: Date.now,
   providerFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
@@ -47,24 +47,13 @@ export async function handleDmxStripeHistory(request: Request, env: Pick<Env, 'C
         throw new ProfileReadError('invalid-argument', 400, 'Invalid card shipment cursor.');
       }
       const repository = dependencies.createRepository(env.COMMERCE_DB);
-      const result = await raceReadWithSignal(repository.queryShipmentHistoryPage({
-        owner, dropId, dmxGuest: true,
+      const result = await raceReadWithSignal(repository.queryDmxShipmentHistoryPage({
+        owner, dropId,
         limit: page.limit ?? DEFAULT_SHIPMENT_PAGE_LIMIT, ...(page.cursor ? {startAfter: page.cursor} : {}),
       }), deadline.signal);
-      const rows = result.orders.filter(row => row.dropId === dropId);
-      const sessions = rows.flatMap(({ stripeCheckoutSessionId: id }) => isDmxStripeSessionId(id, chainId) ? [id] : []);
-      const checkouts = await readDmxOrderProjections(repository, network, sessions, identity.authSubject, deadline.signal, 'history');
-      const bySession = new Map(checkouts.map(({ order }) => [order.sessionId, order]));
-      const disputes = checkouts.flatMap(({ order }) => order.assignment === 'disputed'
-        ? [{ sessionId: order.sessionId, revision: order.revision }] : []);
-      const orders = rows.flatMap(row => {
-        if (!row.stripeCheckoutSessionId) return [row];
-        const order = bySession.get(row.stripeCheckoutSessionId);
-        if (order?.assignment !== 'confirmed' || order.delivery?.deliveryId !== row.deliveryId) return [];
-        return [{ ...order.delivery, orderRevision: order.revision }];
-      });
-      return { response: apiResponse(profileRoutes.dmxHistory, { shipmentsPage: page, chainId },
-        { orders, nextCursor: result.nextCursor, ...(disputes.length ? { disputes } : {}) }), metrics, authOutcome: 'accepted' };
+      const history = projectDmxHistory(result, network, identity.authSubject);
+      return { response: apiResponse(profileRoutes.dmxHistory, { shipmentsPage: page, chainId }, history),
+        metrics, authOutcome: 'accepted' };
     } catch (error) { return profileReadFailure(error, request, identity, deadline, metrics); }
   });
 }

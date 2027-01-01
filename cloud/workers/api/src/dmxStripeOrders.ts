@@ -101,7 +101,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         const subject = identity.authSubject;
         assertDmxGuestSubject(request, subject);
         const checkouts = await readDmxOrderProjections(
-          dependencies.createRepository(env.COMMERCE_DB), network, body.sessionIds, subject, deadline.signal, 'orders',
+          dependencies.createRepository(env.COMMERCE_DB), network, body.sessionIds, subject, deadline.signal,
         );
         const pendingPayments = checkouts.flatMap(({ order, fields, status }) => {
           if (order.state !== 'awaiting_payment') return [];

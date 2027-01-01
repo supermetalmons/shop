@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSuccessHud } from '../../components/SuccessHud';
-import type { StripeCheckoutStatusHandler } from '../../hooks/useStripeCheckoutReturn';
+import type { StripeCheckoutStatusHandler } from '../purchase/stripeReturn';
 import { subscribeBrowserRefreshEvents } from '../../lib/browserRefreshEvents';
 import { TOAST_FADE_MS, TOAST_VISIBLE_MS } from './feedback';
 

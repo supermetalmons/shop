@@ -90,8 +90,7 @@ function shipment(sessionId: string): DeliveryOrderSummary {
   return { dropId: DROP, deliveryId: 1, status: 'processing', items: [], stripeCheckoutSessionId: sessionId };
 }
 
-function queryHarness() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+function queryHarness(client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })) {
   clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(
     QueryClientProvider,
@@ -247,6 +246,39 @@ test('an invalid return leaves a markerless guest order polling without replacin
   await tick(120_001);
   assert.equal(onCompleted.mock.callCount(), 0);
   assert.equal(onStatus.mock.callCount(), noticeCount);
+});
+
+test('a markerless return keeps polling an earlier guest checkout after its completion write fails', async t => {
+  const { tick, flushQueries } = guestPollingClock(t);
+  checkout('cs_guest', false);
+  const earlier = shipment('cs_guest');
+  const later = { ...shipment('cs_next'), deliveryId: 2 };
+  const ready: DeliveryOrderSummary[] = [];
+  const { initial, onCompleted, lookups } = guestReturn(t,
+    () => Response.json({ stripeSessionIds: ready.map(order => order.stripeCheckoutSessionId), deliveries: [] }),
+    () => ready);
+  const write = t.mock.method(dom.window.Storage.prototype, 'setItem', () => {
+    throw new dom.window.DOMException('Storage full', 'QuotaExceededError');
+  }, { times: 1 });
+  const { result } = mount(initial);
+  await flushQueries();
+  assert.match(write.mock.calls[0].arguments[1] ?? '', /"status":"completed"/);
+  assert.equal(onCompleted.mock.callCount(), 0);
+
+  ready.push(later);
+  await act(async () => {
+    dom.window.history.replaceState(null, '', '/?stripe_checkout=success&session_id=cs_next');
+    dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  });
+  await flushQueries();
+  assert.deepEqual(result.current.anonymousHistory.orders, [later]);
+  assert.equal(onCompleted.mock.callCount(), 1);
+  ready.push(earlier);
+  await tick(3_000);
+  await flushQueries();
+  assert.deepEqual(lookups.at(-1), { scope: 'anonymous', stripeSessionIds: ['cs_guest', 'cs_next'], deliveries: [] });
+  assert.deepEqual(result.current.anonymousHistory.orders, [later, earlier]);
+  assert.equal(onCompleted.mock.callCount(), 1);
 });
 
 test('an unsigned connected wallet can verify the active guest return without displaying guest history', async t => {
@@ -898,6 +930,44 @@ function guestPollingClock(t: TestContext) {
 
 function unavailableGuestResponse() {
   return Response.json({ error: { code: 'unavailable', message: 'Temporary failure' } }, { status: 503 });
+}
+
+for (const interruption of ['buyer revalidation', 'an unsigned wallet connection']) {
+  test(`guest history survives ${interruption} and failed refreshes after five minutes`, async t => {
+    const { tick, flushQueries } = guestPollingClock(t);
+    t.mock.method(console, 'error', () => undefined);
+    checkout('cs_guest', false);
+    const order = shipment('cs_guest');
+    let available = true;
+    const { initial, orders, onCompleted } = guestReturn(t,
+      () => Response.json({ stripeSessionIds: ['cs_guest'], deliveries: [] }),
+      () => available ? [order] : unavailableGuestResponse());
+    const { result, rerender } = renderHook(useStripeCheckoutRecovery, {
+      initialProps: initial, wrapper: queryHarness(new QueryClient()).wrapper,
+    });
+    await flushQueries();
+    const first = result.current.anonymousHistory;
+    assert.deepEqual(first.orders, [order]);
+    await tick(305_000);
+    available = false;
+    rerender(interruption === 'buyer revalidation'
+      ? { ...initial, auth: { ...initial.auth, sessionResolution: 'resolving' } }
+      : { ...initial, connectedWallet: WALLET });
+    await flushQueries();
+    assert.equal(result.current.anonymousHistory.visible, false);
+    rerender(initial);
+    await flushQueries();
+    await tick(1_000);
+    await flushQueries();
+    assert.equal(orders.mock.callCount(), 3);
+    assert.equal(onCompleted.mock.callCount(), 1);
+    assert.equal(result.current.anonymousHistory.error?.message, 'Temporary failure');
+    assert.equal(result.current.anonymousHistory.visible, true);
+    assert.deepEqual(result.current.anonymousHistory.orders, [order]);
+    assert.equal(result.current.anonymousHistory.updatedAt, first.updatedAt);
+    rerender({ ...initial, auth: { ...initial.auth, authSubject: 'other-buyer' } });
+    assert.deepEqual(result.current.anonymousHistory.orders, []);
+  });
 }
 
 for (const recovered of [true, false]) {

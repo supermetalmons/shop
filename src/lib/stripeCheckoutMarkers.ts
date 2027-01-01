@@ -161,18 +161,41 @@ export function saveStripeCheckoutMarkers(
   }
 }
 
-export function loadStripeCheckoutMarkers(
-  storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
-): StripeCheckoutMarker[] {
-  if (!storage) return [];
+function readMarkers(storage: StripeCheckoutMarkerStorage | null, retry = true): StripeCheckoutMarker[] | null {
+  if (!storage) return null;
   try {
     storage.removeItem(LEGACY_STRIPE_CHECKOUT_MARKERS_STORAGE_KEY);
     const parsed = parseStripeCheckoutMarkers(storage.getItem(STRIPE_CHECKOUT_MARKERS_STORAGE_KEY));
     if (parsed.needsCleanup) saveStripeCheckoutMarkers(parsed.markers, storage);
     return parsed.markers;
   } catch {
-    return [];
+    return retry ? readMarkers(storage, false) : null;
   }
+}
+
+function markerSnapshot(storage: StripeCheckoutMarkerStorage | null, fallback: StripeCheckoutMarker[]) {
+  const stored = readMarkers(storage);
+  const markers = stored ?? fallback;
+  let restored = false;
+  for (const [index, marker] of (stored ?? []).entries()) {
+    if (marker.status !== 'started' || marker.cancelledAt !== undefined) continue;
+    const previous = fallback.find(entry => isMarkerForSession(entry, marker.sessionId, marker.authSubject));
+    if (previous?.status !== 'completed' || !previous.completedAt || previous.dropId !== marker.dropId) continue;
+    markers[index] = completedStripeCheckoutMarker(marker, previous.completedAt);
+    restored = true;
+  }
+  function commit(next?: StripeCheckoutMarker[]) {
+    if (!next && !restored) return markers;
+    return saveStripeCheckoutMarkers(next ?? markers, stored ? storage : null).markers;
+  }
+  return { markers, commit };
+}
+
+export function loadStripeCheckoutMarkers(
+  storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
+  fallback: StripeCheckoutMarker[] = [],
+): StripeCheckoutMarker[] {
+  return markerSnapshot(storage, fallback).commit();
 }
 
 export function rememberStripeCheckoutStarted(
@@ -185,14 +208,15 @@ export function rememberStripeCheckoutStarted(
     variantRemainingBeforeCheckout?: number;
   },
   storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
+  fallback: StripeCheckoutMarker[] = [],
 ): StripeCheckoutMarker[] {
   const sessionId = normalizedString(marker.sessionId);
   const dropId = normalizedString(marker.dropId).toLowerCase();
   const authSubject = normalizedString(marker.authSubject);
   if (!sessionId || !dropId || !authSubject) {
-    return loadStripeCheckoutMarkers(storage);
+    return loadStripeCheckoutMarkers(storage, fallback);
   }
-  const markers = loadStripeCheckoutMarkers(storage);
+  const { markers, commit } = markerSnapshot(storage, fallback);
   const existing = markers.find((entry) => isMarkerForSession(entry, sessionId, authSubject));
   const operationId = normalizedString(marker.operationId) || existing?.operationId;
   const quantity = normalizePositiveInteger(marker.quantity) || existing?.quantity;
@@ -218,10 +242,7 @@ export function rememberStripeCheckoutStarted(
       ? { variantRemainingBeforeCheckout }
       : {}),
   };
-  return saveStripeCheckoutMarkers(
-    [nextMarker, ...markers.filter((entry) => !isMarkerForSession(entry, sessionId, authSubject))],
-    storage,
-  ).markers;
+  return commit([nextMarker, ...markers.filter((entry) => !isMarkerForSession(entry, sessionId, authSubject))]);
 }
 
 export function completedStripeCheckoutMarker(marker: StripeCheckoutMarker, completedAt: number): StripeCheckoutMarker {
@@ -232,11 +253,12 @@ export function completedStripeCheckoutMarker(marker: StripeCheckoutMarker, comp
 export function completeStripeCheckoutMarker(
   args: { sessionId: string; authSubject: string; completedAt?: number },
   storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
+  fallback: StripeCheckoutMarker[] = [],
 ): { markers: StripeCheckoutMarker[]; completed: boolean } {
   const sessionId = normalizedString(args.sessionId);
   const authSubject = normalizedString(args.authSubject);
-  const markers = loadStripeCheckoutMarkers(storage);
-  if (!sessionId || !authSubject) return { markers, completed: false };
+  const { markers, commit } = markerSnapshot(storage, fallback);
+  if (!sessionId || !authSubject) return { markers: commit(), completed: false };
 
   let completed = false;
   const completedAt = normalizeTimestamp(args.completedAt, Date.now());
@@ -245,18 +267,19 @@ export function completeStripeCheckoutMarker(
     completed = true;
     return completedStripeCheckoutMarker(marker, completedAt);
   });
-  return { markers: completed ? saveStripeCheckoutMarkers(nextMarkers, storage).markers : markers, completed };
+  return { markers: commit(completed ? nextMarkers : undefined), completed };
 }
 
 export function forgetCompletedStripeCheckoutMarkersForAuthSubject(
   args: { authSubject: string | null | undefined; sessionIds: readonly string[] },
   storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
+  fallback: StripeCheckoutMarker[] = [],
 ): { markers: StripeCheckoutMarker[]; removed: boolean; removedSessionIds: string[] } {
   const authSubject = normalizedString(args.authSubject);
   const sessionIds = new Set(args.sessionIds.map(normalizedString).filter(Boolean));
-  const markers = loadStripeCheckoutMarkers(storage);
+  const { markers, commit } = markerSnapshot(storage, fallback);
   if (!authSubject || !sessionIds.size) {
-    return { markers, removed: false, removedSessionIds: [] };
+    return { markers: commit(), removed: false, removedSessionIds: [] };
   }
 
   const removedSessionIds: string[] = [];
@@ -268,13 +291,10 @@ export function forgetCompletedStripeCheckoutMarkersForAuthSubject(
     return false;
   });
 
-  if (!removedSessionIds.length) {
-    return { markers, removed: false, removedSessionIds: [] };
-  }
-
+  const removed = removedSessionIds.length > 0;
   return {
-    markers: saveStripeCheckoutMarkers(nextMarkers, storage).markers,
-    removed: true,
+    markers: commit(removed ? nextMarkers : undefined),
+    removed,
     removedSessionIds,
   };
 }
@@ -400,6 +420,7 @@ export function isStripeCheckoutMintProgressSettled(
 export function completedStripeCheckoutMarkerSummaryForAuthSubject(
   authSubject: string | null | undefined,
   markers: readonly StripeCheckoutMarker[],
+  retired?: ReadonlySet<string>,
 ): { markerKey: string; sessionIds: string[]; latestCompletedAt: number } {
   const subject = normalizedString(authSubject);
   if (!subject) return { markerKey: '', sessionIds: [], latestCompletedAt: 0 };
@@ -407,7 +428,7 @@ export function completedStripeCheckoutMarkerSummaryForAuthSubject(
   const sessionIds: string[] = [];
   let latestCompletedAt = 0;
   markers.forEach((marker) => {
-    if (marker.authSubject !== subject || marker.status !== 'completed') return;
+    if (marker.authSubject !== subject || marker.status !== 'completed' || retired?.has(marker.sessionId)) return;
     sessionIds.push(marker.sessionId);
     latestCompletedAt = Math.max(latestCompletedAt, marker.completedAt || marker.createdAt || 0);
   });

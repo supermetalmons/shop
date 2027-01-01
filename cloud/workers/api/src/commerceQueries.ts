@@ -1,7 +1,7 @@
 import { STRIPE_CHECKOUT_STATUS } from '../../../../shared/stripeCheckoutSession.js';
 import { STRIPE_CHECKOUT_FULFILLMENT_PROCESSOR } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
-import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeNetwork, type DmxStripeDropId } from '../../../../shared/ethereum/dmxStripe.js';
 import type { CommerceTimestamp } from './commerceRepositoryTypes.js';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.js';
 import type { FulfillmentManualReviewCursor } from '../../../../shared/contracts.js';
@@ -123,50 +123,93 @@ export function stripeChargebackMatchedDocumentsQuery(sessionId: string): Commer
   };
 }
 
-export function shipmentHistoryPageQuery(args: {
+export type ShipmentHistoryQueryArgs = {
   owner: string;
   limit: number;
   dropId?: string;
-  dmxGuest?: boolean;
   allowPaused?: boolean;
   startAfter?: ShipmentHistoryCursor;
-}): CommerceSqlQuery {
-  const legacy = args.dmxGuest ? `,
+};
+
+export type DmxHistoryArgs = Omit<ShipmentHistoryQueryArgs, 'allowPaused'> & { dropId: DmxStripeDropId };
+
+const SHIPMENT_ORDER = 'shipment_sort_at_ms DESC, document_path DESC';
+
+function shipmentPage(args: ShipmentHistoryQueryArgs, dmxGuest: boolean): CommerceSqlQuery {
+  const dmxFields = dmxGuest ? `,
+      row_number() OVER (ORDER BY ${SHIPMENT_ORDER}) AS page_position,
       (json_type(document_json, '$.stripeCheckoutSessionId') IS NULL
         AND json_type(document_json, '$.fulfillmentMode') IS NULL
         AND json_type(document_json, '$.dmx') IS NULL
         AND json_type(document_json, '$.offchainOrderHash') IS NULL) AS legacy_dmx_shipment` : '';
   return {
-    sql: `SELECT ${SHIPMENT_COLUMNS}, shipment_sort_at_ms${legacy}
+    sql: `SELECT ${SHIPMENT_COLUMNS}, shipment_sort_at_ms${dmxFields}
       FROM commerce_documents INDEXED BY commerce_delivery_orders_shipment_cursor
       WHERE ${SHIPMENT_PREDICATE} AND owner = ?
         ${args.dropId === undefined ? '' : 'AND drop_id = ?'}
         AND length(CAST(document_path AS BLOB)) <= 512
         AND EXISTS (SELECT 1 FROM commerce_authority_control WHERE singleton = 1 AND authority_state ${args.allowPaused ? "IN ('d1', 'paused')" : "= 'd1'"})
         ${args.startAfter ? 'AND (shipment_sort_at_ms, document_path) < (?, ?)' : ''}
-      ORDER BY shipment_sort_at_ms DESC, document_path DESC LIMIT ?`,
+      ORDER BY ${SHIPMENT_ORDER} LIMIT ?`,
     bindings: [args.owner, ...(args.dropId === undefined ? [] : [args.dropId]),
       ...(args.startAfter ? [args.startAfter.sortAtMs, args.startAfter.documentPath] : []), args.limit],
   };
 }
 
+export function shipmentHistoryPageQuery(args: ShipmentHistoryQueryArgs): CommerceSqlQuery {
+  return shipmentPage(args, false);
+}
+
+function dmxCheckouts(source: 'orders' | 'history') {
+  const selector = source === 'orders' ? 'document_path IN (SELECT value FROM json_each(?))'
+    : `document_path IN (
+        SELECT 'drops/' || drop_id || '/stripeCheckouts/' || json_extract(document_json, '$.stripeCheckoutSessionId')
+        FROM page WHERE page_position <= ? AND json_type(document_json, '$.stripeCheckoutSessionId') = 'text'
+      ) AND document_kind = 'stripe_checkout' AND drop_id = ?
+      AND document_path = 'drops/' || drop_id || '/stripeCheckouts/' || document_id`;
+  return `checkouts AS MATERIALIZED (
+    SELECT ${COMMERCE_DOCUMENT_COLUMNS}, owner
+    FROM commerce_authority_control AS authority
+    CROSS JOIN commerce_documents INDEXED BY sqlite_autoindex_commerce_documents_1
+    WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
+      AND ${selector} AND owner = ?
+  )`;
+}
+
+const DMX_CONFLICTING_SHIPMENTS = `CASE WHEN json_extract(checkout_state_json, '$.status') = 'fulfilled' THEN 0 ELSE EXISTS (
+  SELECT 1 FROM commerce_documents INDEXED BY commerce_delivery_orders_shipment_session
+  WHERE ${SHIPMENT_PREDICATE} AND owner = checkouts.owner AND drop_id = checkouts.drop_id
+    AND json_extract(document_json, '$.stripeCheckoutSessionId') = json_extract(checkouts.document_json, '$.sessionId')
+    AND source = ? AND json_extract(document_json, '$.authSubject') = json_extract(checkouts.document_json, '$.authSubject')
+    AND json_extract(document_json, '$.fulfillmentMode') = json_extract(checkouts.document_json, '$.fulfillmentMode')
+  LIMIT 1 OFFSET 1
+) END AS conflicting_shipments`;
+
 export function dmxCheckoutsQuery(owner: string, paths: readonly string[]): CommerceSqlQuery {
   return {
-    sql: `WITH checkouts AS MATERIALIZED (
-        SELECT ${COMMERCE_DOCUMENT_COLUMNS}, owner
-        FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
-        WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
-          AND document_path IN (SELECT value FROM json_each(?)) AND owner = ?
-      )
-      SELECT checkouts.*, CASE WHEN json_extract(checkout_state_json, '$.status') = 'fulfilled' THEN 0 ELSE EXISTS (
-        SELECT 1 FROM commerce_documents INDEXED BY commerce_delivery_orders_shipment_session
-        WHERE ${SHIPMENT_PREDICATE} AND owner = checkouts.owner AND drop_id = checkouts.drop_id
-          AND json_extract(document_json, '$.stripeCheckoutSessionId') = json_extract(checkouts.document_json, '$.sessionId')
-          AND source = ? AND json_extract(document_json, '$.authSubject') = json_extract(checkouts.document_json, '$.authSubject')
-          AND json_extract(document_json, '$.fulfillmentMode') = json_extract(checkouts.document_json, '$.fulfillmentMode')
-        LIMIT 1 OFFSET 1
-      ) END AS conflicting_shipments FROM checkouts`,
+    sql: `WITH ${dmxCheckouts('orders')}
+      SELECT checkouts.*, ${DMX_CONFLICTING_SHIPMENTS} FROM checkouts`,
     bindings: [JSON.stringify(paths), owner, STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE],
+  };
+}
+
+export function dmxShipmentHistoryPageQuery(args: DmxHistoryArgs): CommerceSqlQuery {
+  const page = shipmentPage({ ...args, limit: args.limit + 1, allowPaused: false }, true);
+  return {
+    sql: `WITH page AS MATERIALIZED (${page.sql}), ${dmxCheckouts('history')}
+      SELECT ${DOCUMENT_COLUMNS}, page_position, shipment_sort_at_ms, legacy_dmx_shipment,
+        NULL AS checkout_state_json, NULL AS checkout_state_mode, NULL AS conflicting_shipments FROM page
+      UNION ALL
+      SELECT ${DOCUMENT_COLUMNS}, NULL, NULL, NULL,
+        checkout_state_json, checkout_state_mode, ${DMX_CONFLICTING_SHIPMENTS} FROM checkouts
+      UNION ALL
+      SELECT ${DOCUMENT_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL FROM commerce_documents
+      WHERE document_path IN (
+        SELECT 'drops/' || drop_id || '/deliveryOrders/' || CAST(json_extract(document_json, '$.deliveryId') AS INTEGER)
+        FROM checkouts WHERE json_extract(checkout_state_json, '$.status') = 'fulfilled'
+          AND json_type(document_json, '$.deliveryId') IN ('integer', 'real')
+      ) AND owner = ?`,
+    bindings: [...page.bindings, args.limit, args.dropId, args.owner, STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE, args.owner],
   };
 }
 

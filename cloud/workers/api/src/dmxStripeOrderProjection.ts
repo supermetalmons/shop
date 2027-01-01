@@ -11,6 +11,7 @@ import { commerceKeys, type CommerceDocumentData, type CommerceDocumentRecord, t
 import { buyerShipmentSummary } from './deliveryOrderSummaries.js';
 import { dmxAllocationOrderId, type DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import { stripeCheckoutSessionOrderHash } from './stripeCheckout/contract.js';
+import type { DmxCheckoutSnapshot } from './stripeCheckout/repository.js';
 import { toMillisMaybe } from './time.js';
 
 type ProjectedOrder = DmxStripeOrderSummary & Required<Pick<DmxStripeOrderSummary, 'assignment' | 'revision'>>;
@@ -62,22 +63,13 @@ export type DmxOrderRepository = Pick<D1CommerceRepository, 'getMany'> & {
   stripeCheckouts: Pick<D1CommerceRepository['stripeCheckouts'], 'getDmxCheckouts'>;
 };
 
-export async function readDmxOrderProjections(
-  repository: DmxOrderRepository,
+function projectCheckouts(
+  records: (DmxCheckoutSnapshot | null)[],
   network: ReturnType<typeof dmxStripeNetwork>,
-  sessionIds: readonly string[],
   subject: string,
-  signal: AbortSignal,
   mode: 'orders' | 'history',
-): Promise<Checkout[]> {
-  signal.throwIfAborted();
-  const ids = [...new Set(sessionIds)];
-  if (!ids.length) return [];
-  const records = await raceReadWithSignal(repository.stripeCheckouts.getDmxCheckouts({
-    dropId: network.dropId, owner: stripeCheckoutAnonymousOwnerId(subject), sessionIds: ids, history: mode === 'history',
-  }), signal);
-  signal.throwIfAborted();
-  const checkouts = records.flatMap((record, index): Checkout[] => {
+): Checkout[] {
+  return records.flatMap((record): Checkout[] => {
     if (!record || record.metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return [];
     const { metadata: fields, state: { status, documentVersion } } = record;
     let owner;
@@ -88,7 +80,7 @@ export async function readDmxOrderProjections(
       throw error;
     }
     if (owner.ownerKind !== 'anonymous' || owner.authSubject !== subject) return [];
-    const sessionId = ids[index];
+    const sessionId = record.key.documentId;
     const dmx = parseDmxStripeIdentity(fields.dmx);
     if (fields.dropId !== network.dropId || fields.sessionId !== sessionId || fields.livemode !== network.livemode ||
       !dmx || dmx.chainId !== network.chainId || dmx.collectionAddress !== network.collectionAddress) {
@@ -111,6 +103,48 @@ export async function readDmxOrderProjections(
     };
     return [{ fields, status, input: { ...dmx, sessionId, quantity }, order }];
   });
+}
+
+export function projectDmxHistory(
+  page: Awaited<ReturnType<D1CommerceRepository['queryDmxShipmentHistoryPage']>>,
+  network: ReturnType<typeof dmxStripeNetwork>,
+  subject: string,
+) {
+  const checkouts = projectCheckouts(page.checkouts, network, subject, 'history');
+  for (const checkout of checkouts) {
+    const { deliveryId } = checkout.fields;
+    if (checkout.status !== 'fulfilled' || !isPositiveSafeInteger(deliveryId)) continue;
+    const key = commerceKeys.deliveryOrder(network.dropId, String(deliveryId));
+    projectDelivery(checkout, page.deliveries.get(key.path) ?? null);
+  }
+  const bySession = new Map(checkouts.map(({ order }) => [order.sessionId, order]));
+  const disputes = checkouts.flatMap(({ order }) => order.assignment === 'disputed'
+    ? [{ sessionId: order.sessionId, revision: order.revision }] : []);
+  const orders = page.orders.flatMap(row => {
+    if (row.dropId !== network.dropId) return [];
+    if (!row.stripeCheckoutSessionId) return [row];
+    const order = bySession.get(row.stripeCheckoutSessionId);
+    if (order?.assignment !== 'confirmed' || order.delivery?.deliveryId !== row.deliveryId) return [];
+    return [{ ...order.delivery, orderRevision: order.revision }];
+  });
+  return { orders, nextCursor: page.nextCursor, ...(disputes.length ? { disputes } : {}) };
+}
+
+export async function readDmxOrderProjections(
+  repository: DmxOrderRepository,
+  network: ReturnType<typeof dmxStripeNetwork>,
+  sessionIds: readonly string[],
+  subject: string,
+  signal: AbortSignal,
+): Promise<Checkout[]> {
+  signal.throwIfAborted();
+  const ids = [...new Set(sessionIds)];
+  if (!ids.length) return [];
+  const records = await raceReadWithSignal(repository.stripeCheckouts.getDmxCheckouts({
+    dropId: network.dropId, owner: stripeCheckoutAnonymousOwnerId(subject), sessionIds: ids,
+  }), signal);
+  signal.throwIfAborted();
+  const checkouts = projectCheckouts(records, network, subject, 'orders');
   const fulfilled = checkouts.filter(({ status, fields }) => status === 'fulfilled' && isPositiveSafeInteger(fields.deliveryId));
   if (fulfilled.length) {
     const deliveries = await raceReadWithSignal(repository.getMany(

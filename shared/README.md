@@ -79,7 +79,11 @@ quantity, card sequence and any stored allocation proof before returning them.
 If the delivery has an `offchainOrderHash`, it must match the Stripe session
 and payment mode.
 Explicit lookups can also query Stripe or return a provisional allocation.
-History reads use only Commerce, with at most three batches per page.
+History reads use one guarded Commerce batch per page. The shipment cursor
+advances over the original page before filtering. The query checks that each
+checkout's document path, ID and drop agree before following its delivery link.
+Both records come from the same snapshot, even when the delivery is on another
+page. The extra row used to detect another page does not request a checkout.
 
 Compare `revision.checkout` first, then positive `revision.delivery` values
 within that checkout version. A dispute with delivery version zero withdraws

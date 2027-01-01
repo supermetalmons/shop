@@ -1,7 +1,6 @@
 import type { DeliveryOrderSummary, GetProfileStateResponse, Profile } from '../types';
 import { deliveryOrderSummaryEqual, deliveryOrderSummarySortAt } from '../../shared/deliveryOrderSummary.js';
 import type { ShipmentHistoryCursor } from '../../shared/shipmentHistory';
-import type { StripeCheckoutProfileRecoveryStatus } from './stripeCheckoutRecovery';
 
 export type ProfileSnapshotState = {
   profile: Profile | null;
@@ -74,8 +73,6 @@ export function mergeProfileState<T extends ProfileSnapshotState>(
 
 export type OwnProfileShipmentsEmptyState = 'loading' | 'error' | 'checking' | 'empty';
 
-export type StripeProfileRecoveryStatus = StripeCheckoutProfileRecoveryStatus;
-
 export function ownProfileShipmentsEmptyState(args: {
   ready: boolean;
   error: string | null;
@@ -85,16 +82,6 @@ export function ownProfileShipmentsEmptyState(args: {
   if (!args.ready) return 'loading';
   if (args.checkoutRecoveryPending) return 'checking';
   return 'empty';
-}
-
-export function stripeProfileRecoveryAfterRefresh(
-  current: StripeProfileRecoveryStatus | null,
-  recoveryKey: string,
-  expectedSessionsPresent: boolean,
-): StripeProfileRecoveryStatus | null {
-  if (!expectedSessionsPresent) return current;
-  if (current?.key === recoveryKey && current.phase === 'recovered') return current;
-  return { key: recoveryKey, phase: 'recovered' };
 }
 
 export function authSubjectChangeInvalidatesSession(args: {

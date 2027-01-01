@@ -2,11 +2,6 @@ function normalizedString(value: string | null | undefined): string {
   return String(value || '').trim();
 }
 
-export type StripeCheckoutProfileRecoveryStatus = {
-  key: string;
-  phase: 'pending' | 'recovered' | 'fallback';
-};
-
 export function resolveStripeCheckoutDataOwner(
   connectedWallet: string | null | undefined,
   authenticatedWallet: string | null | undefined,

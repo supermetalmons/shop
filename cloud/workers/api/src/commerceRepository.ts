@@ -24,6 +24,7 @@ import {
   deliveryRecoveryStateQuery,
   deliveryRecoveryPageQuery,
   type DeliveryRecoveryPageQuery,
+  dmxShipmentHistoryPageQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
   fulfillmentFigureInputsQuery,
@@ -36,8 +37,10 @@ import {
   shipmentHistoryPageQuery,
   shipmentPresenceQuery,
   type CommerceSqlQuery,
+  type DmxHistoryArgs,
   type FulfillmentOrdersQueryArgs,
   type ManualReviewCheckoutsQueryArgs,
+  type ShipmentHistoryQueryArgs,
 } from './commerceQueries.js';
 import {
   commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
@@ -47,14 +50,12 @@ import {
   validateNotificationDueCursor, validateStripeCheckoutRequeueCursor, type NotificationDueCursor,
   type ReadyNotificationCandidate, type StripeCheckoutRequeueCandidate, type StripeCheckoutRequeueCursor, type StripeTerminalNotificationCandidate,
 } from './commerceDiscoveryCandidates.js';
+import { parseDmxHistory, parseShipmentPage, validateShipmentPage } from './commerceShipmentHistory.js';
 import { deliveryOrderSummaryFromDocument } from './deliveryOrderSummaries.js';
 import type { WalletDeliveryRecoveryState } from '../../../../shared/contracts.js';
 import {
-  MAX_SHIPMENT_PAGE_LIMIT,
   MAX_SHIPMENT_PRESENCE_SELECTORS,
-  isShipmentHistoryCursor,
   type ShipmentHistoryPage,
-  type ShipmentHistoryCursor,
   type ShipmentPresenceRequest,
   type ShipmentPresenceResponse,
 } from '../../../../shared/shipmentHistory.js';
@@ -178,37 +179,20 @@ export class D1CommerceRepository {
     });
   }
 
-  async queryShipmentHistoryPage(args: {
-    owner: string; limit: number; dropId?: string; dmxGuest?: boolean; allowPaused?: boolean; startAfter?: ShipmentHistoryCursor;
-  }): Promise<ShipmentHistoryPage> {
-    const owner = deliveryOwner(args.owner);
-    const limit = positiveQueryLimit(args.limit);
-    if (limit > MAX_SHIPMENT_PAGE_LIMIT ||
-      (args.dropId !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.dropId)) ||
-      (args.startAfter !== undefined && (!isShipmentHistoryCursor(args.startAfter, owner) ||
-        (args.dropId !== undefined && args.startAfter.documentPath.split('/')[1] !== args.dropId)))) {
-      throw new CommerceRepositoryError('invalid-argument', 'Invalid shipment pagination.');
-    }
-    const query = shipmentHistoryPageQuery({ ...args, owner, limit: limit + 1 });
+  async queryShipmentHistoryPage(args: ShipmentHistoryQueryArgs): Promise<ShipmentHistoryPage> {
+    validateShipmentPage(args);
+    const query = shipmentHistoryPageQuery({ ...args, limit: args.limit + 1 });
     const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), args.allowPaused);
-    const page = result.results.slice(0, limit);
-    const documents = page.map(parseRow);
-    const last = page.at(-1);
-    if (last && (typeof last.shipment_sort_at_ms !== 'number' || !Number.isFinite(last.shipment_sort_at_ms))) {
-      throw unavailableCommerceData();
-    }
     reportInefficientQuery('shipment-history-page', 'delivery_order', result, result.results.length);
-    return {
-      orders: documents.flatMap((document, index) => {
-        const summary = deliveryOrderSummaryFromDocument(document);
-        if (args.dmxGuest && !summary?.stripeCheckoutSessionId && page[index].legacy_dmx_shipment !== 1) return [];
-        return summary ? [summary] : [];
-      }),
-      nextCursor: result.results.length > limit && last ? {
-        version: 1, owner, sortAtMs: last.shipment_sort_at_ms as number,
-        documentPath: documents[documents.length - 1]!.key.path,
-      } : null,
-    };
+    return parseShipmentPage(result.results, args);
+  }
+
+  async queryDmxShipmentHistoryPage(args: DmxHistoryArgs) {
+    validateShipmentPage(args);
+    const query = dmxShipmentHistoryPageQuery(args);
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
+    reportInefficientQuery('dmx-shipment-history-page', 'delivery_order', result, result.results.length);
+    return parseDmxHistory(result.results, args);
   }
 
   async queryShipmentPresence(args: Pick<ShipmentPresenceRequest, 'stripeSessionIds' | 'deliveries'> & { owner: string }): Promise<ShipmentPresenceResponse> {

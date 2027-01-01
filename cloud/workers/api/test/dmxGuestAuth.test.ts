@@ -197,9 +197,7 @@ test('guest shipment history pages only its own DMX orders and rejects other sco
   const wrongNetwork = await handleDmxStripeHistory(request(DMX_STRIPE_HISTORY_PATH, guest.cookie, {chainId: 1}),
     {...f.env, COMMERCE_DB: commerce.db}, {}, {
       nowMs: () => NOW,
-      createRepository: () => ({queryShipmentHistoryPage: async () => page,
-        stripeCheckouts: { getDmxCheckouts: async () => assert.fail('Unexpected checkout lookup') },
-        getMany: async () => assert.fail('Unexpected delivery lookup')}),
+      createRepository: () => ({queryDmxShipmentHistoryPage: async () => ({...page, checkouts: [], deliveries: new Map()})}),
     });
   assert.equal(wrongNetwork.response.status, 500);
   assert.deepEqual(await wrongNetwork.response.json(), {ok: false, error: {code: 'internal', message: 'Profile request failed.'}});
@@ -234,6 +232,7 @@ test('guest history advances past a filtered duplicate and returns the canonical
   };
   const first = await page(null);
   assert.deepEqual(first.orders, []);
+  assert.equal(first.disputes, undefined);
   assert.equal(first.nextCursor?.documentPath, commerceKeys.deliveryOrder(dropId, '2').path);
   const next = await page(first.nextCursor);
   assert.deepEqual(next.orders.map(order => [order.deliveryId, order.orderRevision]), [[1, {checkout: 6, delivery: 3}]]);

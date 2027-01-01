@@ -213,6 +213,26 @@ test('completed Stripe checkout gate is scoped to the current auth subject', () 
   assert.equal(Boolean(completedStripeCheckoutMarkerSummaryForAuthSubject(null, markers).markerKey), false);
 });
 
+test('a cross-tab removal still persists another restored completion for a reload', t => {
+  const storage = new MemoryStorage();
+  const authSubject = 'buyer';
+  const pending = { authSubject, sessionId: 'cs_pending', dropId: 'drop', createdAt: 100 };
+  const matched = { ...pending, sessionId: 'cs_matched' };
+  rememberStripeCheckoutStarted(pending, storage);
+  rememberStripeCheckoutStarted(matched, storage);
+  completeStripeCheckoutMarker({ ...matched, completedAt: 200 }, storage);
+  t.mock.method(storage, 'setItem', () => { throw new Error('Storage full'); }, { times: 1 });
+  const unsaved = completeStripeCheckoutMarker({ ...pending, completedAt: 300 }, storage);
+  assert.equal(loadStripeCheckoutMarkers(storage).find(row => row.sessionId === pending.sessionId)?.status, 'started');
+
+  const confirmed = { authSubject, sessionIds: [matched.sessionId] };
+  forgetCompletedStripeCheckoutMarkersForAuthSubject(confirmed, storage);
+  const result = forgetCompletedStripeCheckoutMarkersForAuthSubject(confirmed, storage, unsaved.markers);
+  assert.equal(result.removed, false);
+  assert.deepEqual(result.removedSessionIds, []);
+  assert.deepEqual(loadStripeCheckoutMarkers(storage), [{ ...pending, status: 'completed', completedAt: 300 }]);
+});
+
 test('forgetCompletedStripeCheckoutMarkersForAuthSubject removes only wallet-resolved checkout sessions', () => {
   const storage = new MemoryStorage();
   rememberStripeCheckoutStarted(

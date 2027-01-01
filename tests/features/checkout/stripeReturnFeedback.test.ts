@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
+import { useLayoutEffect, useMemo } from 'react';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
-const { useStripeCheckoutReturn, STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS } = await import('../../../src/hooks/useStripeCheckoutReturn.ts');
+const { createStripeReturn, STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS } = await import('../../../src/shop/purchase/stripeReturn.ts');
+const { stripeRecoveryClock } = await import('../../../src/shop/purchase/stripeRecoveryRuntime.ts');
+const { consumeStripeCheckoutReturnFromUrl, useStripeCheckoutPath } = await import('../../../src/lib/stripeCheckoutReturn.ts');
 const { TOAST_FADE_MS, TOAST_VISIBLE_MS } = await import('../../../src/shop/ui/feedback.ts');
 const { useShopFeedback } = await import('../../../src/shop/ui/useShopFeedback.ts');
 
@@ -18,13 +21,14 @@ function mount() {
   window.history.replaceState(null, '', '/?stripe_checkout=success&session_id=cs_first');
   return renderHook(({ authSubject, wallet, suspended = false }: Buyer) => {
     const feedback = useShopFeedback(suspended, wallet ?? undefined);
-    const checkout = useStripeCheckoutReturn({
-      authSubject,
-      wallet,
-      authReady: true,
-      onMarkers: () => undefined,
-      onStatus: feedback.showStripeStatus,
-      onCompleted: feedback.showStripeSuccess,
+    const checkout = useMemo(() => createStripeReturn(stripeRecoveryClock), []);
+    const path = useStripeCheckoutPath();
+    useLayoutEffect(() => checkout.stop, [checkout]);
+    useLayoutEffect(() => {
+      checkout.update({
+        authSubject, wallet, authReady: true,
+        onStatus: feedback.showStripeStatus, onCompleted: feedback.showStripeSuccess,
+      }, path ? consumeStripeCheckoutReturnFromUrl() : null);
     });
     return { checkout, feedback };
   }, { initialProps: buyer });
@@ -227,7 +231,7 @@ for (const scope of ['wallet', 'anonymous'] as const) {
     test(`${scope} confirmation is superseded by ${change} in the same React update`, async t => {
       t.mock.timers.enable({ apis: ['setTimeout'] });
       const { result, rerender } = mount();
-      assert.equal(result.current.checkout.sessionId, 'cs_first');
+      assert.equal(result.current.checkout.active()?.sessionId, 'cs_first');
       await act(async () => {
         result.current.checkout.confirm(scope);
         if (change === 'cancellation') visit('/?stripe_checkout=cancel&session_id=cs_other');
@@ -239,7 +243,7 @@ for (const scope of ['wallet', 'anonymous'] as const) {
       assert.equal(result.current.feedback.successAnnouncement, '');
 
       await act(async () => { visit('/?stripe_checkout=success&session_id=cs_next'); });
-      assert.equal(result.current.checkout.sessionId, 'cs_next');
+      assert.equal(result.current.checkout.active()?.sessionId, 'cs_next');
       await act(async () => { result.current.checkout.confirm(scope); });
       await act(async () => { t.mock.timers.tick(1); });
       assert.equal(result.current.feedback.successHudPhase, 'visible');

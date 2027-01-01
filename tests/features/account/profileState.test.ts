@@ -7,7 +7,6 @@ import {
   ownProfileShipmentsEmptyState,
   profileForAuthorizedView,
   stripeMergeReconciliationOptions,
-  stripeProfileRecoveryAfterRefresh,
   type ProfileSnapshotState,
 } from '../../../src/lib/profileState.ts';
 import type { DeliveryOrderSummary, GetProfileStateResponse } from '../../../src/types.ts';
@@ -245,12 +244,6 @@ test('profile view selection drops data when authorization disappears', () => {
 });
 
 test('profile refresh helpers preserve recovery and empty-state behavior', () => {
-  const fallback = { key: 'anonymous:cs_one', phase: 'fallback' as const };
-  assert.equal(stripeProfileRecoveryAfterRefresh(fallback, fallback.key, false), fallback);
-  assert.deepEqual(stripeProfileRecoveryAfterRefresh(fallback, fallback.key, true), {
-    key: fallback.key,
-    phase: 'recovered',
-  });
   assert.deepEqual(stripeMergeReconciliationOptions(false), {
     mergeStripeDeliveryOrders: true,
     includeDeliveryRecovery: true,
