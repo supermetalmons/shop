@@ -1,0 +1,59 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-comic-nft-v33-20270101",
+  "definitionSha256": "e1276486a792962277f7c4be25818fb2329013527ecc4ea00999ff947d537d2e",
+  "packageSha256": "7b64715c0e89cf102e6ad25e6e01f98cb50a33b0276d5f7ab7d09c0fc97149a3",
+  "preflightSha256": "787abf521f23480ed0f28323a1722112fdfb7d770cb6cf941bc9c34bac18e644",
+  "verifiedUtc": "2027-01-01T23:06:45.286Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v33",
+    "catalogSha256": "0960028c0903f8244d497479b7b29699278ecfd0b23d81934c616993ffa13eac",
+    "revision": 84,
+    "catalogRevision": 26,
+    "operationPointerCleared": true,
+    "originalRevision": 81
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 509,
+    "published": 509,
+    "publiclyReadyAtVerification": 370,
+    "hatchedAtVerification": 139,
+    "futureAllocations": 0,
+    "verificationPasses": 3,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "workerVersionId": "b42ebc97-2289-4b55-b515-b409cd51db86",
+    "observationDeadlineUtc": "2027-01-01T22:58:09.004Z",
+    "scheduledUtc": "2027-01-01T23:05:07.000Z",
+    "jobCount": 12,
+    "ethereumReveal": "succeeded",
+    "commercePaused": false,
+    "revealCompleted": 2,
+    "watchdog": {
+      "deploymentId": "mainnet-v1",
+      "registryRevision": 84,
+      "catalogVersion": "111k-v33",
+      "catalogRevision": 26,
+      "manifestSha256": "0960028c0903f8244d497479b7b29699278ecfd0b23d81934c616993ffa13eac",
+      "packageSha256": "7b64715c0e89cf102e6ad25e6e01f98cb50a33b0276d5f7ab7d09c0fc97149a3"
+    }
+  },
+  "cleanup": {
+    "remaining": 0
+  },
+  "publicHealth": {
+    "config": "active",
+    "stats": "active",
+    "readyListCount": 3554,
+    "readyListMatched": true,
+    "batchReadyAtCheck": 375
+  }
+}

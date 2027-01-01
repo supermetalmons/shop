@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v32` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v33` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | `image` | `animation_url` | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 1,399 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 103,746 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 890 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 104,255 | `paintings/{id}.png` | — | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,687 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
@@ -23,7 +23,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–1,399 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–890 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -73,7 +73,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v33
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v34
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -134,8 +134,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v31 > .cache/111k-v31.json
-gzip -dc releases/111k-catalog-v31/manifest.json.gz | cmp .cache/111k-v31.json -
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v32 > .cache/111k-v32.json
+gzip -dc releases/111k-catalog-v32/manifest.json.gz | cmp .cache/111k-v32.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -287,7 +287,7 @@ changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v32` catalog revision.
+Storage format version 2 is distinct from the `111k-v33` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -450,7 +450,11 @@ claims. The remaining 3,664 *driflady* paintings entered the future crate pool.
 The new *driflady* works credit evil biscuit, meinong, gremlins2movie,
 tojiba brand manager, turtle and dido pynell. Earlier credits stayed unchanged.
 
-Existing deployments retain access to catalogs v5 through v31 until their own catalog updates activate.
+The [v33 mainnet release](../../../../releases/111k-catalog-v33/README.md)
+made 509 eggs ready to hatch. The ledger reserved all 509 *comic nft*
+paintings by creamy biscuit for signed holder claims.
+
+Existing deployments retain access to catalogs v5 through v32 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

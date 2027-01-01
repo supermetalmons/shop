@@ -838,5 +838,37 @@
         "pool": "quota-1"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-comic-nft-v33-20270101",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "fb943085cfac7cfb675637fc1a3c1492902ce4cf1d7aa65e71f78a6888133e6f",
+    "predecessor": {
+      "catalogVersion": "111k-v32",
+      "manifestSha256": "570e037bb1297357e1948b09d543c52b4d2773b36814e967fc080b3796a51569"
+    },
+    "target": {
+      "catalogVersion": "111k-v33",
+      "manifestSha256": "0960028c0903f8244d497479b7b29699278ecfd0b23d81934c616993ffa13eac"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "904039ff96174c7a50c897eb1d0b032f25f2c1d68d8ec006891deb3721716b63",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "comic nft",
+        "firstId": 103747,
+        "lastId": 104255,
+        "ownerCount": 509,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

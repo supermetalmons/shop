@@ -1,0 +1,76 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-comic-nft-v33-20270101",
+  "definitionSha256": "e1276486a792962277f7c4be25818fb2329013527ecc4ea00999ff947d537d2e",
+  "packageSha256": "7b64715c0e89cf102e6ad25e6e01f98cb50a33b0276d5f7ab7d09c0fc97149a3",
+  "sourceSha256": "fb943085cfac7cfb675637fc1a3c1492902ce4cf1d7aa65e71f78a6888133e6f",
+  "predecessor": {
+    "catalogVersion": "111k-v32",
+    "manifestSha256": "570e037bb1297357e1948b09d543c52b4d2773b36814e967fc080b3796a51569"
+  },
+  "target": {
+    "catalogVersion": "111k-v33",
+    "manifestSha256": "0960028c0903f8244d497479b7b29699278ecfd0b23d81934c616993ffa13eac"
+  },
+  "preassignedCount": 509,
+  "totalCount": 509,
+  "ordinaryCount": 0,
+  "readyCount": 509,
+  "futureCount": 0,
+  "originalRevision": 81,
+  "sourceCatalogRevision": 25,
+  "observationUntilMs": 1798844289004,
+  "collectionBlocksFileSha256": "86fcb09df2497c7522bfd7bdfe503e2046ec8ce088a11405a219581c32dc3a6b",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "6abf6fc524a32d76aa4105ab719d59752e6243bbaf9f0f89d007b77ab198e7bf",
+      "families": [
+        "paintings"
+      ],
+      "rows": 173235
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "e1276486a792962277f7c4be25818fb2329013527ecc4ea00999ff947d537d2e",
+    "checkedAt": "2027-01-01T22:28:21.250Z",
+    "traitSources": 509,
+    "mediaObjects": 509
+  },
+  "applyMedia": {
+    "definitionSha256": "e1276486a792962277f7c4be25818fb2329013527ecc4ea00999ff947d537d2e",
+    "checkedAt": "2027-01-01T22:29:29.014Z",
+    "traitSources": 509,
+    "mediaObjects": 509
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 509,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "png": 509
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "comic nft",
+        "added": 509,
+        "credits": [
+          {
+            "artists": [
+              "creamy biscuit"
+            ],
+            "count": 509
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "a32c9e387297e78213ef8b48fbb8a2bb19fa77f524a1b71d1b34c0ed5af7c5bc"
+  }
+}
