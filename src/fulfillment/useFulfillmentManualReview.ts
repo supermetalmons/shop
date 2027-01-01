@@ -1,91 +1,84 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { listFulfillmentManualReviewCheckouts } from '../api/fulfillment';
-import type { FulfillmentManualReviewCheckout, FulfillmentManualReviewCursor } from '../types';
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import { onlineManager, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DEFAULT_MANUAL_REVIEW_LIMIT } from '../../shared/fulfillmentManualReviewPagination';
-import { dedupeManualReviewCheckouts, sortManualReviewCheckouts } from './manualReview';
+import { getFulfillmentManualReviewCount, listFulfillmentManualReviewCheckouts } from '../api/fulfillment';
+import { ProfileApiError } from '../api/transport';
+import type { FulfillmentManualReviewCursor } from '../types';
+import { dedupeManualReviewCheckouts } from './manualReview';
 
-type ReviewState = {
-  generation: number;
-  checkouts: FulfillmentManualReviewCheckout[];
-  cursors: Record<string, FulfillmentManualReviewCursor | null>;
-  errors: Record<string, string>;
-  loading: boolean;
-};
+const defaultApi = { getFulfillmentManualReviewCount, listFulfillmentManualReviewCheckouts };
+
+function retryDisconnectedReview(failures: number, error: Error) {
+  if (failures !== 0 || onlineManager.isOnline()) return false;
+  if (error instanceof ProfileApiError) {
+    return error.code === 'deadline-exceeded' && error.status === undefined ||
+      error.status === 200 && error.details instanceof TypeError;
+  }
+  return error instanceof TypeError || error instanceof DOMException && error.name === 'NetworkError';
+}
+
+const reviewOptions = { staleTime: 'static', gcTime: 0, retryDelay: 0, retry: retryDisconnectedReview } as const;
 
 export function useFulfillmentManualReview(
-  options: { walletAddress: string; enabled: boolean; dropIds: readonly string[] },
-  list = listFulfillmentManualReviewCheckouts,
+  { walletAddress, enabled, dropIds, open }: {
+    walletAddress: string; enabled: boolean; dropIds: readonly string[]; open: boolean;
+  },
+  api = defaultApi,
 ) {
-  const [state, setState] = useState<ReviewState>({ generation: 0, checkouts: [], cursors: {}, errors: {}, loading: false });
-  const generationRef = useRef(0);
-  const pendingRef = useRef<number | null>(null);
-  const dropIdsKey = JSON.stringify(options.dropIds);
-  const dropIds = useMemo<string[]>(() => JSON.parse(dropIdsKey), [dropIdsKey]);
-  const canLoad = options.enabled && Boolean(options.walletAddress) && dropIds.length > 0;
+  const client = useQueryClient();
+  const active = enabled && Boolean(walletAddress) && dropIds.length > 0;
+  const scope = active ? JSON.stringify([walletAddress, dropIds]) : null;
+  const count = useQuery({
+    ...reviewOptions,
+    queryKey: ['fulfillment-manual-review-count', scope],
+    enabled: active,
+    queryFn: ({ signal }) => api.getFulfillmentManualReviewCount(dropIds, signal),
+  });
+  const reported = count.data?.count;
+  const pageKey = useMemo(() => ['fulfillment-manual-review', scope] as const, [scope]);
+  const pages = useInfiniteQuery({
+    ...reviewOptions,
+    queryKey: pageKey,
+    initialPageParam: null as FulfillmentManualReviewCursor | null,
+    queryFn: ({ pageParam, signal }) => api.listFulfillmentManualReviewCheckouts({
+      dropIds, cursor: pageParam, limit: DEFAULT_MANUAL_REVIEW_LIMIT,
+    }, signal),
+    getNextPageParam: page => page.nextCursor,
+    enabled: query => active && open && Boolean(reported) && query.state.status !== 'error',
+  });
 
-  const loadPages = useCallback(async (
-    generation: number,
-    requests: { dropId: string; cursor: FulfillmentManualReviewCursor | null }[],
-  ) => {
-    pendingRef.current = generation;
-    setState((previous) => ({ ...previous, loading: true }));
-    const results = await Promise.allSettled(requests.map(({ dropId, cursor }) => list({
-      dropId, cursor, limit: DEFAULT_MANUAL_REVIEW_LIMIT,
-    })));
-    if (generationRef.current !== generation) return;
-    setState((previous) => {
-      const cursors = { ...previous.cursors };
-      const errors = { ...previous.errors };
-      const checkouts = [...previous.checkouts];
-      results.forEach((result, index) => {
-        const { dropId } = requests[index];
-        if (result.status === 'fulfilled') {
-          checkouts.push(...result.value.checkouts);
-          cursors[dropId] = result.value.nextCursor;
-          delete errors[dropId];
-        } else {
-          errors[dropId] = result.reason instanceof Error ? result.reason.message : 'Failed to load manual-review checkouts';
-        }
-      });
-      return {
-        generation,
-        checkouts: sortManualReviewCheckouts(dedupeManualReviewCheckouts(checkouts)),
-        cursors, errors, loading: false,
-      };
-    });
-    results.forEach((result, index) => {
-      if (result.status === 'rejected') {
-        console.warn('[mons] failed to load fulfillment manual-review checkouts', { dropId: requests[index].dropId, error: result.reason });
-      }
-    });
-  }, [list]);
-
+  const current = useRef<typeof pageKey | null>(null);
   useLayoutEffect(() => {
-    const generation = ++generationRef.current;
-    pendingRef.current = null;
-    setState({ generation, checkouts: [], cursors: {}, errors: {}, loading: canLoad });
-    if (canLoad) void loadPages(generation, dropIds.map((dropId) => ({ dropId, cursor: null })));
-    return () => { generationRef.current += 1; pendingRef.current = null; };
-  }, [canLoad, dropIds, loadPages, options.walletAddress]);
+    if (!open || !scope) return;
+    current.current = pageKey;
+    return () => {
+      current.current = null;
+      void client.cancelQueries({ queryKey: pageKey, exact: true });
+    };
+  }, [client, open, pageKey, scope]);
 
-  useLayoutEffect(() => {
-    if (state.generation === generationRef.current && !state.loading) pendingRef.current = null;
-  }, [state]);
-
-  const hasMore = dropIds.some((dropId) => Boolean(state.cursors[dropId]));
-  const error = Object.values(state.errors)[0] || null;
-  const loadMore = useCallback(async () => {
-    if (!canLoad || generationRef.current !== state.generation || pendingRef.current !== null || state.loading) return;
-    const requests = dropIds.filter((dropId) => state.errors[dropId] || state.cursors[dropId])
-      .map((dropId) => ({ dropId, cursor: state.cursors[dropId] ?? null }));
-    if (requests.length) await loadPages(state.generation, requests);
-  }, [canLoad, dropIds, loadPages, state]);
-
+  const checkouts = useMemo(() => dedupeManualReviewCheckouts(
+    pages.data?.pages.flatMap(page => page.checkouts) ?? [],
+  ), [pages.data]);
+  const partial = pages.hasNextPage && checkouts.length >= (reported ?? 0);
+  const total = pages.data && (!pages.hasNextPage || partial) ? checkouts.length : reported;
+  const loading = count.isFetching || pages.isFetching;
+  const paused = count.isPaused || pages.isPaused;
+  const loadMore = async () => {
+    if (current.current !== pageKey || loading || paused) return;
+    if (count.isError) await count.refetch({ cancelRefetch: false });
+    else if (pages.isLoadingError) await pages.refetch({ cancelRefetch: false });
+    else if (pages.hasNextPage) await pages.fetchNextPage({ cancelRefetch: false });
+  };
   return {
-    manualReviewCheckouts: state.checkouts,
-    manualReviewHasMore: hasMore,
-    manualReviewLoading: state.loading,
-    manualReviewError: error,
-    loadMoreManualReview: loadMore,
+    visible: active && (Boolean(total) || count.isError || paused || open && loading),
+    count: total,
+    partial,
+    checkouts,
+    hasMore: pages.hasNextPage,
+    loading,
+    paused,
+    error: (count.error ?? pages.error)?.message ?? null,
+    loadMore,
   };
 }

@@ -554,6 +554,11 @@ test('commerce repository reads and transaction guards run through the real D1 r
     assert.match(manualReviewPlan.results.map((row) => row.detail).join('\n'),
       /\(manual_review_sort_at_ms,manual_review_session_id,document_path\)<\(\?,\?,\?\)/);
     assert.ok(manualReviewPlan.results.every((row) => !row.detail.includes('USE TEMP B-TREE')));
+    const reviewDrops = ['named-reads', ...Array.from({ length: MAX_FULFILLMENT_ORDER_DROPS - 1 }, (_, i) => `missing-${i}`)];
+    assert.equal(await repository.countManualReviewCheckouts(reviewDrops), 2);
+    assert.deepEqual((await repository.queryManualReviewCheckouts({
+      dropIds: reviewDrops, limit: 26, startAfter: manualReviewCursor,
+    })).map(record => record.key.documentId), ['manual-older']);
     assert.deepEqual(await repository.queryManualReviewCheckouts({ dropId: 'missing', limit: 26 }), []);
     assert.deepEqual(
       (await repository.queryLegacyClaimAssignments({ code: 'RUNTIME-LEGACY' })).map((record) => record.key.path),
@@ -1548,6 +1553,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
       () => observedRepository.queryFulfillmentOrders({ dropId: 'named-reads', limit: 2 }),
       () => observedRepository.queryFulfillmentOrders({ dropIds: allDrops, includeUndated: true, visibility: 'all', limit: 20 }),
       () => observedRepository.queryManualReviewCheckouts({ dropId: 'named-reads', limit: 26 }),
+      () => observedRepository.countManualReviewCheckouts(reviewDrops),
       () => observedRepository.queryLegacyClaimAssignments({ code: 'RUNTIME-LEGACY' }),
     ]) {
       await assert.rejects(read(),

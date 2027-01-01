@@ -27,9 +27,9 @@ export function DmxRedemptionShipments({ redemption, showEmptyState = true, open
         {pending ? <DmxPendingShipment cardIds={redemption.journal!.tokenIds.map(Number)}
           dropId={redemption.session.dropId} shipmentId={redemption.journal!.requestId} openImageViewer={openImageViewer} /> : null}
       </ShopShipmentList> : null}
-      {showEmptyState && !pending && !redemption.error && !redemption.failure && !orders.length && !redemption.history.hasMore && redemption.historyReady
+      {showEmptyState && !pending && !redemption.error && !redemption.failure && !orders.length && !redemption.history.hasMore && redemption.history.ready
         ? <div className="muted small">No shipments yet.</div> : null}
-      {redemption.historyError || redemption.statusError ? <div className="muted small" role="status">
+      {redemption.history.initialError || redemption.statusError ? <div className="muted small" role="status">
         Could not load your shipment status. <button type="button" className="link small" onClick={redemption.refresh}>Check order status again</button>
       </div> : null}
       <ShipmentHistoryContinuation {...redemption.history} />

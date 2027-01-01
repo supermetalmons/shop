@@ -6,9 +6,8 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxStripeNetwork } from '../../shared/ethereum/dmxStripe';
 import { ethereumNetwork } from '../../shared/ethereum/network';
 import { ethereumAssetId } from '../../shared/ethereum/protocol';
-import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from '../config/addressEncryption';
-import { useShipmentHistory, type ShipmentHistoryIdentity } from '../hooks/useShipmentHistory';
+import { refreshDmxRedemptionHistory, useDmxRedemptionHistory } from './useDmxRedemptionHistory';
 import { encryptAddressPayload } from '../lib/solana';
 import { ethereumApi, EthereumApiError } from './api';
 import { authenticateEthereumWallet } from './auth';
@@ -53,8 +52,6 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
   }, [scope, snapshot]);
   const journal = local.state.active;
   const usableSession = session && session.expiresAtMs > Date.now() + 10_000 ? session : null;
-  const historyKey = useMemo(() => ['dmx-redemption-shipments', scope, usableSession?.expiresAtMs] as const,
-    [scope, usableSession?.expiresAtMs]);
   const rejectSession = useCallback((error: unknown, capturedSession: EthereumSession) => {
     if (!(error instanceof EthereumApiError) || error.status !== 401 || !scope) return;
     clearEthereumSession(scope, capturedSession.token);
@@ -64,26 +61,7 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     });
   }, [scope]);
 
-  const loadPage = useCallback(async (page: ShipmentPageRequest, signal: AbortSignal) => {
-    if (!usableSession) throw new Error('Sign in to view your shipments.');
-    try {
-      return await runEthereumRead({ client, queryKey: historyKey, signal },
-        readSignal => ethereumApi.shipments(usableSession, readSignal, page));
-    } catch (error) { rejectSession(error, usableSession); throw error; }
-  }, [client, historyKey, usableSession, rejectSession]);
-  const historyPage = useQuery({
-    queryKey: historyKey, enabled: Boolean(usableSession),
-    queryFn: ({ signal }) => loadPage({}, signal),
-    refetchInterval: query => ethereumPollInterval(query, 30_000), retry: false,
-  });
-  const identity = useMemo<ShipmentHistoryIdentity | null>(() => usableSession && scope
-    ? { authSubject: `${scope}:${usableSession.expiresAtMs}`, sessionWallet: usableSession.address, scope: 'wallet', owner: usableSession.address }
-    : null, [scope, usableSession]);
-  const historyRuntime = useMemo(() => ({
-    loadPage: (_identity: ShipmentHistoryIdentity, page: ShipmentPageRequest, signal: AbortSignal) => loadPage(page, signal),
-  }), [loadPage]);
-  const history = useShipmentHistory({ identity, initialPage: historyPage.data, revision: historyPage.dataUpdatedAt,
-    namespace: config?.chainId === 1 ? 'dmx-mainnet' : 'dmx' }, historyRuntime);
+  const history = useDmxRedemptionHistory(scope, usableSession, rejectSession);
   const profile = useQuery({ queryKey: ['dmx-redemption-profile', scope, usableSession?.expiresAtMs], enabled: Boolean(usableSession),
     queryFn: async ({ signal }) => {
       try { return await ethereumApi.profile(usableSession!, signal); }
@@ -107,7 +85,7 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     if (failed && current.current.scope === capturedScope && current.current.mounted) showToast(failedShipmentMessage);
     if (status.state === 'confirmed' || status.state === 'failed') {
       void client.invalidateQueries({ queryKey: ['dmx-sale', 'inventory'] });
-      void client.invalidateQueries({ queryKey: ['dmx-redemption-shipments', capturedScope] });
+      void refreshDmxRedemptionHistory(client, capturedScope);
     }
   }, [client, showToast]);
 
@@ -301,9 +279,8 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
   return {
     scope, open, busy, session: usableSession, defaultEmail: profile.data?.email ?? '', journal,
     hiddenIds, pendingIds, error: local.error, failure: local.state.failedRequestId ? failedShipmentMessage : null,
-    history, historyReady: historyPage.isSuccess,
-    historyError: historyPage.error, statusError: status.error,
+    history, statusError: status.error,
     close: () => { if (!busy) setOpen(false); }, openShipment, submit, signIn,
-    refresh: () => { void status.refetch(); void historyPage.refetch(); },
+    refresh: () => { if (journal) void status.refetch(); void history.retry(); },
   };
 }

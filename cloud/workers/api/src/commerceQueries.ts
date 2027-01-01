@@ -4,6 +4,7 @@ import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfil
 import type { CommerceTimestamp } from './commerceRepositoryTypes.js';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.js';
 import type { FulfillmentManualReviewCursor } from '../../../../shared/contracts.js';
+import type { ManualReviewSelection } from '../../../../shared/fulfillmentManualReviewPagination.js';
 import type { FulfillmentOrderVisibilityFilter } from '../../../../shared/fulfillmentOrderVisibility.js';
 import type { ShipmentHistoryCursor } from '../../../../shared/shipmentHistory.js';
 import { stripeCheckoutStateSelectColumns } from './stripeCheckoutStateStore.js';
@@ -28,8 +29,7 @@ export type FulfillmentOrdersQueryArgs = Readonly<{
   | { dropIds: readonly string[]; dropId?: never; visibility: FulfillmentOrderVisibilityFilter; includeUndated: true }
 )>;
 
-export type ManualReviewCheckoutsQueryArgs = Readonly<{
-  dropId: string;
+export type ManualReviewCheckoutsQueryArgs = Readonly<ManualReviewSelection & {
   limit: number;
   startAfter?: FulfillmentManualReviewCursor;
 }>;
@@ -270,14 +270,10 @@ export function fulfillmentFigureInputsQuery(dropId: string): CommerceSqlQuery {
   };
 }
 
-export function manualReviewCheckoutsQuery(args: ManualReviewCheckoutsQueryArgs): CommerceSqlQuery {
-  const cursor = args.startAfter;
-  return {
-    sql: `SELECT ${COMMERCE_DOCUMENT_COLUMNS}
-      FROM commerce_documents INDEXED BY commerce_stripe_checkouts_manual_review_cursor
+const MANUAL_REVIEW_FROM = `FROM commerce_documents INDEXED BY commerce_stripe_checkouts_manual_review_cursor
       WHERE EXISTS (SELECT 1 FROM commerce_authority_control
         WHERE singleton = 1 AND authority_state = 'd1')
-        AND document_kind = 'stripe_checkout' AND drop_id = ?
+        AND document_kind = 'stripe_checkout'
         AND manual_refund_review_required = 1
         AND EXISTS (SELECT 1 FROM commerce_stripe_checkout_state AS checkout_state
           WHERE checkout_state.document_path = commerce_documents.document_path
@@ -287,14 +283,39 @@ export function manualReviewCheckoutsQuery(args: ManualReviewCheckoutsQueryArgs)
                 json_type(document_json, '$.dmxAllocationAttention') = 'true')))
         AND json_type(document_json, '$.manualRefundReviewRequired') = 'true'
         AND length(CAST(manual_review_session_id AS BLOB)) <= 256
-        AND length(CAST(document_path AS BLOB)) <= 512${cursor === undefined ? '' : `
-        AND (manual_review_sort_at_ms, manual_review_session_id, document_path) < (?, ?, ?)`}
-      ORDER BY manual_review_sort_at_ms DESC, manual_review_session_id COLLATE BINARY DESC,
+        AND length(CAST(document_path AS BLOB)) <= 512`;
+
+export function manualReviewCountQuery(dropIds: readonly string[]): CommerceSqlQuery {
+  return {
+    sql: `SELECT COUNT(*) AS total FROM (
+      SELECT DISTINCT drop_id, manual_review_session_id ${MANUAL_REVIEW_FROM}
+        AND drop_id IN (${dropIds.map(() => '?').join(', ')})
+        AND length(manual_review_session_id) >= 4 AND instr(manual_review_session_id, char(0)) = 0
+        AND manual_review_session_id NOT GLOB '*[^A-Za-z0-9_:-]*'
+    )`,
+    bindings: [...dropIds],
+  };
+}
+
+export function manualReviewCheckoutsQuery(args: ManualReviewCheckoutsQueryArgs): CommerceSqlQuery {
+  const cursor = args.startAfter;
+  const bindings: CommerceSqlQuery['bindings'] = [];
+  const branches = (args.dropIds ?? [args.dropId]).map(dropId => {
+    const select = `SELECT ${COMMERCE_DOCUMENT_COLUMNS}, manual_review_sort_at_ms, manual_review_session_id
+      ${MANUAL_REVIEW_FROM} AND drop_id = ?`;
+    bindings.push(dropId);
+    if (!cursor) return select;
+    bindings.push(cursor.sortAtMs);
+    if (dropId !== cursor.dropId) return `${select} AND manual_review_sort_at_ms ${dropId > cursor.dropId ? '<=' : '<'} ?`;
+    bindings.push(cursor.sessionId, cursor.documentPath);
+    return `${select} AND (manual_review_sort_at_ms, manual_review_session_id, document_path) < (?, ?, ?)`;
+  });
+  return {
+    sql: `${mergeFulfillmentRanges(branches)}
+      ORDER BY manual_review_sort_at_ms DESC, drop_id ASC, manual_review_session_id COLLATE BINARY DESC,
         document_path COLLATE BINARY DESC
       LIMIT ?`,
-    bindings: [args.dropId, ...(cursor === undefined ? [] : [
-      cursor.sortAtMs, cursor.sessionId, cursor.documentPath,
-    ]), args.limit],
+    bindings: [...bindings, args.limit],
   };
 }
 

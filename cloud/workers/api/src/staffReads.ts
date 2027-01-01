@@ -13,7 +13,6 @@ import {
   isSupportedFulfillmentDrop,
 } from '../../../../shared/fulfillmentAccess.js';
 import type {
-  FulfillmentManualReviewCheckout,
   FulfillmentManualReviewCursor,
   FulfillmentManualReviewPage,
   FulfillmentOrder,
@@ -41,6 +40,7 @@ import { fulfillmentOrderSummaryFromDocument, fulfillmentStripeSessionId } from 
 import { stripeCheckoutManualReviewSessionId, stripeCheckoutManualReviewSummary } from './stripeCheckout/readModel.js';
 import { STRIPE_API_BASE_URL, STRIPE_API_VERSION, stripeKeysForMode } from './stripeProviderConfig.js';
 import { loadStripeChargebackSessionIds } from './stripeChargebackStore.js';
+import { mapWithConcurrency } from './mapWithConcurrency.js';
 import {
   type RequestAuthContext,
   isStaffRequestIdentity,
@@ -74,6 +74,7 @@ export const ADMIN_PROFILE_PATH = profileRoutes.adminProfile.path;
 export const ADMIN_DELIVERY_ORDER_OWNERS_PATH = profileRoutes.deliveryOrderOwners.path;
 export const FULFILLMENT_ORDERS_PATH = fulfillmentRoutes.orders.path;
 const FULFILLMENT_DUPLICATE_FIGURES_PATH = fulfillmentRoutes.duplicateFigures.path;
+const FULFILLMENT_MANUAL_REVIEW_COUNT_PATH = fulfillmentRoutes.manualReviewCount.path;
 export const FULFILLMENT_MANUAL_REVIEW_PATH = fulfillmentRoutes.manualReview.path;
 
 export type StaffReadPath =
@@ -81,6 +82,7 @@ export type StaffReadPath =
   | typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH
   | typeof FULFILLMENT_ORDERS_PATH
   | typeof FULFILLMENT_DUPLICATE_FIGURES_PATH
+  | typeof FULFILLMENT_MANUAL_REVIEW_COUNT_PATH
   | typeof FULFILLMENT_MANUAL_REVIEW_PATH;
 
 export const STAFF_READ_PATHS = new Set<StaffReadPath>([
@@ -88,6 +90,7 @@ export const STAFF_READ_PATHS = new Set<StaffReadPath>([
   ADMIN_DELIVERY_ORDER_OWNERS_PATH,
   FULFILLMENT_ORDERS_PATH,
   FULFILLMENT_DUPLICATE_FIGURES_PATH,
+  FULFILLMENT_MANUAL_REVIEW_COUNT_PATH,
   FULFILLMENT_MANUAL_REVIEW_PATH,
 ]);
 
@@ -107,7 +110,7 @@ type StaffReadDependencies = ReadRequestDependencies & {
     db: D1Database,
   ) => Pick<D1CommerceRepository,
     'queryShipmentHistoryPage' | 'queryFulfillmentOrders' | 'queryFulfillmentDuplicateFigures' |
-    'queryManualReviewCheckouts' | 'queryDeliveryOrderOwners' | 'notificationOutbox'>;
+    'countManualReviewCheckouts' | 'queryManualReviewCheckouts' | 'queryDeliveryOrderOwners' | 'notificationOutbox'>;
   loadStripeChargebackSessionIds: typeof loadStripeChargebackSessionIds;
 };
 
@@ -142,7 +145,8 @@ type ParsedStaffReadRequest =
   | ({ path: typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH } & DeliveryOrderOwnersRequest)
   | OrdersRead
   | { path: typeof FULFILLMENT_DUPLICATE_FIGURES_PATH; dropId: typeof LITTLE_SWAG_BOXES_DROP_ID }
-  | { path: typeof FULFILLMENT_MANUAL_REVIEW_PATH; dropId: string; limit: number; cursor?: FulfillmentManualReviewCursor | null };
+  | { path: typeof FULFILLMENT_MANUAL_REVIEW_COUNT_PATH; dropIds: string[] }
+  | { path: typeof FULFILLMENT_MANUAL_REVIEW_PATH; dropIds: string[]; limit: number; cursor?: FulfillmentManualReviewCursor | null };
 
 function supportedDropId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) {
@@ -153,6 +157,15 @@ function supportedDropId(value: unknown): string {
     throw new ProfileReadError('invalid-argument', 400, `Unsupported dropId: ${dropId}`);
   }
   return dropId;
+}
+
+function supportedDropIds(value: unknown, minimum: number): string[] {
+  if (!Array.isArray(value) || value.length < minimum || value.length > MAX_FULFILLMENT_ORDER_DROPS) {
+    throw new ProfileReadError('invalid-argument', 400, 'Invalid fulfillment drops.');
+  }
+  const ids = value.map(supportedDropId);
+  if (new Set(ids).size !== ids.length) throw new ProfileReadError('invalid-argument', 400, 'Repeated fulfillment drop.');
+  return ids;
 }
 
 function fulfillmentCursor(value: unknown, includeUndated: boolean, dropIds?: readonly string[]): FulfillmentOrdersCursor | null {
@@ -200,14 +213,10 @@ async function parseStaffReadRequest(
       throw new ProfileReadError('invalid-argument', 400, 'Invalid limit.');
     }
     if (parsed.dropIds !== undefined) {
-      if (parsed.dropId !== undefined || !visibility || !includeUndated || !Array.isArray(parsed.dropIds) ||
-        parsed.dropIds.length < 2 || parsed.dropIds.length > MAX_FULFILLMENT_ORDER_DROPS) {
+      if (parsed.dropId !== undefined || !visibility || !includeUndated) {
         throw new ProfileReadError('invalid-argument', 400, 'Invalid fulfillment drops.');
       }
-      const dropIds = parsed.dropIds.map(supportedDropId);
-      if (new Set(dropIds).size !== dropIds.length) {
-        throw new ProfileReadError('invalid-argument', 400, 'Repeated fulfillment drop.');
-      }
+      const dropIds = supportedDropIds(parsed.dropIds, 2);
       return { path, dropIds, limit, cursor: fulfillmentCursor(parsed.cursor, true, dropIds), includeUndated, visibility };
     }
     return {
@@ -215,18 +224,24 @@ async function parseStaffReadRequest(
       cursor: fulfillmentCursor(parsed.cursor, includeUndated), includeUndated, visibility,
     };
   }
+  if (path === FULFILLMENT_MANUAL_REVIEW_COUNT_PATH) {
+    if (!exactKeys(parsed, ['dropIds'])) throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+    return { path, dropIds: supportedDropIds(parsed.dropIds, 1) };
+  }
   if (path === FULFILLMENT_MANUAL_REVIEW_PATH) {
-    if (!exactKeys(parsed, ['dropId', 'limit', 'cursor'])) throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
-    const dropId = supportedDropId(parsed.dropId);
+    if (!exactKeys(parsed, ['dropId', 'dropIds', 'limit', 'cursor']) || (parsed.dropId === undefined) === (parsed.dropIds === undefined)) {
+      throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+    }
+    const dropIds = parsed.dropIds === undefined ? [supportedDropId(parsed.dropId)] : supportedDropIds(parsed.dropIds, 1);
     const limit = parsed.limit ?? DEFAULT_MANUAL_REVIEW_LIMIT;
     if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > MAX_MANUAL_REVIEW_LIMIT || parsed.limit === null) {
       throw new ProfileReadError('invalid-argument', 400, 'Invalid limit.');
     }
     const cursor = parsed.cursor;
-    if (cursor !== undefined && cursor !== null && !isFulfillmentManualReviewCursor(cursor, dropId)) {
+    if (cursor !== undefined && cursor !== null && !isFulfillmentManualReviewCursor(cursor, dropIds)) {
       throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
     }
-    return { path, dropId, limit: Number(limit), cursor };
+    return { path, dropIds, limit: Number(limit), cursor };
   }
   if (!exactKeys(parsed, ['ownerWallet', 'shipmentsPage']) || typeof parsed.ownerWallet !== 'string' || !isBase58Bytes(parsed.ownerWallet, 32)) {
     throw new ProfileReadError('invalid-argument', 400, 'Invalid wallet address.');
@@ -457,58 +472,35 @@ async function fetchStripeSession(
 }
 
 async function manualReviewFromDocuments(args: {
-  canViewSensitiveAddress: boolean;
+  scopes: ReadonlyMap<string, { canViewSensitiveAddress: boolean; keys: string[] }>;
   documents: readonly CommerceDocumentRecord[];
-  dropId: string;
-  env: Partial<Pick<Env, 'STRIPE_SECRET_KEY' | 'STRIPE_RESTRICTED_KEY' | 'STRIPE_SECRET_KEY_LIVE' | 'STRIPE_RESTRICTED_KEY_LIVE'>>;
   providerFetch: ProfileProviderFetch;
   request: Request;
   signal: AbortSignal;
   nextCursor: FulfillmentManualReviewCursor | null;
 }): Promise<FulfillmentManualReviewPage> {
-  const mode = fulfillmentProductForDrop(args.dropId)?.testnet === false ? 'live' : 'test';
-  const keys = stripeKeysForMode(args.env, mode);
-  const summaries = new Array<FulfillmentManualReviewCheckout | null>(args.documents.length).fill(null);
-  let nextIndex = 0;
-  const hydrate = async (document: CommerceDocumentRecord): Promise<FulfillmentManualReviewCheckout | null> => {
-    args.request.signal.throwIfAborted();
+  const sessions = new Map<string, Promise<unknown>>();
+  const summaries = await mapWithConcurrency(args.documents, 4, async document => {
+    const { dropId } = document.key;
+    const scope = dropId && args.scopes.get(dropId);
+    if (!dropId || !scope) throw new ProfileReadError('internal', 500, 'Invalid manual-review scope.');
     const sessionId = stripeCheckoutManualReviewSessionId(document);
     if (sessionId === null) return null;
-    let session: unknown = null;
-    try {
-      if (!args.signal.aborted) session = await fetchStripeSession(sessionId, keys, args.providerFetch, args.signal);
-    } catch (error) {
-      if (isRequestCancellationError(args.request, error)) throw error;
+    const key = `${dropId}:${sessionId}`;
+    let lookup = sessions.get(key);
+    if (!lookup && !args.signal.aborted) {
+      lookup = fetchStripeSession(sessionId, scope.keys, args.providerFetch, args.signal).catch(error => {
+        if (isRequestCancellationError(args.request, error)) throw error;
+        return null;
+      });
+      sessions.set(key, lookup);
     }
     return stripeCheckoutManualReviewSummary({
-      canViewSensitiveAddress: args.canViewSensitiveAddress,
-      document,
-      dropId: args.dropId,
-      session,
-      sessionId,
+      canViewSensitiveAddress: scope.canViewSensitiveAddress,
+      document, dropId, sessionId, session: lookup ? await lookup : null,
     });
-  };
-  await Promise.all(Array.from({ length: Math.min(4, args.documents.length) }, async () => {
-    while (nextIndex < args.documents.length) {
-      const index = nextIndex++;
-      summaries[index] = await hydrate(args.documents[index]);
-    }
-  }));
-  const checkouts = summaries.filter((value): value is FulfillmentManualReviewCheckout => Boolean(value));
-  return { checkouts, nextCursor: args.nextCursor };
-}
-
-async function loadManualReviewDocuments(args: {
-  dropId: string;
-  limit: number;
-  cursor?: FulfillmentManualReviewCursor | null;
-  repository: Pick<D1CommerceRepository, 'queryManualReviewCheckouts'>;
-}): Promise<CommerceDocumentRecord[]> {
-  return args.repository.queryManualReviewCheckouts({
-    dropId: args.dropId,
-    limit: args.limit + 1,
-    ...(args.cursor ? { startAfter: args.cursor } : {}),
-  });
+  }, { signal: args.request.signal, failureMode: 'fail-fast' });
+  return { checkouts: summaries.filter(value => value !== null), nextCursor: args.nextCursor };
 }
 
 export async function handleStaffReadRequest(
@@ -576,19 +568,27 @@ export async function handleStaffReadRequest(
         }));
         return { response: apiResponse(fulfillmentRoutes.orders, requestBody, page), metrics, authOutcome: 'accepted' };
       }
+      if (requestBody.path === FULFILLMENT_MANUAL_REVIEW_COUNT_PATH) {
+        const { dropIds } = requestBody;
+        for (const dropId of dropIds) fulfillmentAccess(wallet, dropId);
+        const count = await boundedRead(common.repository.countManualReviewCheckouts(dropIds));
+        return { response: apiResponse(fulfillmentRoutes.manualReviewCount, requestBody, { dropIds, count }), metrics, authOutcome: 'accepted' };
+      }
       if (requestBody.path === FULFILLMENT_MANUAL_REVIEW_PATH) {
-        const { dropId, limit, cursor } = requestBody;
-        const access = fulfillmentAccess(wallet, dropId);
-        const documents = await boundedRead(loadManualReviewDocuments({
-          ...common, dropId, limit, cursor,
+        const { dropIds, limit, cursor } = requestBody;
+        const scopes = new Map(dropIds.map(id => [id, {
+          ...fulfillmentAccess(wallet, id),
+          keys: stripeKeysForMode(env, fulfillmentProductForDrop(id)?.testnet === false ? 'live' : 'test'),
+        }]));
+        const documents = await boundedRead(common.repository.queryManualReviewCheckouts({
+          dropIds, limit: limit + 1, ...(cursor && { startAfter: cursor }),
         }));
         const page = documents.slice(0, limit);
+        const last = documents.length > limit ? page.at(-1) : undefined;
         const review = await manualReviewFromDocuments({
-          canViewSensitiveAddress: access.canViewSensitiveAddress,
+          scopes,
           documents: page,
-          nextCursor: documents.length > limit ? manualReviewDocumentCursor(dropId, page[page.length - 1]) : null,
-          dropId,
-          env,
+          nextCursor: last?.key.dropId ? manualReviewDocumentCursor(last.key.dropId, last) : null,
           providerFetch: trackedFetch,
           request,
           signal: deadline.signal,

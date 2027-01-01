@@ -124,6 +124,7 @@ function createReadRepositoryFixture(providerFetch: ProfileProviderFetch) {
     queryFulfillmentDuplicateFigures: async () => assert.fail('Unexpected duplicate figures query'),
     queryFulfillmentOrders: (args: Parameters<D1CommerceRepository['queryFulfillmentOrders']>[0]) =>
       loadDocuments({ operation: 'queryFulfillmentOrders', ...args }),
+    countManualReviewCheckouts: async () => assert.fail('Unexpected manual-review count'),
     queryManualReviewCheckouts: (args: Parameters<D1CommerceRepository['queryManualReviewCheckouts']>[0]) =>
       loadDocuments({ operation: 'queryManualReviewCheckouts', ...args }),
     queryDeliveryOrderOwners: async (args: Readonly<{ startAfterOwner?: string; limit: number }>) => {

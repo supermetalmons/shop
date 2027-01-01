@@ -35,6 +35,7 @@ function props(overrides: Partial<Props> = {}): Props {
     showDropId: false,
     hasMore: false,
     loading: false,
+    paused: false,
     error: null,
     onLoadMore: () => undefined,
     ...overrides,
@@ -50,6 +51,16 @@ test('an empty page with more results keeps Load more usable', (t) => {
   assert.equal((button as HTMLButtonElement).disabled, false);
   fireEvent.click(button);
   assert.equal(onLoadMore.mock.callCount(), 1);
+});
+
+test('the menu uses the D1 total during loading and distinguishes a failed count from zero', () => {
+  const view = render(createElement(FulfillmentManualReviewMenu, props({ total: 28, loading: true })));
+  assert.ok(view.getByText('28 checkouts'));
+  view.rerender(createElement(FulfillmentManualReviewMenu, props({ total: 28, checkouts: [checkout()], hasMore: true })));
+  assert.ok(view.getByText('1 of 28 checkouts'));
+  view.rerender(createElement(FulfillmentManualReviewMenu, props({ error: 'Count unavailable' })));
+  assert.equal(view.queryByText('0 checkouts'), null);
+  assert.ok(view.getByRole('button', { name: 'Retry' }));
 });
 
 test('loaded counts retain plus until the final page and preserve checkout details', () => {

@@ -133,6 +133,32 @@ test('read cooldowns survive local cache updates without renewing their deadline
   assert.equal(ethereumReadRefetchInterval(query, false), false);
 });
 
+test('retained cooldowns outlive the query only for the same client and session key', async t => {
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  const client = new QueryClient();
+  const other = new QueryClient();
+  t.after(() => { client.clear(); other.clear(); });
+  const key = ['shipments', 'wallet', NOW + 3_600_000];
+  const limited = unavailable(600_000);
+  const read = (target: QueryClient, queryKey: typeof key, fail = false) => target.fetchQuery({
+    queryKey, retry: false, gcTime: 0,
+    queryFn: context => runEthereumRead({ ...context, retainCooldown: true }, async () => {
+      if (fail) throw limited;
+      return 'fresh';
+    }),
+  });
+  await assert.rejects(read(client, key, true), error => error === limited);
+  client.removeQueries({ queryKey: key });
+  now += 599_999;
+  assert.equal(await read(other, key), 'fresh');
+  assert.equal(await read(client, ['shipments', 'other', key[2]]), 'fresh');
+  assert.equal(await read(client, ['shipments', 'wallet', NOW + 7_200_000]), 'fresh');
+  await assert.rejects(read(client, key), error => error === limited);
+  now++;
+  assert.equal(await read(client, key), 'fresh');
+});
+
 test('invalidating a warm retry cannot bypass its in-progress failure hint', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW });
   t.mock.method(Math, 'random', () => 0);

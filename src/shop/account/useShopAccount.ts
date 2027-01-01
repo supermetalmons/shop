@@ -94,7 +94,7 @@ export function useShopAccount(
     enabled: Boolean(hasAuthenticatedAccount && canUseAdminViewer && isViewerMode && owner),
     queryFn: async ({ signal }) => {
       signal.throwIfAborted();
-      const result = await getAdminProfileView(owner || '', { limit: DEFAULT_SHIPMENT_PAGE_LIMIT });
+      const result = await getAdminProfileView(owner || '', { limit: DEFAULT_SHIPMENT_PAGE_LIMIT }, signal);
       signal.throwIfAborted();
       return result;
     },

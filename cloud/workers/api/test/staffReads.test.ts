@@ -31,6 +31,7 @@ test('all staff reads reject anonymous identities before accessing data', async 
     [ADMIN_DELIVERY_ORDER_OWNERS_PATH, {}],
     [FULFILLMENT_ORDERS_PATH, { dropId: 'card_nft_2' }],
     [fulfillmentRoutes.duplicateFigures.path, { dropId: 'little_swag_boxes' }],
+    [fulfillmentRoutes.manualReviewCount.path, { dropIds: ['card_nft_2'] }],
     [FULFILLMENT_MANUAL_REVIEW_PATH, { dropId: 'card_nft_2' }],
   ];
   for (const [path, body] of cases) {
@@ -674,6 +675,7 @@ test('delivery-order owner pagination enforces v1 cursors and page-size bounds',
       queryShipmentHistoryPage: async () => assert.fail('Unexpected paged shipment query'),
       queryFulfillmentDuplicateFigures: async () => assert.fail('Unexpected duplicate figures query'),
       queryFulfillmentOrders: async () => [],
+      countManualReviewCheckouts: async () => 0,
       queryManualReviewCheckouts: async () => [],
       queryDeliveryOrderOwners: async ({ limit }) => {
         queryLimits.push(limit);

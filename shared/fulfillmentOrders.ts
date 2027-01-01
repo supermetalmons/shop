@@ -3,7 +3,7 @@ import type { FulfillmentManualReviewRequest, FulfillmentOrdersRequest } from '.
 import { normalizeDropId } from './deploymentCore.ts';
 import { parseDmxFulfillmentProof } from './ethereum/dmxFulfillment.ts';
 import { DMX_STRIPE_FULFILLMENT_MODE, isDmxStripeDropId } from './ethereum/dmxStripe.ts';
-import { isFulfillmentManualReviewCursor } from './fulfillmentManualReviewPagination.ts';
+import { DEFAULT_MANUAL_REVIEW_LIMIT, isFulfillmentManualReviewCursor } from './fulfillmentManualReviewPagination.ts';
 import { matchesFulfillmentVisibility } from './fulfillmentOrderVisibility.ts';
 import { isFulfillmentOrdersCursor } from './fulfillmentOrdersPagination.ts';
 import { DMX_REDEMPTION_DELIVERY_ORDER_SOURCE } from './fulfillmentSources.ts';
@@ -168,6 +168,15 @@ export function parseFulfillmentOrdersResponse(value: unknown, request: Fulfillm
   return { orders, ...(nextCursor === undefined ? {} : { nextCursor }) };
 }
 
+const manualReviewCount = z.strictObject({ dropIds: z.array(nonempty), count });
+
+export function parseFulfillmentManualReviewCount(value: unknown, request: { dropIds: readonly string[] }) {
+  const result = manualReviewCount.safeParse(value).data;
+  if (!result || !result.dropIds.length || result.dropIds.length !== request.dropIds.length ||
+    result.dropIds.some((id, index) => id !== normalizeDropId(request.dropIds[index]))) return null;
+  return result;
+}
+
 const manualReviewCheckout = z.object({
   dropId: z.string(),
   sessionId: z.string(),
@@ -188,13 +197,11 @@ export type FulfillmentManualReviewCheckout = z.infer<typeof manualReviewCheckou
 export type FulfillmentManualReviewPage = NonNullable<ReturnType<typeof parseFulfillmentManualReviewResponse>>;
 
 export function parseFulfillmentManualReviewResponse(value: unknown, request: FulfillmentManualReviewRequest) {
-  const dropId = normalizeDropId(request.dropId);
+  const dropIds = (request.dropIds ?? [request.dropId]).map(id => normalizeDropId(id));
   const page = manualReviewPage.safeParse(value).data;
-  if (!dropId || !page || page.checkouts.some(checkout => checkout.dropId !== dropId)) return null;
+  if (!dropIds.length || dropIds.includes('') || !page || page.checkouts.length > (request.limit ?? DEFAULT_MANUAL_REVIEW_LIMIT) ||
+    page.checkouts.some(checkout => !dropIds.includes(checkout.dropId))) return null;
   const { nextCursor, checkouts } = page;
-  if (nextCursor !== null && !isFulfillmentManualReviewCursor(nextCursor, dropId)) return null;
-  const previous = request.cursor;
-  if (nextCursor && previous && nextCursor.sortAtMs === previous.sortAtMs &&
-    nextCursor.sessionId === previous.sessionId && nextCursor.documentPath === previous.documentPath) return null;
+  if (nextCursor !== null && !isFulfillmentManualReviewCursor(nextCursor, dropIds, request.cursor)) return null;
   return { checkouts, nextCursor };
 }

@@ -249,6 +249,24 @@ groups the figures by media ID and returns only representative figure IDs,
 media IDs and duplicate counts. It does not load addresses or notification
 records.
 
+The manual review badge reads `/fulfillment/manual-review-count` with
+`dropIds` for 1–20 distinct drops. The Worker verifies access to every drop
+before counting distinct reviewable Stripe sessions per drop in D1.
+The response echoes the selected drops and gives their combined `count`.
+Opening the menu calls `/fulfillment/manual-review-checkouts` with the same
+selection. The single-drop `dropId` form remains supported. The default
+page covers 25 records across all selected drops, newest first. Ties sort
+by ascending drop ID, then descending session ID and document path. The
+Worker requests Stripe details for the page only, using each drop's payment
+mode and the operator's address permissions. Continue past empty filtered
+pages while `nextCursor` is present.
+
+Use `npm run deploy:both` to publish the API first. Older storefronts can
+still send `dropId`. The [current storefront](../src/fulfillment/useFulfillmentManualReview.ts)
+requires the count route and combined pagination. Keep both available
+when rolling back the API. A failed read leaves earlier pages visible
+and offers a retry at the same cursor.
+
 Migration [0059](../cloud/workers/api/commerce-migrations/0059_fulfillment_visibility.sql)
 adds a virtual visibility column and a partial index on ready delivery
 orders. The first rollout requires the full Commerce audit and API-first

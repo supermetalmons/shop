@@ -1,4 +1,4 @@
-import type { QueryFunctionContext } from '@tanstack/react-query';
+import type { QueryClient, QueryFunctionContext } from '@tanstack/react-query';
 import { abortScope } from '../lib/abortScope';
 import { EthereumApiError, EthereumNetworkError } from './request';
 
@@ -9,6 +9,7 @@ const PERMANENT_CODES = new Set(['invalid-argument', 'unauthenticated', 'permiss
 const MAX_IMMEDIATE_RETRY_DELAY_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647;
 const queryCooldowns = new WeakMap<object, EthereumApiError>();
+const retainedCooldowns = new WeakMap<QueryClient, Map<string, EthereumApiError>>();
 
 function transient(error: unknown): boolean {
   if (error instanceof EthereumApiError) return TRANSIENT_STATUSES.has(error.status) && !PERMANENT_CODES.has(error.code ?? '');
@@ -25,8 +26,19 @@ export function rememberEthereumCooldown(query: ReadQuery, error: unknown) {
   if (error.retryAtMs > Math.max(previous, Date.now())) queryCooldowns.set(query, error);
 }
 
+function retainReadCooldown(client: QueryClient, key: string, error: EthereumApiError) {
+  const entries = retainedCooldowns.get(client) ?? new Map<string, EthereumApiError>();
+  for (const [id, saved] of entries) {
+    if (!cooldown(saved)) entries.delete(id);
+  }
+  entries.set(key, error);
+  retainedCooldowns.set(client, entries);
+}
+
 export async function runEthereumRead<T>(
-  { client, queryKey, signal: querySignal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
+  { client, queryKey, signal: querySignal, retainCooldown }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'> & {
+    retainCooldown?: boolean;
+  },
   read: (signal: AbortSignal) => Promise<T>,
   operationSignal?: AbortSignal,
 ): Promise<T> {
@@ -39,15 +51,23 @@ export async function runEthereumRead<T>(
   try {
     if (operationSignal?.aborted) cancelOperation();
     signal.throwIfAborted();
-    const previous = query && queryCooldowns.get(query);
+    const retained = retainCooldown ? retainedCooldowns.get(client) : undefined;
+    const previous = query && (queryCooldowns.get(query) ?? retained?.get(query.queryHash));
     if (cooldown(previous) > 0) throw previous;
-    if (query) queryCooldowns.delete(query);
+    if (query) {
+      queryCooldowns.delete(query);
+      retained?.delete(query.queryHash);
+    }
     const value = await read(signal);
     signal.throwIfAborted();
     return value;
   } catch (error) {
     signal.throwIfAborted();
-    if (query) rememberEthereumCooldown(query, error);
+    if (query) {
+      rememberEthereumCooldown(query, error);
+      const saved = queryCooldowns.get(query);
+      if (retainCooldown && saved) retainReadCooldown(client, query.queryHash, saved);
+    }
     throw error;
   } finally {
     operationSignal?.removeEventListener('abort', cancelOperation);

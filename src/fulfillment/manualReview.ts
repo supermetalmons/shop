@@ -1,5 +1,4 @@
 import type { FulfillmentManualReviewCheckout } from '../types';
-import { manualReviewSortAt } from '../../shared/fulfillmentManualReviewPagination';
 
 export function formatOrderDate(ts?: number) {
   if (!ts) return 'Date pending';
@@ -30,21 +29,6 @@ export function manualReviewCheckoutKey(
   checkout: Pick<FulfillmentManualReviewCheckout, 'dropId' | 'sessionId'>,
 ): string {
   return `${checkout.dropId}:${checkout.sessionId}`;
-}
-
-function compareStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-export function sortManualReviewCheckouts(
-  checkouts: readonly FulfillmentManualReviewCheckout[],
-): FulfillmentManualReviewCheckout[] {
-  return [...checkouts].sort(
-    (a, b) =>
-      manualReviewSortAt(b) - manualReviewSortAt(a) ||
-      compareStrings(a.dropId, b.dropId) ||
-      compareStrings(b.sessionId, a.sessionId),
-  );
 }
 
 export function dedupeManualReviewCheckouts(

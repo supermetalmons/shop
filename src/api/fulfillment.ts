@@ -70,6 +70,7 @@ export function addFulfillmentOrderToShipStationRequestPayload(
 
 const getOrders = endpoint(fulfillmentRoutes.orders, 'Invalid fulfillment orders response');
 const getDuplicates = endpoint(fulfillmentRoutes.duplicateFigures, 'Invalid fulfillment duplicate figures response');
+const getManualReviewCount = endpoint(fulfillmentRoutes.manualReviewCount, 'Invalid fulfillment manual-review count');
 const getManualReview = endpoint(fulfillmentRoutes.manualReview, 'Invalid fulfillment manual-review response');
 const updateStatus = endpoint(fulfillmentRoutes.orderStatus, 'Invalid fulfillment status response');
 const updateAddress = endpoint(fulfillmentRoutes.orderAddress, 'Invalid fulfillment address response');
@@ -129,12 +130,16 @@ export function createFulfillmentApiClient(
     return getDuplicates(callProfileApi, { dropId: request.dropId }, undefined, { signal });
   }
 
-  function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest) {
+  function getFulfillmentManualReviewCount(dropIds: readonly string[], signal?: AbortSignal) {
+    return getManualReviewCount(callProfileApi, { dropIds }, undefined, { signal });
+  }
+
+  function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest, signal?: AbortSignal) {
     return getManualReview(callProfileApi, {
-      dropId: args.dropId,
+      ...(args.dropIds ? { dropIds: args.dropIds } : { dropId: args.dropId }),
       ...(args.limit === undefined ? {} : { limit: args.limit }),
       ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
-    });
+    }, undefined, { signal });
   }
 
   function updateFulfillmentStatus(
@@ -201,6 +206,7 @@ export function createFulfillmentApiClient(
 
   return {
     addFulfillmentOrderToShipStation,
+    getFulfillmentManualReviewCount,
     getFulfillmentShipStationLabel,
     getFulfillmentShipStationRates,
     listFulfillmentDuplicateFigures,
@@ -217,6 +223,7 @@ const fulfillmentApiClient = createFulfillmentApiClient();
 
 export const {
   addFulfillmentOrderToShipStation,
+  getFulfillmentManualReviewCount,
   getFulfillmentShipStationLabel,
   getFulfillmentShipStationRates,
   listFulfillmentDuplicateFigures,

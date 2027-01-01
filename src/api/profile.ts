@@ -126,12 +126,12 @@ export function createProfileApiClient(
     return loadState(callProfileApi, { shipmentsPage: { limit: DEFAULT_SHIPMENT_PAGE_LIMIT } });
   }
 
-  async function getAdminProfileView(ownerWallet: string, shipmentsPage: ShipmentPageRequest = {}): Promise<GetAdminProfileViewResponse> {
-    return adminProfile(callProfileApi, { ownerWallet, shipmentsPage });
+  async function getAdminProfileView(ownerWallet: string, shipmentsPage: ShipmentPageRequest = {}, signal?: AbortSignal): Promise<GetAdminProfileViewResponse> {
+    return adminProfile(callProfileApi, { ownerWallet, shipmentsPage }, undefined, { signal });
   }
 
-  async function getAnonymousStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, expectedAuthSubject?: string | null): Promise<ShipmentHistoryPage> {
-    return anonymousHistory(callProfileApi, { shipmentsPage }, undefined, { expectedAuthSubject });
+  async function getAnonymousStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, expectedAuthSubject?: string | null, signal?: AbortSignal): Promise<ShipmentHistoryPage> {
+    return anonymousHistory(callProfileApi, { shipmentsPage }, undefined, { expectedAuthSubject, signal });
   }
 
   async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, chainId: DmxSaleChainId = 11155111,
@@ -140,12 +140,13 @@ export function createProfileApiClient(
       undefined, { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject, signal });
   }
 
-  async function getProfileShipments(ownerWallet: string, page: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
-    const { orders, nextCursor } = await shipments(callProfileApi, { ownerWallet, shipmentsPage: page });
+  async function getProfileShipments(ownerWallet: string, page: ShipmentPageRequest = {}, signal?: AbortSignal): Promise<ShipmentHistoryPage> {
+    const { orders, nextCursor } = await shipments(callProfileApi, { ownerWallet, shipmentsPage: page }, undefined, { signal });
     return { orders, nextCursor };
   }
 
-  async function getShipmentPresence(request: ShipmentPresenceRequest, expectedAuthSubject?: string | null): Promise<ShipmentPresenceResponse> {
+  async function getShipmentPresence(request: ShipmentPresenceRequest, expectedAuthSubject?: string | null,
+    signal?: AbortSignal): Promise<ShipmentPresenceResponse> {
     const sessions = [...new Set(request.stripeSessionIds ?? [])];
     const deliveries = [...new Map((request.deliveries ?? []).map((delivery) => [
       JSON.stringify([delivery.dropId, delivery.deliveryId]), delivery,
@@ -166,6 +167,7 @@ export function createProfileApiClient(
           : { scope: request.scope }),
         stripeSessionIds, deliveries: deliveryRefs,
       }, undefined, {
+        signal,
         onCredential: (subject) => {
           if (authSubject !== undefined && subject !== authSubject) {
             throw new ProfileApiError({ code: 'auth-subject-changed', message: 'Authentication changed. Please retry.' });

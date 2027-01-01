@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
 import { createElement, useMemo, useState } from 'react';
 import { Connection, PublicKey } from '@solana/web3.js';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WalletContext, type WalletContextState } from '@solana/wallet-adapter-react';
 import { WalletModalContext } from '@solana/wallet-adapter-react-ui';
 import type { FulfillmentOrder } from '../../../src/types.ts';
@@ -29,6 +29,7 @@ const ETHEREUM_DROP = '111k_devnet';
 const DMX_DROP = 'divination_machina_x_testnet';
 const ORDERS_PATH = '/api/fulfillment/orders';
 const DUPLICATES_PATH = '/api/fulfillment/duplicate-figures';
+const MANUAL_REVIEW_COUNT_PATH = '/api/fulfillment/manual-review-count';
 const MANUAL_REVIEW_PATH = '/api/fulfillment/manual-review-checkouts';
 
 Object.defineProperty(globalThis, 'IntersectionObserver', {
@@ -44,6 +45,7 @@ Object.defineProperty(globalThis, 'IntersectionObserver', {
 
 afterEach(async () => {
   cleanup();
+  onlineManager.setOnline(true);
   await clearStaffWalletSession();
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -123,6 +125,8 @@ function interceptRequests(options: {
   duplicates?: (signal?: AbortSignal | null) => Response | Promise<Response>;
   pendingEthereumOrders?: Promise<Response>;
   pendingEthereumReview?: Promise<Response>;
+  reviewCount?: (dropIds: readonly string[]) => Response;
+  reviewPage?: (continuation: boolean) => Response;
   ethereumPreview?: () => Response | undefined;
   statusUpdate?: (deliveryId: number) => Promise<Response>;
   withManualReview?: boolean;
@@ -169,9 +173,15 @@ function interceptRequests(options: {
         nextCursor: null,
       });
     }
+    if (path === MANUAL_REVIEW_COUNT_PATH) {
+      assert.ok(body.dropIds);
+      if (options.reviewCount) return options.reviewCount(body.dropIds);
+      if (body.dropIds.includes(ETHEREUM_DROP) && options.pendingEthereumReview) return options.pendingEthereumReview;
+      return Response.json({ dropIds: body.dropIds, count: options.withManualReview && body.dropIds.includes('card_nft_2') ? 1 : 0 });
+    }
     if (path === MANUAL_REVIEW_PATH) {
-      if (body.dropId === ETHEREUM_DROP && options.pendingEthereumReview) return options.pendingEthereumReview;
-      if (body.dropId === 'card_nft_2' && options.withManualReview) return Response.json({
+      if (options.reviewPage) return options.reviewPage(Boolean(body.cursor));
+      if (body.dropIds?.includes('card_nft_2') && options.withManualReview) return Response.json({
         checkouts: [{ dropId: 'card_nft_2', sessionId: 'manual-review', owner: 'owner-wallet', address: {} }],
         nextCursor: null,
       });
@@ -307,7 +317,10 @@ function assertOrdinaryRequests(requests: ReturnType<typeof interceptRequests>, 
   assert.equal(orderReads.length, 1);
   assert.equal(orderReads[0].dropId, undefined);
   assert.deepEqual([...(orderReads[0].dropIds ?? [])].sort(), expected);
-  assert.deepEqual(requests.filter(request => request.path === MANUAL_REVIEW_PATH).map(({ dropId }) => dropId).sort(), expected);
+  const counts = requests.filter(request => request.path === MANUAL_REVIEW_COUNT_PATH);
+  assert.equal(counts.length, 1);
+  assert.deepEqual([...(counts[0].dropIds ?? [])].sort(), expected);
+  assert.equal(requests.some(request => request.path === MANUAL_REVIEW_PATH), false);
   assert.equal(requests.some(({ path, dropId, dropIds }) =>
     path.startsWith('/ethereum/') || dropId === ETHEREUM_DROP || dropIds?.includes(ETHEREUM_DROP)), false);
 }
@@ -412,7 +425,8 @@ test('All drops reads duplicate counts only for Not shipped and discards stale r
   assert.equal(view.queryByText('1 x 2'), null);
   assert.ok(view.getByText('1 x 1'));
   assert.equal(signals.length, 2);
-  assert.equal(requests.filter(call => call.path === MANUAL_REVIEW_PATH && call.dropId === LITTLE_SWAG_BOXES_DROP_ID).length, 1);
+  assert.equal(requests.filter(call => call.path === MANUAL_REVIEW_COUNT_PATH && call.dropIds?.includes(LITTLE_SWAG_BOXES_DROP_ID)).length, 1);
+  assert.equal(requests.some(request => request.path === MANUAL_REVIEW_PATH), false);
   const dropPicker = view.getByRole('combobox', { name: 'Drop' });
   fireEvent.change(dropPicker, { target: { value: LITTLE_SWAG_BOXES_DROP_ID } });
   await waitFor(() => assert.equal(signals.length, 3));
@@ -752,6 +766,148 @@ async function assertOrdinaryExports(view: ReturnType<typeof render>) {
   assert.deepEqual(Object.keys(addresses), ['card_nft_2:7']);
 }
 
+test('a failed review count leaves orders usable and retries independently from the menu', async t => {
+  await installSession(ADMIN);
+  t.mock.method(console, 'error', () => undefined);
+  let attempts = 0;
+  const requests = interceptRequests({
+    withManualReview: true,
+    reviewCount: dropIds => ++attempts === 1
+      ? Response.json({ error: { code: 'unavailable', message: 'Count unavailable' } }, { status: 503 })
+      : Response.json({ dropIds, count: 1 }),
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN }));
+  await view.findByText('Order 7');
+  fireEvent.click(await view.findByRole('button', { name: 'Needs manual review, count unavailable' }));
+  assert.ok(view.getByText('Count unavailable'));
+  assert.equal(requests.some(request => request.path === MANUAL_REVIEW_PATH), false);
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }));
+  await view.findByText('manual-review');
+  assert.equal(attempts, 2);
+  assert.equal(requests.filter(request => request.path === MANUAL_REVIEW_PATH).length, 1);
+  assert.equal(requests.filter(request => request.path === ORDERS_PATH).length, 1);
+  assert.ok(view.getByText('Order 7'));
+});
+
+for (const offlineAt of ['count', 'first page'] as const) {
+  test(`an offline review ${offlineAt} explains the pause and resumes once on reconnect`, async () => {
+    await installSession(ADMIN);
+    const requests = interceptRequests({ withManualReview: true });
+    if (offlineAt === 'count') onlineManager.setOnline(false);
+    const view = render(createElement(AppHarness, { wallet: ADMIN }));
+    const name = offlineAt === 'count' ? 'Needs manual review, waiting for a connection' : 'Needs manual review, 1 checkout';
+    const trigger = await view.findByRole('button', { name });
+    assert.equal(trigger.textContent, offlineAt === 'count' ? '?' : '1');
+    await act(async () => onlineManager.setOnline(false));
+    fireEvent.click(trigger);
+    const waiting = await view.findByText(/Waiting for a connection/);
+    assert.equal(waiting.getAttribute('role'), 'status');
+    assert.equal(view.queryByText('0 checkouts'), null);
+    assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_COUNT_PATH).length, offlineAt === 'count' ? 0 : 1);
+    assert.equal(requests.some(row => row.path === MANUAL_REVIEW_PATH), false);
+    await act(async () => onlineManager.setOnline(true));
+    await view.findByText('manual-review');
+    assert.equal(trigger.textContent, '1');
+    assert.equal(view.queryByText(/Waiting for a connection/), null);
+    assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_COUNT_PATH).length, 1);
+    assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_PATH).length, 1);
+  });
+}
+
+test('closing a paused review menu cancels the deferred lookup until it reopens', async () => {
+  await installSession(ADMIN);
+  const requests = interceptRequests({ withManualReview: true });
+  const view = render(createElement(AppHarness, { wallet: ADMIN }));
+  const trigger = await view.findByRole('button', { name: 'Needs manual review, 1 checkout' });
+  await act(async () => onlineManager.setOnline(false));
+  fireEvent.click(trigger);
+  await view.findByText(/Waiting for a connection/);
+  fireEvent.click(trigger);
+  await act(async () => onlineManager.setOnline(true));
+  assert.equal(requests.some(row => row.path === MANUAL_REVIEW_PATH), false);
+  fireEvent.click(trigger);
+  await view.findByText('manual-review');
+  assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_PATH).length, 1);
+});
+
+test('offline review pagination preserves loaded rows and resumes the same page once', async () => {
+  await installSession(ADMIN);
+  const dropId = 'card_nft_2';
+  const requests = interceptRequests({
+    reviewCount: dropIds => Response.json({ dropIds, count: 2 }),
+    reviewPage: continuation => Response.json({
+      checkouts: [{ dropId, sessionId: continuation ? 'cs_older' : 'cs_newer', owner: 'buyer', address: {} }],
+      nextCursor: continuation ? null : {
+        version: 1, dropId, sortAtMs: 10, sessionId: 'cs_newer', documentPath: 'drops/card_nft_2/stripeCheckouts/cs_newer',
+      },
+    }),
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN }));
+  fireEvent.click(await view.findByRole('button', { name: 'Needs manual review, 2 checkouts' }));
+  await view.findByText('cs_newer');
+  await act(async () => onlineManager.setOnline(false));
+  fireEvent.click(view.getByRole('button', { name: 'Load more' }));
+  await view.findByText(/Waiting for a connection/);
+  assert.ok(view.getByText('cs_newer'));
+  assert.equal(view.queryByRole('button', { name: 'Load more' }), null);
+  assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_PATH).length, 1);
+  await act(async () => onlineManager.setOnline(true));
+  await view.findByText('cs_older');
+  assert.ok(view.getByText('cs_newer'));
+  assert.equal(view.queryByText(/Waiting for a connection/), null);
+  assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_PATH).length, 2);
+});
+
+test('a growing review queue shows the same lower bound on the badge and menu until the final page', async () => {
+  await installSession(ADMIN);
+  const dropId = 'card_nft_2';
+  const checkouts = Array.from({ length: 27 }, (_, i) => ({
+    dropId, sessionId: 'cs_' + (27 - i), failedAt: 27 - i, owner: 'buyer', address: {},
+  }));
+  const requests = interceptRequests({
+    reviewCount: dropIds => Response.json({ dropIds, count: 1 }),
+    reviewPage: continuation => Response.json({
+      checkouts: continuation ? checkouts.slice(25) : checkouts.slice(0, 25),
+      nextCursor: continuation ? null : {
+        version: 1, dropId, sortAtMs: 3, sessionId: 'cs_3', documentPath: 'drops/card_nft_2/stripeCheckouts/cs_3',
+      },
+    }),
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN }));
+  const trigger = await view.findByRole('button', { name: 'Needs manual review, 1 checkout' });
+  fireEvent.click(trigger);
+  await view.findByText('25+ checkouts');
+  assert.equal(trigger.textContent, '25+');
+  assert.equal(trigger.getAttribute('aria-label'), 'Needs manual review, at least 25 checkouts');
+  fireEvent.click(trigger);
+  assert.equal(trigger.textContent, '25+');
+  fireEvent.click(trigger);
+  fireEvent.click(view.getByRole('button', { name: 'Load more' }));
+  await view.findByText('27 checkouts');
+  assert.equal(trigger.textContent, '27');
+  assert.equal(trigger.getAttribute('aria-label'), 'Needs manual review, 27 checkouts');
+  assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_COUNT_PATH).length, 1);
+  assert.equal(requests.filter(row => row.path === MANUAL_REVIEW_PATH).length, 2);
+});
+
+test('All drops reads one badge, loads one review page on demand and keeps it across order filters', async () => {
+  await installSession(ADMIN);
+  const requests = interceptRequests({ withManualReview: true });
+  const view = render(createElement(AppHarness, { wallet: ADMIN }));
+  const trigger = await view.findByRole('button', { name: 'Needs manual review, 1 checkout' });
+  assertOrdinaryRequests(requests, ADMIN);
+  fireEvent.click(trigger);
+  await view.findByText('manual-review');
+  const counts = requests.filter(request => request.path === MANUAL_REVIEW_COUNT_PATH);
+  assert.deepEqual(requests.filter(request => request.path === MANUAL_REVIEW_PATH).map(row => row.dropIds), [counts[0].dropIds]);
+  fireEvent.change(view.getByRole('combobox', { name: 'Order filter' }), { target: { value: 'not_shipped' } });
+  assert.equal(view.queryByRole('dialog', { name: 'Needs manual review' }), null);
+  fireEvent.click(trigger);
+  await view.findByText('manual-review');
+  assert.equal(requests.filter(request => request.path === MANUAL_REVIEW_PATH).length, 1);
+  assert.equal(requests.filter(request => request.path === MANUAL_REVIEW_COUNT_PATH).length, 1);
+});
+
 for (const menu of [
   { button: 'Fulfillment export menu', role: 'menu', name: 'Fulfillment exports' },
   { button: 'Needs manual review, 1 checkout', role: 'dialog', name: 'Needs manual review' },
@@ -821,9 +977,9 @@ test('the admin loads Ethereum only when selected and returning to All drops cle
   fireEvent.change(view.getByRole('combobox', { name: 'Drop' }), { target: { value: ETHEREUM_DROP } });
   await view.findByText('111K · Ethereum test order');
   assert.equal(view.queryByText('Order 7'), null);
-  for (const path of [ORDERS_PATH, MANUAL_REVIEW_PATH]) {
-    assert.deepEqual(requests.filter((request) => request.path === path).map(({ dropId }) => dropId), [ETHEREUM_DROP]);
-  }
+  assert.deepEqual(requests.filter(request => request.path === ORDERS_PATH).map(({ dropId }) => dropId), [ETHEREUM_DROP]);
+  assert.deepEqual(requests.filter(request => request.path === MANUAL_REVIEW_COUNT_PATH).map(({ dropIds }) => dropIds), [[ETHEREUM_DROP]]);
+  assert.equal(requests.some(request => request.path === MANUAL_REVIEW_PATH), false);
   requests.length = 0;
 
   fireEvent.change(view.getByRole('combobox', { name: 'Drop' }), { target: { value: '' } });
@@ -952,7 +1108,7 @@ test('switching from the admin to another operator ignores pending Ethereum orde
   const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: ETHEREUM_DROP }));
   await waitFor(() => {
     assert.equal(requests.filter(({ path, dropId }) => path === ORDERS_PATH && dropId === ETHEREUM_DROP).length, 1);
-    assert.equal(requests.filter(({ path, dropId }) => path === MANUAL_REVIEW_PATH && dropId === ETHEREUM_DROP).length, 1);
+    assert.equal(requests.filter(({ path, dropIds }) => path === MANUAL_REVIEW_COUNT_PATH && dropIds?.includes(ETHEREUM_DROP)).length, 1);
   });
   requests.length = 0;
 
@@ -965,10 +1121,7 @@ test('switching from the admin to another operator ignores pending Ethereum orde
   assert.equal(view.queryByRole('option', { name: '111K · Ethereum testnet' }), null);
   await act(async () => {
     pendingOrders.resolve(Response.json({ orders: [order(ETHEREUM_DROP)], nextCursor: null }));
-    pendingReview.resolve(Response.json({
-      checkouts: [{ dropId: ETHEREUM_DROP, sessionId: 'ethereum-review', owner: 'owner-wallet', address: {} }],
-      nextCursor: null,
-    }));
+    pendingReview.resolve(Response.json({ dropIds: [ETHEREUM_DROP], count: 1 }));
   });
   assert.equal(view.queryByText('111K · Ethereum test order'), null);
   assert.equal(view.queryByRole('button', { name: /Needs manual review/ }), null);

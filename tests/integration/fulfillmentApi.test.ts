@@ -34,6 +34,7 @@ test('fulfillment clients read and update the same order through the Worker', as
   assert.equal(orders[0].fulfillmentStatus, updated.fulfillmentStatus);
   assert.equal(orders[0].fulfillmentTrackingVersion, updated.fulfillmentTrackingVersion);
   assert.equal(orders[0].address.full, full);
+  assert.deepEqual(await client.getFulfillmentManualReviewCount([dropId]), { dropIds: [dropId], count: 0 });
   assert.deepEqual(await client.listFulfillmentManualReviewCheckouts({ dropId }), { checkouts: [], nextCursor: null });
 });
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { focusManager, hashKey, onlineManager, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { DEFAULT_SHIPMENT_PAGE_LIMIT } from '../../shared/shipmentHistory';
 import { getAnonymousStripeDeliveryHistory, getShipmentPresence } from '../api/profile';
 import { isRetryableApiError } from '../lib/apiErrors';
 import { pendingStripeCheckoutRecoverySessionIds, stripeCheckoutRetryDelay } from '../lib/stripeCheckoutRecovery';
@@ -20,14 +21,14 @@ function useGuestRead<T>({ queryKey, enabled, stopAt, read, pending, historyRevi
   queryKey: QueryKey;
   enabled: boolean;
   stopAt: number;
-  read: () => Promise<T>;
+  read: (signal: AbortSignal) => Promise<T>;
   pending: (data: T) => boolean;
   historyRevision?: string;
 }) {
   const client = useQueryClient();
   const key = hashKey(queryKey);
   // React Query retains the last good page. Only this effect schedules requests.
-  const query = useQuery({ queryKey, queryFn: read, enabled: false, retry: false, networkMode: 'always' });
+  const query = useQuery({ queryKey, queryFn: ({ signal }) => read(signal), enabled: false, retry: false, networkMode: 'always' });
   const { refetch } = query;
 
   useEffect(() => {
@@ -95,7 +96,7 @@ export function useStripeGuestRecovery({
     queryKey: [...queryKey, 'presence', attempt, selectors],
     enabled: selectors.length > 0,
     stopAt,
-    read: () => getShipmentPresence({ scope: 'anonymous', stripeSessionIds: selectors }, authSubject),
+    read: signal => getShipmentPresence({ scope: 'anonymous', stripeSessionIds: selectors }, authSubject, signal),
     pending: data => pendingStripeCheckoutRecoverySessionIds(selectors, data.stripeSessionIds).length > 0,
   });
   const matches = presence.data?.stripeSessionIds;
@@ -109,7 +110,7 @@ export function useStripeGuestRecovery({
     queryKey: [...queryKey, 'orders'],
     enabled: historyEnabled && presence.isFetched,
     stopAt,
-    read: () => getAnonymousStripeDeliveryHistory({ limit: 50 }, authSubject),
+    read: signal => getAnonymousStripeDeliveryHistory({ limit: DEFAULT_SHIPMENT_PAGE_LIMIT }, authSubject, signal),
     pending: () => retryingPresence,
     historyRevision: hashKey([attempt, selectors, matches, retryingPresence]),
   });

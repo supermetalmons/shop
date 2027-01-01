@@ -19,7 +19,7 @@ export function fulfillmentClient(t: TestContext, providerFetch: typeof fetch, f
     const route = Object.values(fulfillmentRoutes).find(route => route.path === path);
     assert.ok(route, `Unexpected fulfillment route ${path}`);
     return route.path === fulfillmentRoutes.orders.path || route.path === fulfillmentRoutes.manualReview.path ||
-      route.path === fulfillmentRoutes.duplicateFigures.path
+      route.path === fulfillmentRoutes.manualReviewCount.path || route.path === fulfillmentRoutes.duplicateFigures.path
       ? handleStaffReadRequest(request, env, route.path, {}, reads)
       : handleProfileWriteRequest(request, env, route.path, {}, writes);
   }));

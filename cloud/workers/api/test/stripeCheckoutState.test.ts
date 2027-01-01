@@ -263,6 +263,7 @@ test('table-only checkout runtime rejects legacy mode without affecting ordinary
   await assert.rejects(repository.get(key), { code: 'unavailable' });
   await assert.rejects(repository.get(commerceKeys.stripeCheckout('drop', 'cs_absent')), { code: 'unavailable' });
   await assert.rejects(repository.queryManualReviewCheckouts({ dropId: 'drop', limit: 25 }), { code: 'unavailable' });
+  await assert.rejects(repository.countManualReviewCheckouts(['drop']), { code: 'unavailable' });
   await assert.rejects(repository.queryStaleStripeFulfillments(100), { code: 'unavailable' });
   await assert.rejects(repository.queryDueStripeTerminalNotifications(100), { code: 'unavailable' });
   const unit = await repository.begin(Date.now());

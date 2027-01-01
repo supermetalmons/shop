@@ -8,7 +8,6 @@ import {
   manualReviewCheckoutKey,
   manualReviewIssueText,
   shortenStripeSessionId,
-  sortManualReviewCheckouts,
 } from '../../../src/fulfillment/manualReview.ts';
 import {
   canCollapseFulfillmentOrderGroupContact,
@@ -163,14 +162,13 @@ test('contact collapse requires the same normalized name, address, and email', (
   assert.equal(canCollapseFulfillmentOrderGroupContact([first]), false);
 });
 
-test('manual-review helpers preserve priority, dedupe, issue, and display fallbacks', () => {
+test('manual-review helpers preserve API order, dedupe, issue, and display fallbacks', () => {
   const latest = manualReviewCheckout('z-drop', 'cs_latest', { failedAt: 300 });
   const tiedSessionZ = manualReviewCheckout('a-drop', 'cs_z', { createdAt: 200 });
   const tiedSessionA = manualReviewCheckout('a-drop', 'cs_a', { createdAt: 200 });
   const duplicate = manualReviewCheckout('a-drop', 'cs_z', { errorMessage: 'duplicate' });
 
-  assert.deepEqual(sortManualReviewCheckouts([tiedSessionA, latest, tiedSessionZ]), [latest, tiedSessionZ, tiedSessionA]);
-  assert.deepEqual(dedupeManualReviewCheckouts([tiedSessionZ, duplicate, tiedSessionA]), [tiedSessionZ, tiedSessionA]);
+  assert.deepEqual(dedupeManualReviewCheckouts([latest, tiedSessionZ, duplicate, tiedSessionA]), [latest, tiedSessionZ, tiedSessionA]);
   assert.equal(manualReviewCheckoutKey(tiedSessionZ), 'a-drop:cs_z');
   assert.equal(manualReviewIssueText({ ...latest, errorMessage: 'provider failed' }), 'provider failed');
   assert.equal(manualReviewIssueText({ ...latest, manualRefundReviewReason: 'refund review' }), 'refund review');

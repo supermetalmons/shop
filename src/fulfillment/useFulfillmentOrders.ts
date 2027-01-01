@@ -1,13 +1,12 @@
 import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { listFulfillmentManualReviewCheckouts, listFulfillmentOrders } from '../api/fulfillment';
+import { listFulfillmentOrders } from '../api/fulfillment';
 import type { FulfillmentOrderVisibilityFilter } from '../lib/fulfillmentOrderVisibility';
 import type { FulfillmentOrder, FulfillmentOrdersCursor } from '../types';
-import { useFulfillmentManualReview } from './useFulfillmentManualReview';
 import { fetchFulfillmentOrderPage } from './orderPages';
 import { fulfillmentOrderKey } from './orders';
 import type { StatusSaveResult } from './orderTracking';
 
-const defaultFulfillmentApi = { listFulfillmentOrders, listFulfillmentManualReviewCheckouts };
+const defaultFulfillmentApi = { listFulfillmentOrders };
 
 type OrderUpdater = (order: FulfillmentOrder) => FulfillmentOrder;
 
@@ -98,10 +97,6 @@ export function useFulfillmentOrders(
   const dropIdsKey = JSON.stringify(dropIds);
   const selectedDropIds = useMemo<string[]>(() => JSON.parse(dropIdsKey), [dropIdsKey]);
   const canLoad = enabled && Boolean(walletAddress) && selectedDropIds.length > 0;
-  const manualReview = useFulfillmentManualReview(
-    { walletAddress, enabled, dropIds: selectedDropIds },
-    api.listFulfillmentManualReviewCheckouts,
-  );
   const isCurrentScope = useCallback(
     () => canLoad && generationRef.current === state.generation,
     [canLoad, state.generation],
@@ -179,7 +174,6 @@ export function useFulfillmentOrders(
     scopeVersion: state.generation,
     orders: state.orders,
     orderPageKeys: state.orderPageKeys,
-    ...manualReview,
     loading: state.loading,
     loadingMore: state.loadingMore,
     hasMore: state.hasMore,

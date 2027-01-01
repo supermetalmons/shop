@@ -563,6 +563,86 @@ test('a throttled second shipment page delays manual retries and polling across 
   assert.equal(view.result.current.history.error, null);
 });
 
+test('a settled shipment cooldown survives page eviction, remount, retry and invalidation until its deadline', async t => {
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler(defaultScheduler));
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: start });
+  const f = fixture(t);
+  const key = ['dmx-redemption-shipments', f.scope, f.saved.expiresAtMs];
+  const reads: number[] = [];
+  f.shipments.mock.mockImplementation(async (_session, _signal, page) => {
+    reads.push(Date.now() - start);
+    if (page?.cursor) throw new EthereumApiError(429, 'Busy', 'resource-exhausted', null, 60_000);
+    return { orders: [], nextCursor: { version: 1 as const, owner, sortAtMs: start,
+      documentPath: `drops/${f.saved.dropId}/deliveryOrders/40` } };
+  });
+  const tick = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+  const view = f.mount();
+  await act(async () => {});
+  await act(async () => { await view.result.current.history.fetchMore(); });
+  assert.equal(view.result.current.history.error?.message, 'Busy');
+  view.unmount();
+  await tick(45_000);
+  assert.equal(f.client.getQueryState(key), undefined);
+  const remounted = f.mount();
+  await act(async () => {});
+  await act(async () => {
+    await remounted.result.current.history.retry();
+    await f.client.invalidateQueries({ queryKey: key });
+  });
+  await tick(14_999);
+  assert.deepEqual(reads, [0, 0]);
+  await tick(1);
+  assert.deepEqual(reads, [0, 0, 60_000]);
+  assert.equal(remounted.result.current.history.ready, true);
+});
+
+for (const switchWallet of [false, true]) {
+  test(`confirmation waits for shipment pagination and refreshes only the current wallet (switch=${switchWallet})`, async t => {
+    const f = fixture(t);
+    const confirmed = Promise.withResolvers<DmxRedemptionStatus>();
+    f.statusRead.mock.mockImplementation(() => confirmed.promise);
+    writeDmxRedemptionState(f.scope, { burnedIds: [], active: { requestId, tokenIds: ['7'], addressId: 'a'.repeat(20),
+      addressFingerprint: 'a'.repeat(64), createdAt: Date.now(), attempted: true } });
+    const older = Promise.withResolvers<{ orders: DeliveryOrderSummary[]; nextCursor: null }>();
+    const row = (deliveryId: number): DeliveryOrderSummary => ({
+      dropId: f.saved.dropId, deliveryId, status: 'ready_to_ship', items: [{ kind: 'dude', refId: deliveryId }],
+    });
+    const cursor = { version: 1 as const, owner, sortAtMs: 40, documentPath: `drops/${f.saved.dropId}/deliveryOrders/40` };
+    const reads: (number | null)[] = [];
+    let pageSignal: AbortSignal | undefined;
+    f.shipments.mock.mockImplementation(async (_session, signal, page) => {
+      reads.push(page?.cursor?.sortAtMs ?? null);
+      if (!page?.cursor) return { orders: reads.length === 1 ? [row(40)] : [row(42), row(40)], nextCursor: cursor };
+      pageSignal ??= signal;
+      return older.promise;
+    });
+    const view = f.mount();
+    await waitFor(() => assert.equal(view.result.current.history.hasMore, true));
+    let pagination!: Promise<void>;
+    await act(async () => { pagination = view.result.current.history.fetchMore(); });
+    await act(async () => {
+      confirmed.resolve({ chainId: f.config.chainId, orderId: 42, requestId, tokenIds: ['7'], state: 'confirmed',
+        finalized: true, orderPublished: true, transactionHash: hash, expiresAtMs: Date.now() + 60_000 });
+    });
+    await waitFor(() => assert.equal(readDmxRedemptionState(f.scope).active, null));
+    assert.equal(pageSignal?.aborted, false);
+    assert.deepEqual(reads, [null, 40]);
+    if (switchWallet) view.rerender({ currentWallet: { ...f.wallet, address: other } });
+    await act(async () => { older.resolve({ orders: [row(1)], nextCursor: null }); await pagination; });
+    if (switchWallet) {
+      assert.equal(pageSignal?.aborted, true);
+      assert.deepEqual(reads, [null, 40]);
+      assert.deepEqual(view.result.current.history.orders, []);
+    } else {
+      await waitFor(() => assert.deepEqual(view.result.current.history.orders.map(order => order.deliveryId), [42, 40, 1]));
+      assert.deepEqual(reads, [null, 40, null, 40]);
+      assert.equal(view.result.current.history.hasMore, false);
+    }
+  });
+}
+
 test('a late rate limit from cancelled shipment pagination does not delay a remount', async t => {
   const f = fixture(t);
   const pending = Promise.withResolvers<never>();

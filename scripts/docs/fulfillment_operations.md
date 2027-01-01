@@ -258,6 +258,15 @@ and orders with no shipping status. Changing the order filter reloads the
 list and preserves manual review and unsaved ShipStation measurements.
 Changing wallets or drops clears those measurements.
 
+**Needs manual review** counts flagged checkouts across the selected drops.
+Open the badge to load Stripe details for up to 25 records at a time. Choose
+**Load more** for older checkouts. A count like **25+** means at least 25
+distinct checkouts have loaded and more records remain to check. The final
+page gives the exact total. A question mark means the count is unknown.
+Open the menu to check. If a request fails, choose **Retry** to resume
+from the interrupted page. If the menu says it is waiting for a connection,
+loading resumes automatically when you're back online.
+
 When **Not shipped** includes Little Swag Boxes, **New Duplicates** counts
 copies of each artwork across the entire drop. It includes figures inside
 boxes and loose figures. If none have shipped, the count excludes one

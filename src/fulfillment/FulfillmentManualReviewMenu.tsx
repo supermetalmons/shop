@@ -10,29 +10,37 @@ import {
 
 type FulfillmentManualReviewMenuProps = {
   checkouts: readonly FulfillmentManualReviewCheckout[];
+  total?: number;
   showDropId: boolean;
   hasMore: boolean;
   loading: boolean;
+  paused: boolean;
   error: string | null;
   onLoadMore: () => void | Promise<void>;
 };
 
 export function FulfillmentManualReviewMenu({
   checkouts,
+  total,
   showDropId,
   hasMore,
   loading,
+  paused,
   error,
   onLoadMore,
 }: FulfillmentManualReviewMenuProps) {
-  const count = `${checkouts.length}${hasMore ? '+' : ''}`;
+  const count = total ?? checkouts.length;
+  const partial = hasMore && checkouts.length >= count;
+  const label = count === 1 && !partial ? 'checkout' : 'checkouts';
   return (
     <div className="manual-review-menu" role="dialog" aria-label="Needs manual review">
       <div className="manual-review-menu__head">
         <div className="manual-review-menu__title">Needs manual review</div>
-        <div className="muted small">
-          {count} {checkouts.length === 1 && !hasMore ? 'checkout' : 'checkouts'}
-        </div>
+        {total !== undefined || checkouts.length || hasMore ? (
+          <div className="muted small">
+            {hasMore && !partial ? `${checkouts.length} of ` : ''}{partial ? `${checkouts.length}+` : count} {label}
+          </div>
+        ) : null}
       </div>
       <div className="manual-review-menu__list">
         {checkouts.map((checkout) => {
@@ -61,8 +69,10 @@ export function FulfillmentManualReviewMenu({
         })}
       </div>
       <div className="manual-review-menu__footer">
-        {error ? <div className="small" role="alert">{error}</div> : null}
-        {hasMore || error || loading ? (
+        {paused ? (
+          <div className="muted small" role="status">Waiting for a connection. Loading will resume automatically.</div>
+        ) : error ? <div className="small" role="alert">{error}</div> : null}
+        {!paused && (hasMore || error || loading) ? (
           <button type="button" disabled={loading} onClick={() => { void onLoadMore(); }}>
             {loading ? 'Loading…' : error ? 'Retry' : 'Load more'}
           </button>

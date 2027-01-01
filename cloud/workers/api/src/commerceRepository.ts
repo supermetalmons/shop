@@ -30,6 +30,7 @@ import {
   fulfillmentOrdersQuery,
   legacyClaimAssignmentsQuery,
   manualReviewCheckoutsQuery,
+  manualReviewCountQuery,
   pendingReadyNotificationsQuery,
   staleStripeFulfillmentsQuery,
   shipmentHistoryPageQuery,
@@ -87,6 +88,11 @@ function parseFigureField(value: unknown): unknown {
   if (value === null) return null;
   if (typeof value !== 'string') throw unavailableCommerceData();
   return JSON.parse(value);
+}
+
+function validFulfillmentDrops(dropIds: readonly string[]) {
+  return Array.isArray(dropIds) && dropIds.length > 0 && dropIds.length <= MAX_FULFILLMENT_ORDER_DROPS &&
+    dropIds.every(isCommerceDocumentSegment) && new Set(dropIds).size === dropIds.length;
 }
 
 export class D1CommerceRepository {
@@ -233,8 +239,7 @@ export class D1CommerceRepository {
     const limit = positiveQueryLimit(args.limit);
     const { dropIds } = args;
     if (dropIds !== undefined && (
-      !Array.isArray(dropIds) || !dropIds.length || dropIds.length > MAX_FULFILLMENT_ORDER_DROPS ||
-      !dropIds.every(isCommerceDocumentSegment) || new Set(dropIds).size !== dropIds.length ||
+      !validFulfillmentDrops(dropIds) ||
       args.dropId !== undefined || args.includeUndated !== true || !normalizeFulfillmentOrderVisibilityFilter(args.visibility)
     )) throw new CommerceRepositoryError('invalid-argument', 'Invalid fulfillment drop selection.');
     if (args.startAfter !== undefined && (
@@ -271,10 +276,21 @@ export class D1CommerceRepository {
     return summary.result();
   }
 
+  async countManualReviewCheckouts(dropIds: readonly string[]): Promise<number> {
+    if (!validFulfillmentDrops(dropIds)) throw new CommerceRepositoryError('invalid-argument', 'Invalid manual-review drops.');
+    const query = manualReviewCountQuery(dropIds);
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
+    const total = result.results[0]?.total;
+    if (result.results.length !== 1 || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) throw unavailableCommerceData();
+    return total;
+  }
+
   async queryManualReviewCheckouts(args: ManualReviewCheckoutsQueryArgs): Promise<CommerceDocumentRecord[]> {
     const limit = positiveQueryLimit(args.limit);
-    if (limit > MAX_MANUAL_REVIEW_LIMIT + 1 || (args.startAfter !== undefined &&
-      !isFulfillmentManualReviewCursor(args.startAfter, args.dropId))) {
+    const dropIds = args.dropIds ?? [args.dropId];
+    if (!validFulfillmentDrops(dropIds) || (args.dropIds !== undefined && args.dropId !== undefined) ||
+      limit > MAX_MANUAL_REVIEW_LIMIT + 1 || (args.startAfter !== undefined &&
+      !isFulfillmentManualReviewCursor(args.startAfter, dropIds))) {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid manual-review pagination.');
     }
     return this.readDocuments(manualReviewCheckoutsQuery({ ...args, limit }), 'manual-review-checkouts', 'stripe_checkout');

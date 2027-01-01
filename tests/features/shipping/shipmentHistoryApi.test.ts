@@ -43,6 +43,19 @@ test('shipment API clients always request pages and validate continuation owners
   await assert.rejects(missing.getProfileShipments(OWNER), /Invalid shipment history/);
 });
 
+test('shipment pagination passes cancellation through all profile clients', async () => {
+  const { signal } = new AbortController();
+  const api = client(async ({ path }, _, _capture, options) => {
+    assert.equal(options?.signal, signal);
+    if (path === '/admin/profile') return { profile: { wallet: OWNER, orders: [] }, nextCursor: null };
+    if (path === '/profile/anonymous-stripe-delivery-history') return { orders: [], nextCursor: null };
+    return { responseMode: 'shipments', wallet: OWNER, orders: [], nextCursor: null };
+  });
+  await api.getProfileShipments(OWNER, {}, signal);
+  await api.getAdminProfileView(OWNER, {}, signal);
+  await api.getAnonymousStripeDeliveryHistory({}, 'buyer', signal);
+});
+
 test('admin and anonymous shipment clients require valid cursors on every page', async () => {
   for (const cursorFields of [{}, { nextCursor: undefined }, { nextCursor: {} }]) {
     const api = client(async ({ path }) => path === '/admin/profile'

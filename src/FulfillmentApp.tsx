@@ -23,6 +23,7 @@ import { FulfillmentStatusModal } from './fulfillment/FulfillmentStatusModal';
 import { FulfillmentAddressModal } from './fulfillment/FulfillmentAddressModal';
 import { FulfillmentShipStationModal } from './fulfillment/FulfillmentShipStationModal';
 import { useFulfillmentOrders } from './fulfillment/useFulfillmentOrders';
+import { useFulfillmentManualReview } from './fulfillment/useFulfillmentManualReview';
 import { useFulfillmentDuplicates } from './fulfillment/useFulfillmentDuplicates';
 import { FulfillmentExportMenu } from './fulfillment/FulfillmentExportMenu';
 import { preventRepeatedActivation } from './fulfillment/exportFiles';
@@ -177,11 +178,6 @@ export default function FulfillmentApp({
     scopeVersion,
     orders,
     orderPageKeys,
-    manualReviewCheckouts,
-    manualReviewHasMore,
-    manualReviewLoading,
-    manualReviewError,
-    loadMoreManualReview,
     loading,
     loadingMore,
     hasMore,
@@ -200,13 +196,14 @@ export default function FulfillmentApp({
     onReset: resetOrderUi,
   });
 
-  const manualReviewVisible = manualReviewCheckouts.length > 0 || manualReviewHasMore || Boolean(manualReviewError);
-  const manualReviewCount = `${manualReviewCheckouts.length}${manualReviewHasMore ? '+' : ''}`;
+  const review = useFulfillmentManualReview({
+    walletAddress: authenticatedWallet, enabled: hasFulfillmentAccess, dropIds: selectedDropIds, open: manualReviewMenuOpen,
+  });
   useEffect(() => {
-    if (!manualReviewVisible && manualReviewMenuOpen) {
+    if (!review.visible && manualReviewMenuOpen) {
       setManualReviewMenuOpen(false);
     }
-  }, [manualReviewVisible, manualReviewMenuOpen]);
+  }, [review.visible, manualReviewMenuOpen]);
 
   const displayedOrders = useMemo(
     () => filterFulfillmentOrdersByVisibility(orders, orderVisibilityFilter),
@@ -441,14 +438,14 @@ export default function FulfillmentApp({
               ) : null}
               {selectedDropIds.length ? (
                 <div className="fulfillment-toolbar-actions">
-                  {manualReviewVisible ? (
+                  {review.visible ? (
                     <div className="manual-review-menu-wrap" ref={manualReviewMenuRef}>
                       <button
                         type="button"
                         className="manual-review-button"
-                        aria-label={`Needs manual review, ${manualReviewCount} ${
-                          manualReviewCheckouts.length === 1 && !manualReviewHasMore ? 'checkout' : 'checkouts'
-                        }`}
+                        aria-label={review.count === undefined && review.paused ? 'Needs manual review, waiting for a connection' :
+                          review.count === undefined ? 'Needs manual review, count unavailable' :
+                          `Needs manual review, ${review.partial ? 'at least ' : ''}${review.count} ${review.count === 1 ? 'checkout' : 'checkouts'}`}
                         aria-haspopup="dialog"
                         aria-expanded={manualReviewMenuOpen}
                         title="Needs manual review"
@@ -458,16 +455,18 @@ export default function FulfillmentApp({
                         }}
                       >
                         <FiAlertTriangle aria-hidden="true" />
-                        <span>{manualReviewCount}</span>
+                        <span>{review.count ?? '?'}{review.partial && '+'}</span>
                       </button>
                       {manualReviewMenuOpen ? (
                         <FulfillmentManualReviewMenu
-                          checkouts={manualReviewCheckouts}
+                          total={review.count}
+                          checkouts={review.checkouts}
                           showDropId={showManualReviewDropId}
-                          hasMore={manualReviewHasMore}
-                          loading={manualReviewLoading}
-                          error={manualReviewError}
-                          onLoadMore={loadMoreManualReview}
+                          hasMore={review.hasMore}
+                          loading={review.loading}
+                          paused={review.paused}
+                          error={review.error}
+                          onLoadMore={review.loadMore}
                         />
                       ) : null}
                     </div>

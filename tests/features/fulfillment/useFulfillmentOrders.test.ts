@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
-import type { FulfillmentManualReviewCheckout, FulfillmentOrder, FulfillmentOrdersCursor } from '../../../src/types.ts';
+import type { FulfillmentOrder, FulfillmentOrdersCursor } from '../../../src/types.ts';
 import type { StatusSaveResult } from '../../../src/fulfillment/orderTracking.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
@@ -13,7 +13,6 @@ const { loadAllFulfillmentOrders } = await import('../../../src/fulfillment/orde
 type Options = Parameters<typeof useFulfillmentOrders>[0];
 type Api = NonNullable<Parameters<typeof useFulfillmentOrders>[1]>;
 type OrdersResponse = Awaited<ReturnType<Api['listFulfillmentOrders']>>;
-type ReviewResponse = Awaited<ReturnType<Api['listFulfillmentManualReviewCheckouts']>>;
 
 afterEach(() => {
   cleanup();
@@ -27,15 +26,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function createApi(deferReviews = false) {
+function createApi() {
   const orderCalls: Array<{
     args: Parameters<Api['listFulfillmentOrders']>[0];
     signal?: AbortSignal;
     pending: ReturnType<typeof deferred<OrdersResponse>>;
-  }> = [];
-  const reviewCalls: Array<{
-    args: Parameters<Api['listFulfillmentManualReviewCheckouts']>[0];
-    pending: ReturnType<typeof deferred<ReviewResponse>>;
   }> = [];
   const api: Api = {
     listFulfillmentOrders(args, signal) {
@@ -43,14 +38,8 @@ function createApi(deferReviews = false) {
       orderCalls.push({ args, pending, signal });
       return pending.promise;
     },
-    listFulfillmentManualReviewCheckouts(args) {
-      const pending = deferred<ReviewResponse>();
-      reviewCalls.push({ args, pending });
-      if (!deferReviews) pending.resolve({ checkouts: [], nextCursor: null });
-      return pending.promise;
-    },
   };
-  return { api, orderCalls, reviewCalls };
+  return { api, orderCalls };
 }
 
 function options(overrides: Partial<Options> = {}): Options {
@@ -81,93 +70,8 @@ function order(dropId: string, deliveryId: number, createdAt = deliveryId): Fulf
   };
 }
 
-function checkout(dropId: string, sessionId: string, failedAt: number): FulfillmentManualReviewCheckout {
-  return { dropId, sessionId, failedAt, owner: `owner-${sessionId}`, address: {} };
-}
-
 function cursor(id: string): FulfillmentOrdersCursor {
   return { id, processedAt: { seconds: 100, nanos: 0 } };
-}
-
-function reviewCursor(dropId: string, sessionId: string): NonNullable<ReviewResponse['nextCursor']> {
-  return { version: 1, dropId, sessionId, sortAtMs: 100, documentPath: `drops/${dropId}/stripeCheckouts/${sessionId}` };
-}
-
-test('manual-review pages are independent, bounded, deduplicated, and retry only failed drops', async (t) => {
-  t.mock.method(console, 'warn', () => undefined);
-  const { api, orderCalls, reviewCalls } = createApi(true);
-  const { result } = mount(options({ dropIds: ['drop-a', 'drop-b'] }), api);
-  await act(async () => {
-    orderCalls[0].pending.resolve({ orders: [], nextCursor: null });
-  });
-  assert.equal(result.current.loading, false);
-  assert.equal(result.current.manualReviewLoading, true);
-  assert.ok(reviewCalls.every(({ args }) => args.limit === 25 && args.cursor === null));
-  const next = reviewCursor('drop-a', 'cs_next');
-  await act(async () => {
-    reviewCalls[0].pending.resolve({ checkouts: [checkout('drop-a', 'cs_one', 300)], nextCursor: next });
-    reviewCalls[1].pending.reject(new Error('Review unavailable'));
-  });
-  assert.equal(result.current.manualReviewError, 'Review unavailable');
-  assert.equal(result.current.ordersLoadError, null);
-  assert.equal(result.current.ordersError, null);
-  let page!: Promise<void>;
-  act(() => { page = result.current.loadMoreManualReview(); void result.current.loadMoreManualReview(); });
-  assert.equal(reviewCalls.length, 4);
-  assert.deepEqual(reviewCalls[2].args.cursor, next);
-  assert.equal(reviewCalls[3].args.cursor, null);
-  await act(async () => {
-    reviewCalls[2].pending.resolve({ checkouts: [checkout('drop-a', 'cs_one', 300), checkout('drop-a', 'cs_two', 200)], nextCursor: null });
-    reviewCalls[3].pending.reject(new Error('Still unavailable'));
-    await page;
-  });
-  assert.deepEqual(result.current.manualReviewCheckouts.map((entry) => entry.sessionId), ['cs_one', 'cs_two']);
-  act(() => { page = result.current.loadMoreManualReview(); });
-  assert.equal(reviewCalls.length, 5);
-  assert.equal(reviewCalls[4].args.dropId, 'drop-b');
-  await act(async () => { reviewCalls[4].pending.resolve({ checkouts: [], nextCursor: null }); await page; });
-  assert.equal(result.current.manualReviewError, null);
-  assert.equal(result.current.manualReviewHasMore, false);
-  assert.equal(orderCalls.length, 1);
-});
-
-test('empty manual-review pages retain a usable cursor and partial count', async () => {
-  const { api, reviewCalls } = createApi(true);
-  const { result } = mount(options(), api);
-  await act(async () => { reviewCalls[0].pending.resolve({ checkouts: [], nextCursor: reviewCursor('drop-a', 'cs_filtered') }); });
-  assert.equal(result.current.manualReviewCheckouts.length, 0);
-  assert.equal(result.current.manualReviewHasMore, true);
-  let page!: Promise<void>;
-  act(() => { page = result.current.loadMoreManualReview(); });
-  await act(async () => { reviewCalls[1].pending.resolve({ checkouts: [checkout('drop-a', 'cs_valid', 1)], nextCursor: null }); await page; });
-  assert.equal(result.current.manualReviewCheckouts.length, 1);
-  assert.equal(result.current.manualReviewHasMore, false);
-});
-
-for (const scope of ['wallet', 'drop', 'access'] as const) {
-  test(`manual-review pagination ignores stale ${scope} results and callbacks`, async () => {
-    const { api, reviewCalls } = createApi(true);
-    const initial = options();
-    const { result, rerender } = mount(initial, api);
-    await act(async () => { reviewCalls[0].pending.resolve({ checkouts: [], nextCursor: reviewCursor('drop-a', 'cs_next') }); });
-    let page!: Promise<void>;
-    const oldLoad = result.current.loadMoreManualReview;
-    act(() => { page = oldLoad(); });
-    rerender({ ...initial,
-      ...(scope === 'wallet' ? { walletAddress: 'wallet-b' } : {}),
-      ...(scope === 'drop' ? { dropIds: ['drop-b'] } : {}),
-      ...(scope === 'access' ? { enabled: false } : {}),
-    });
-    await act(async () => {
-      reviewCalls[1].pending.resolve({ checkouts: [checkout('drop-a', 'cs_old', 1)], nextCursor: null });
-      await page;
-      await oldLoad();
-    });
-    assert.deepEqual(result.current.manualReviewCheckouts, []);
-    assert.equal(result.current.manualReviewError, null);
-    assert.equal(result.current.manualReviewLoading, scope !== 'access');
-    assert.equal(reviewCalls.length, scope === 'access' ? 2 : 3);
-  });
 }
 
 function keys(orders: readonly FulfillmentOrder[]): string[] {
@@ -265,10 +169,9 @@ test('complete exports stop before accepting pages from a previous fulfillment s
   assert.equal(orderCalls.length, 2);
 });
 
-test('initial load preserves Worker order and deduplicates across drops while manual-review failure stays optional', async (t) => {
-  const { api, orderCalls, reviewCalls } = createApi(true);
+test('initial load preserves Worker order and deduplicates across drops', async (t) => {
+  const { api, orderCalls } = createApi();
   const onReset = t.mock.fn();
-  const warning = t.mock.method(console, 'warn', () => undefined);
   const { result } = mount(options({ dropIds: ['drop-b', 'drop-a', 'drop-c'], onReset }), api);
 
   assert.equal(result.current.loading, true);
@@ -285,23 +188,16 @@ test('initial load preserves Worker order and deduplicates across drops while ma
       ],
       nextCursor: null,
     });
-    reviewCalls[0].pending.resolve({ checkouts: [checkout('drop-b', 'same-session', 200)], nextCursor: null });
-    reviewCalls[1].pending.resolve({ checkouts: [checkout('drop-a', 'same-session', 300), checkout('drop-a', 'old', 100), checkout('drop-a', 'old', 900)], nextCursor: null });
-    reviewCalls[2].pending.reject(new Error('Manual review unavailable'));
   });
 
   const expected = ['drop-b:2', 'drop-b:1', 'drop-a:2', 'drop-a:1'];
   assert.equal(result.current.orders.at(-1)?.createdAt, 100);
   assert.deepEqual(keys(result.current.orders), expected);
   assert.deepEqual(result.current.orderPageKeys, [expected]);
-  assert.deepEqual(result.current.manualReviewCheckouts.map((entry) => `${entry.dropId}:${entry.sessionId}`), [
-    'drop-a:same-session', 'drop-b:same-session', 'drop-a:old',
-  ]);
   assert.equal(result.current.ordersError, null);
   assert.equal(result.current.ordersLoadError, null);
   assert.equal(result.current.loading, false);
   assert.equal(result.current.hasMore, false);
-  assert.equal(warning.mock.callCount(), 1);
 });
 
 test('one busy drop can fill the first page before another drop contributes any orders', async () => {
@@ -327,7 +223,7 @@ test('one busy drop can fill the first page before another drop contributes any 
 });
 
 test('cross-drop pagination prevents overlap and preserves page boundaries and local edits', async (t) => {
-  const { api, orderCalls, reviewCalls } = createApi();
+  const { api, orderCalls } = createApi();
   const onReset = t.mock.fn();
   const initial = options({ dropIds: ['drop-a', 'drop-b'], onReset });
   const { result, rerender } = mount(initial, api);
@@ -371,7 +267,6 @@ test('cross-drop pagination prevents overlap and preserves page boundaries and l
   assert.equal(result.current.orders[0].address.full, 'Corrected address');
   assert.equal(result.current.orders[2].createdAt, 500);
   assert.equal(onReset.mock.callCount(), 1);
-  assert.equal(reviewCalls.length, 2);
 
   act(() => { page = result.current.loadMore(); });
   assert.deepEqual(orderCalls[2].args, { ...orderCalls[0].args, cursor: second });
@@ -426,13 +321,12 @@ test('a failed cross-drop page retains all rows and retries the same cursor', as
   assert.equal(result.current.ordersError, 'Export failed');
 });
 
-test('changing visibility cancels pagination and starts fresh without resetting manual review', async () => {
-  const { api, orderCalls, reviewCalls } = createApi(true);
+test('changing visibility cancels pagination and starts fresh with the new filter', async () => {
+  const { api, orderCalls } = createApi();
   const initial = options();
   const { result, rerender } = mount(initial, api);
   await act(async () => {
     orderCalls[0].pending.resolve({ orders: [order('drop-a', 1)], nextCursor: { id: '12', processedAt: null } });
-    reviewCalls[0].pending.resolve({ checkouts: [checkout('drop-a', 'cs_one', 1)], nextCursor: null });
   });
   const old = result.current;
   let page!: Promise<void>;
@@ -454,8 +348,6 @@ test('changing visibility cancels pagination and starts fresh without resetting 
   });
   assert.equal(orderCalls.length, 3);
   assert.deepEqual(keys(result.current.orders), ['drop-a:2']);
-  assert.equal(reviewCalls.length, 1);
-  assert.deepEqual(result.current.manualReviewCheckouts.map(row => row.sessionId), ['cs_one']);
 });
 
 test('only the latest filter waits for relevant status saves before reading its first page', async () => {

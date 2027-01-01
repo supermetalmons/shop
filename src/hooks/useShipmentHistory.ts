@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient, type InfiniteData, type UseInfiniteQueryResult } from '@tanstack/react-query';
 import {
   getAdminProfileView,
   getAnonymousStripeDeliveryHistory,
@@ -23,16 +23,15 @@ type ShipmentHistoryOptions = {
   identity: ShipmentHistoryIdentity | null;
   initialPage?: ShipmentHistoryPage;
   revision: number;
-  namespace?: 'dmx' | 'dmx-mainnet';
 };
 
-async function loadShipmentPage(identity: ShipmentHistoryIdentity, page: ShipmentPageRequest): Promise<ShipmentHistoryPage> {
-  if (identity.scope === 'wallet') return getProfileShipments(identity.owner, page);
+async function loadShipmentPage(identity: ShipmentHistoryIdentity, page: ShipmentPageRequest, signal: AbortSignal): Promise<ShipmentHistoryPage> {
+  if (identity.scope === 'wallet') return getProfileShipments(identity.owner, page, signal);
   if (identity.scope === 'admin') {
-    const response = await getAdminProfileView(identity.owner, page);
+    const response = await getAdminProfileView(identity.owner, page, signal);
     return { orders: response.profile.orders ?? [], nextCursor: response.nextCursor ?? null };
   }
-  const response = await getAnonymousStripeDeliveryHistory(page, identity.authSubject);
+  const response = await getAnonymousStripeDeliveryHistory(page, identity.authSubject, signal);
   return { orders: response.orders, nextCursor: response.nextCursor ?? null };
 }
 
@@ -42,13 +41,20 @@ type ShipmentHistoryRuntime = {
 
 const DEFAULT_RUNTIME: ShipmentHistoryRuntime = { loadPage: loadShipmentPage };
 
+export function checkShipmentCursor(previous: ShipmentHistoryCursor | null, next: ShipmentHistoryCursor | null) {
+  if (next && previous && (next.sortAtMs > previous.sortAtMs ||
+    (next.sortAtMs === previous.sortAtMs && next.documentPath >= previous.documentPath))) {
+    throw new Error('Shipment history cursor did not advance');
+  }
+}
+
 export function useShipmentHistory(
-  { identity, initialPage, revision, namespace }: ShipmentHistoryOptions,
+  { identity, initialPage, revision }: ShipmentHistoryOptions,
   runtime = DEFAULT_RUNTIME,
 ) {
   const client = useQueryClient();
   const key = JSON.stringify(identity ? [identity.authSubject, identity.sessionWallet, identity.scope, identity.owner] : null);
-  const queryKey = useMemo(() => [namespace === 'dmx' ? 'dmxShipmentHistory' : namespace === 'dmx-mainnet' ? 'dmxMainnetShipmentHistory' : 'shipmentHistory', key] as const, [key, namespace]);
+  const queryKey = useMemo(() => ['shipmentHistory', key] as const, [key]);
   const seeded = useRef<{ key: string; revision: number } | null>(null);
   const refreshRun = useRef<{ key: string; pending: boolean } | null>(null);
   const query = useInfiniteQuery({
@@ -61,10 +67,7 @@ export function useShipmentHistory(
       if (!identity) throw new Error('Shipment history identity is unavailable');
       const page = await runtime.loadPage(identity, { limit: DEFAULT_SHIPMENT_PAGE_LIMIT, cursor: pageParam }, signal);
       signal.throwIfAborted();
-      if (page.nextCursor && pageParam && (
-        page.nextCursor.sortAtMs > pageParam.sortAtMs ||
-        (page.nextCursor.sortAtMs === pageParam.sortAtMs && page.nextCursor.documentPath >= pageParam.documentPath)
-      )) throw new Error('Shipment history cursor did not advance');
+      checkShipmentCursor(pageParam, page.nextCursor);
       return page;
     },
     getNextPageParam: (page) => page.nextCursor ?? undefined,
@@ -122,6 +125,11 @@ export function useShipmentHistory(
     client.removeQueries({ queryKey, exact: true });
   }, [client, queryKey]);
 
+  return useShipmentList(query, identity && key);
+}
+
+export function useShipmentList(query: UseInfiniteQueryResult<InfiniteData<ShipmentHistoryPage>>, key: string | null) {
+  const { refetch } = query;
   const orders = useMemo(() => {
     const unique = new Map<string, ShipmentHistoryPage['orders'][number]>();
     for (const page of query.data?.pages ?? []) {
@@ -134,22 +142,22 @@ export function useShipmentHistory(
   }, [query.data]);
   const loadingRef = useRef<string | null>(null);
   const fetchMore = useCallback(async () => {
-    if (loadingRef.current === key || query.isFetching || !query.hasNextPage || !identity) return;
+    if (!key || loadingRef.current === key || query.isFetching || !query.hasNextPage) return;
     loadingRef.current = key;
     try {
       await query.fetchNextPage({ cancelRefetch: false });
     } finally {
       if (loadingRef.current === key) loadingRef.current = null;
     }
-  }, [identity, key, query.fetchNextPage, query.hasNextPage, query.isFetching]);
+  }, [key, query.fetchNextPage, query.hasNextPage, query.isFetching]);
   const retry = useCallback(async () => {
     if (query.isFetchNextPageError) await fetchMore();
     else await refetch({ cancelRefetch: false });
   }, [fetchMore, query.isFetchNextPageError, refetch]);
 
   return {
-    orders: identity ? orders : [],
-    hasMore: Boolean(identity && query.hasNextPage),
+    orders: key ? orders : [],
+    hasMore: Boolean(key && query.hasNextPage),
     loadingMore: query.isFetchingNextPage,
     fetching: query.isFetching,
     error: query.error,

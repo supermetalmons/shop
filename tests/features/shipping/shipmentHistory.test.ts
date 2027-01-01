@@ -203,7 +203,7 @@ for (const boundary of ['identity change', 'unmount'] as const) {
   });
 }
 
-test('a failed retained-page refresh settles and can retry without losing earlier data', async () => {
+test('a failed refresh keeps earlier data and a queued profile snapshot cannot undo a successful retry', async () => {
   const h = harness();
   await retainSecondPage(h);
   h.rerender({ ...h.options, revision: 2, initialPage: page([101], 101) });
@@ -219,14 +219,21 @@ test('a failed retained-page refresh settles and can retry without losing earlie
   act(() => { retry = h.result.current.retry(); });
   assert.equal(h.calls.length, 4);
   assert.equal(h.calls[3].cursor, null);
+  h.rerender({ ...h.options, revision: 3, initialPage: page([101], 101) });
   await act(async () => { h.calls[3].pending.resolve(page([102], 102)); });
   await waitFor(() => assert.equal(h.calls.length, 5));
   assert.deepEqual(h.calls[4].cursor, cursor(102));
   await act(async () => { h.calls[4].pending.resolve(page([101], 101)); await retry; });
+  await waitFor(() => assert.equal(h.calls.length, 6));
+  assert.equal(h.calls[5].cursor, null);
+  await act(async () => { h.calls[5].pending.resolve(page([102], 102)); });
+  await waitFor(() => assert.equal(h.calls.length, 7));
+  assert.deepEqual(h.calls[6].cursor, cursor(102));
+  await act(async () => { h.calls[6].pending.resolve(page([101], 101)); });
   await waitFor(() => assert.equal(h.result.current.fetching, false));
   assert.deepEqual(h.result.current.orders.map((order) => order.deliveryId), [102, 101]);
   assert.equal(h.result.current.error, null);
-  assert.equal(h.calls.length, 5);
+  assert.equal(h.calls.length, 7);
 });
 
 test('continuation failures retain data and retry the failed page', async () => {

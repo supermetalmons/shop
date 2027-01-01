@@ -54,6 +54,25 @@ test('manual review uses a bounded page, advances past filtered records, and doe
   assert.equal(fetched.length, 2);
 });
 
+test('filtered Unicode session IDs at the same time advance in SQLite binary order', async () => {
+  const state = fixture();
+  state.seed('cs_valid', 100);
+  state.seed('cs_bmp', 100, 'cs_\uE000');
+  state.seed('cs_supplementary', 100, 'cs_\u{1F600}');
+  const fetched: string[] = [];
+  const dependencies = { providerFetch: async (input: RequestInfo | URL) => { fetched.push(String(input)); return Response.json({}); } };
+  let cursor: FulfillmentManualReviewPage['nextCursor'] = null;
+  for (const sessionId of ['cs_\u{1F600}', 'cs_\uE000', null]) {
+    const { response } = await state.request({ limit: 1, cursor }, dependencies);
+    assert.equal(response.status, 200);
+    const page = await response.json() as FulfillmentManualReviewPage;
+    assert.deepEqual(page.checkouts.map(row => row.sessionId), sessionId === null ? ['cs_valid'] : []);
+    cursor = page.nextCursor;
+    assert.equal(cursor?.sessionId ?? null, sessionId);
+  }
+  assert.equal(fetched.length, 1);
+});
+
 test('oversized session IDs and document paths cannot block later pages', async () => {
   const state = fixture();
   state.seed('cs_old', 1);

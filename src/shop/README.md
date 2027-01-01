@@ -100,6 +100,16 @@ before checking for missing shipments. A changed listing can trigger a
 fresh verification in batches of up to 20. Buyers can retry unresolved
 orders outside the active poll.
 
+[DMX wallet shipments](../ethereum/useDmxRedemptionHistory.ts) share one
+paginated query per redemption scope and session expiry. Every 30 seconds
+the shop refreshes loaded pages in order, up to 100 shipments per request.
+Redemption confirmation waits for pending pagination before refreshing.
+Leaving the page clears shipment data and preserves any retry deadline.
+
+[Profile and guest shipments](../hooks/useShipmentHistory.ts) use the
+supplied first page for initial display. Multi-page refreshes read from
+page one with fresh cursors and keep the previous list visible until ready.
+
 Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for shop presentation and lifecycle resets. Claim links and suspended WIP backgrounds display Home while retaining their original URLs. Keep the shop and wallet provider mounted across shop routes so recovery continues.
 
 - `account`: sign-in, profile viewing, and shipment recovery/readiness.
