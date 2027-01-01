@@ -1,0 +1,76 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-degraded-milady-v31-20270101",
+  "definitionSha256": "7e4ffcd8bb4778cb5cf91839bfb1fb610c11bfe86cb5389ceabb26d9b9c90d2d",
+  "packageSha256": "1ba98115769083a6e92bcd44218cec575b177bf41e591d0754c36ede63b899c8",
+  "sourceSha256": "a94a53ee61b13ce8f91ffed4974ae0e6cd872f174740de48bb0371914175f324",
+  "predecessor": {
+    "catalogVersion": "111k-v30",
+    "manifestSha256": "7e66a754b99a668260d14dba407cdf8394d6e590529a38166146cc2dbf2868d5"
+  },
+  "target": {
+    "catalogVersion": "111k-v31",
+    "manifestSha256": "c21cf131b365ad3376657ac028830c41268582517939854b9515865fb2aa5337"
+  },
+  "preassignedCount": 400,
+  "totalCount": 1715,
+  "ordinaryCount": 0,
+  "readyCount": 400,
+  "futureCount": 1315,
+  "originalRevision": 75,
+  "sourceCatalogRevision": 23,
+  "observationUntilMs": 1798826082984,
+  "collectionBlocksFileSha256": "b10b9b83626c6f61f9ab0770ff0d4472e5257d7e382f0588c1fd2caa1f3cb67f",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "e6ce803ced13c751ef9d58ca3983e9304e9fe4c06a9c2398913bf13994476b5a",
+      "families": [
+        "paintings"
+      ],
+      "rows": 168487
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "7e4ffcd8bb4778cb5cf91839bfb1fb610c11bfe86cb5389ceabb26d9b9c90d2d",
+    "checkedAt": "2027-01-01T16:59:59.848Z",
+    "traitSources": 1715,
+    "mediaObjects": 1715
+  },
+  "applyMedia": {
+    "definitionSha256": "7e4ffcd8bb4778cb5cf91839bfb1fb610c11bfe86cb5389ceabb26d9b9c90d2d",
+    "checkedAt": "2027-01-01T17:02:41.384Z",
+    "traitSources": 1715,
+    "mediaObjects": 1715
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 1715,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "png": 1715
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "Degraded Milady",
+        "added": 1715,
+        "credits": [
+          {
+            "artists": [
+              "gremlins2movie"
+            ],
+            "count": 1715
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "e8458eaf84dd11debebe20641fc27f45cb35412a92c342e7551e34ba18fdc99f"
+  }
+}

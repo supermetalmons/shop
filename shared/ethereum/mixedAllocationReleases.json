@@ -766,5 +766,37 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-degraded-milady-v31-20270101",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "a94a53ee61b13ce8f91ffed4974ae0e6cd872f174740de48bb0371914175f324",
+    "predecessor": {
+      "catalogVersion": "111k-v30",
+      "manifestSha256": "7e66a754b99a668260d14dba407cdf8394d6e590529a38166146cc2dbf2868d5"
+    },
+    "target": {
+      "catalogVersion": "111k-v31",
+      "manifestSha256": "c21cf131b365ad3376657ac028830c41268582517939854b9515865fb2aa5337"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "9208521026533d97eeb2be39a3aa785f5abb8751a4a2665400242d7c7ae22684",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Degraded Milady",
+        "firstId": 97793,
+        "lastId": 99507,
+        "ownerCount": 400,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]
