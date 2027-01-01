@@ -4,7 +4,7 @@ This runbook covers Mons deployment and maintenance. Share the [mainnet VVV inte
 
 ## Operator setup
 
-The `111k-v31` catalog for new deployments contains 5,638 eggs, 99,507 paintings,
+The `111k-v32` catalog for new deployments contains 1,399 eggs, 103,746 paintings,
 58 videos, 3,000 3D models, 1,687 animations, and 1,221 HTML artworks.
 After counting all non-egg artworks, the importer draws from 76,700 available
 eggs to fill the 111,111 slots. The runtime supports bundled catalogs and packages activated in the
@@ -75,7 +75,7 @@ existing dimensions and recorded labels.
 
 | Export | Required rows | Companion rules |
 | --- | --- | --- |
-| `paintings.json` | `paintings/{id}.png` | Include all existing `paintings/alt/{id}.webp` variants. |
+| `paintings.json` | `paintings/{id}.png` | Keep the `.png` path for *All Spring…* JPEG originals. Include all existing `paintings/alt/{id}.webp` variants. |
 | `videos.json` | `videos/{id}.webp` and `videos/{id}.mp4` | Use identical pixel dimensions and collection block labels for both files. |
 | `3d.json` | `3d/{id}.png` | Publish the corresponding `3d/{id}.glb`. |
 | `animated.json` | `animated/{id}.png` | Use the root GIF or MP4. The mid MP4 is a separate preview. |
@@ -84,6 +84,9 @@ existing dimensions and recorded labels.
 
 For each new artwork, record the actual dimensions and exact block name as
 `[width, height, collectionBlock]`. A poster and its companion count once.
+For *All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings*,
+verify the JPEG originals against the CDN receipt. The release checks require
+`image/jpeg` for this block and `image/png` for other primary paintings.
 Before media checks, publish the media and `{family}/json/v0/{id}.json`
 with `collection block` and `attributes`.
 

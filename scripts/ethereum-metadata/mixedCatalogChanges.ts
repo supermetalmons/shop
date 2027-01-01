@@ -8,6 +8,13 @@ import { lookupRevealCollectionBlock, type RevealCollectionBlockLookup } from '.
 type Credit = { artists: readonly string[]; count: number };
 type Block = { family: string; collectionBlock: string; added: number; credits?: Credit[] };
 
+const ALL_SPRING = "All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings";
+
+export function mixedMediaFormat(url: string, category?: string, collectionBlock?: string) {
+  if (category === 'painting' && collectionBlock === ALL_SPRING) return 'jpeg';
+  return url.split('.').at(-1)!;
+}
+
 function paintingAlternates(catalog: RevealAssetCatalog) {
   const { count, variants } = catalog.categories.paintings;
   return variants?.alt ? variants.alt.assetIds?.length ?? count : 0;
@@ -18,9 +25,8 @@ export function mixedCatalogChanges(predecessor: RevealAssetCatalog, target: Rev
   const addedByFamily: Record<string, number> = {};
   const mediaFilesAdded: Record<string, number> = {};
   const additions: Block[] = [];
-  function countMedia(url: string, count = 1) {
-    const extension = url.split('.').at(-1)!;
-    mediaFilesAdded[extension] = (mediaFilesAdded[extension] ?? 0) + count;
+  function countMedia(format: string, count = 1) {
+    mediaFilesAdded[format] = (mediaFilesAdded[format] ?? 0) + count;
   }
   for (const category of REVEAL_ARTWORK_CATEGORIES) {
     const family = REVEAL_ASSET_FAMILIES[category];
@@ -45,14 +51,14 @@ export function mixedCatalogChanges(predecessor: RevealAssetCatalog, target: Rev
         group.credits.set(key, credit);
       }
       const media = revealCatalogMedia(target, category, id);
-      countMedia(media.image);
-      if (media.animation_url) countMedia(media.animation_url);
+      countMedia(mixedMediaFormat(media.image, category, collectionBlock));
+      if (media.animation_url) countMedia(mixedMediaFormat(media.animation_url));
     }
     for (const [collectionBlock, { added, credits }] of groups) {
       additions.push({ family, collectionBlock, added, ...(artists && { credits: [...credits.values()] }) });
     }
   }
   const paintingAlternatesAdded = paintingAlternates(target) - paintingAlternates(predecessor);
-  if (paintingAlternatesAdded) countMedia(target.categories.paintings.variants!.alt.pathTemplate, paintingAlternatesAdded);
+  if (paintingAlternatesAdded) countMedia(mixedMediaFormat(target.categories.paintings.variants!.alt.pathTemplate), paintingAlternatesAdded);
   return { addedByFamily, mediaFilesAdded, paintingAlternatesAdded, blocks: additions, ...(artists && { artistMappingSha256: artists.sha256 }) };
 }

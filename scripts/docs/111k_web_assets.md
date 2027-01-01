@@ -33,6 +33,9 @@ relative to the corresponding family directory.
 | Animated | `animated/{id}.png` | All four | `{id}.mp4` or `{id}.gif`, plus `mid/{id}.mp4` |
 | HTML | `html/{id}.png` | All four | `clean/{id}.html` for Drifella V, otherwise `{id}.html` |
 
+The *All Spring…* paintings use JPEG originals at `paintings/{id}.png`.
+Keep the supplied URL and decode the image using its `Content-Type`.
+
 Every family except eggs has four WebP variants. Keep the original asset ID
 and use the path for the desired size.
 

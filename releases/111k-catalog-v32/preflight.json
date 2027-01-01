@@ -1,0 +1,95 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-driflady-all-spring-v32-20270101",
+  "definitionSha256": "c24b7de871dfc45a7d983b784b9a8b7c95796e7cc54388c693665d292da4fdf2",
+  "packageSha256": "094bfceecb8b3cb84fa9f214eefaa226f8aafa5c6e69bdd8796ea8fdb309e50d",
+  "sourceSha256": "fe83c94e91c4c4f77e0635e52f2f774600db407528fa581b78d17f75301f6439",
+  "predecessor": {
+    "catalogVersion": "111k-v31",
+    "manifestSha256": "c21cf131b365ad3376657ac028830c41268582517939854b9515865fb2aa5337"
+  },
+  "target": {
+    "catalogVersion": "111k-v32",
+    "manifestSha256": "570e037bb1297357e1948b09d543c52b4d2773b36814e967fc080b3796a51569"
+  },
+  "preassignedCount": 575,
+  "totalCount": 4239,
+  "ordinaryCount": 0,
+  "readyCount": 575,
+  "futureCount": 3664,
+  "originalRevision": 78,
+  "sourceCatalogRevision": 24,
+  "observationUntilMs": 1798840180225,
+  "collectionBlocksFileSha256": "a39b8557c5680e5ede19922fff7573a86101c37b2542e9e1bb71ab8829344c46",
+  "supplied": [
+    {
+      "name": "supplied-input.json",
+      "sha256": "da550deb486e8ef698eb7e6076bc7c1cf806743b191ba0e5fbfd4bdc7d5ba767",
+      "families": [
+        "paintings"
+      ],
+      "rows": 172726
+    }
+  ],
+  "promotionMedia": {
+    "definitionSha256": "c24b7de871dfc45a7d983b784b9a8b7c95796e7cc54388c693665d292da4fdf2",
+    "checkedAt": "2027-01-01T21:02:59.966Z",
+    "traitSources": 4239,
+    "mediaObjects": 4239
+  },
+  "applyMedia": {
+    "definitionSha256": "c24b7de871dfc45a7d983b784b9a8b7c95796e7cc54388c693665d292da4fdf2",
+    "checkedAt": "2027-01-01T21:07:50.326Z",
+    "traitSources": 4239,
+    "mediaObjects": 4239
+  },
+  "catalogChanges": {
+    "addedByFamily": {
+      "paintings": 4239,
+      "videos": 0,
+      "3d": 0,
+      "animated": 0,
+      "html": 0
+    },
+    "mediaFilesAdded": {
+      "jpeg": 365,
+      "png": 3874
+    },
+    "paintingAlternatesAdded": 0,
+    "blocks": [
+      {
+        "family": "paintings",
+        "collectionBlock": "All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings",
+        "added": 365,
+        "credits": [
+          {
+            "artists": [
+              "parker ito"
+            ],
+            "count": 365
+          }
+        ]
+      },
+      {
+        "family": "paintings",
+        "collectionBlock": "driflady",
+        "added": 3874,
+        "credits": [
+          {
+            "artists": [
+              "evil biscuit",
+              "meinong",
+              "gremlins2movie",
+              "tojiba brand manager",
+              "turtle",
+              "dido pynell"
+            ],
+            "count": 3874
+          }
+        ]
+      }
+    ],
+    "artistMappingSha256": "7cdfe32e1e844914a7ab6a9aeb3c8a895d7113235c44f718f2dfdc1e1648f031"
+  }
+}

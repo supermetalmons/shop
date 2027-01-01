@@ -395,6 +395,34 @@ test('mixed preflight validates canonical metadata size and media on the holder 
     /Base or placeholder metadata exceeds/);
 });
 
+test('All Spring paintings require JPEG at canonical PNG paths without changing other paintings', async () => {
+  const { preflightMixedMedia } = await import('../../scripts/ethereum-metadata/mixedMedia.ts');
+  const { mixedCatalogChanges } = await import('../../scripts/ethereum-metadata/mixedCatalogChanges.ts');
+  const { selectRevealCollectionBlocks } = await import('../../shared/ethereum/revealCollectionBlocks.ts');
+  const spring = "All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings";
+  const last = targetCatalog.categories.paintings.count;
+  const prior = structuredClone(targetCatalog);
+  prior.categories.paintings.count -= 2;
+  const blocks = { ...collectionBlocks, ranges: { ...collectionBlocks.ranges,
+    painting: [[last - 1, spring], [last, 'driflady']] as const } };
+  const lookup = selectRevealCollectionBlocks(blocks, definition.target)!;
+  assert.deepEqual(mixedCatalogChanges(prior, targetCatalog, lookup).mediaFilesAdded, { jpeg: 1, png: 1 });
+  const groups = [spring, 'driflady'].map((collectionBlock, index) => ({
+    category: 'painting' as const, collectionBlock, firstId: last - 1 + index, lastId: last - 1 + index, ownerCount: 0,
+  }));
+  const run = (springType: string, drifladyType: string) => preflightMixedMedia({ ...definition, groups },
+    targetCatalog, async input => {
+      const path = new URL(String(input)).pathname;
+      const first = path.endsWith('/' + (last - 1) + '.json') || path.endsWith('/' + (last - 1) + '.png');
+      if (path.endsWith('.json')) return Response.json({ 'collection block': first ? spring : 'driflady', attributes: [] });
+      assert.match(path, /\/paintings\/\d+\.png$/);
+      return new Response('sample', { headers: { 'content-type': first ? springType : drifladyType, 'access-control-allow-origin': '*' } });
+    }, undefined, blocks, prior);
+  assert.equal((await run('image/jpeg', 'image/png')).mediaObjects, 2);
+  await assert.rejects(run('image/png', 'image/png'), /media failed/);
+  await assert.rejects(run('image/jpeg', 'image/jpeg'), /media failed/);
+});
+
 test('v9 preparation and frozen verification require standalone owner artworks and relics', async t => {
   const predecessorSource = (await readCatalogArchive(releaseInput('111k-catalog-v9', 'source.json.gz'))).toString('utf8');
   const { original: withRelics } = historicalCatalogInputs(9, predecessorSource);

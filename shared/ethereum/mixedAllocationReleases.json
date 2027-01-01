@@ -798,5 +798,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-driflady-all-spring-v32-20270101",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "fe83c94e91c4c4f77e0635e52f2f774600db407528fa581b78d17f75301f6439",
+    "predecessor": {
+      "catalogVersion": "111k-v31",
+      "manifestSha256": "c21cf131b365ad3376657ac028830c41268582517939854b9515865fb2aa5337"
+    },
+    "target": {
+      "catalogVersion": "111k-v32",
+      "manifestSha256": "570e037bb1297357e1948b09d543c52b4d2773b36814e967fc080b3796a51569"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "03aa0746590fc450aa5a93237e5c50ac54603c68848de8aef7462adefdae55bb",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings",
+        "firstId": 99508,
+        "lastId": 99872,
+        "ownerCount": 365,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "driflady",
+        "firstId": 99873,
+        "lastId": 103746,
+        "ownerCount": 210,
+        "pool": "quota-1"
+      }
+    ]
   }
 ]

@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v31` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v32` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | `image` | `animation_url` | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 5,638 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 99,507 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 1,399 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 103,746 | `paintings/{id}.png` | — | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,687 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
@@ -23,15 +23,17 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–5,638 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–1,399 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
 
 Paintings 1–68,980 also have `paintings/alt/{id}.webp` variants. Later paintings
-have only the primary image. The variant paths
-and exact ratios are preserved separately; they do not add artworks or replace
-the PNG used by metadata. Video MP4/poster pairs also count as one artwork each.
+have only the primary image. The catalog records alternate paths and ratios
+separately. Each painting occupies one slot. The 365 originals in *All Spring,
+This Small Impossibility—To Paint the Sound of a Butterfly's Wings* use
+`image/jpeg` at the canonical `paintings/{id}.png` URLs. Other primary paintings
+use `image/png`. Video MP4/poster pairs also count as one artwork each.
 3D models default to GLB and animated originals default to MP4. A matching
 `animated/{id}.gif` entry selects a GIF original for that poster. The
 [`animated/mid/{id}.mp4` preview](../../../docs/111k_web_assets.md) is a separate
@@ -71,7 +73,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v32
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v33
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -132,8 +134,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v30 > .cache/111k-v30.json
-gzip -dc releases/111k-catalog-v30/manifest.json.gz | cmp .cache/111k-v30.json -
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v31 > .cache/111k-v31.json
+gzip -dc releases/111k-catalog-v31/manifest.json.gz | cmp .cache/111k-v31.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -285,7 +287,7 @@ changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v31` catalog revision.
+Storage format version 2 is distinct from the `111k-v32` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -441,7 +443,14 @@ added 1,715 paintings from *Degraded Milady* by gremlins2movie.
 The ledger reserved 400 paintings for newly ready eggs and added the
 remaining 1,315 to the future crate pool.
 
-Existing deployments retain access to catalogs v5 through v30 until their own catalog updates activate.
+The [v32 mainnet release](../../../../releases/111k-catalog-v32/README.md)
+added 4,239 paintings. The ledger reserved all 365 *All Spring…* paintings
+by parker ito and 210 of the 3,874 new *driflady* paintings for signed holder
+claims. The remaining 3,664 *driflady* paintings entered the future crate pool.
+The new *driflady* works credit evil biscuit, meinong, gremlins2movie,
+tojiba brand manager, turtle and dido pynell. Earlier credits stayed unchanged.
+
+Existing deployments retain access to catalogs v5 through v31 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

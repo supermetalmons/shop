@@ -35,3 +35,19 @@ test('sparse animations count each GIF and poster separately, including a block 
     ],
   });
 });
+
+test('v32 preserves earlier driflady credits and counts the All Spring JPEG originals', () => {
+  const { predecessor, target, lookup } = release(32);
+  const changes = mixedCatalogChanges(predecessor, target, lookup, mainnet111kArtists);
+  assert.deepEqual(changes.mediaFilesAdded, { jpeg: 365, png: 3874 });
+  assert.deepEqual(changes.blocks, [
+    { family: 'paintings', collectionBlock: "All Spring, This Small Impossibility—To Paint the Sound of a Butterfly's Wings",
+      added: 365, credits: [{ artists: ['parker ito'], count: 365 }] },
+    { family: 'paintings', collectionBlock: 'driflady', added: 3874, credits: [
+      { artists: ['evil biscuit', 'meinong', 'gremlins2movie', 'tojiba brand manager', 'turtle', 'dido pynell'], count: 3874 },
+    ] },
+  ]);
+  const [earlier] = lookup.ranges.painting.find(([, block]) => block === 'driflady')!;
+  assert.ok(earlier <= predecessor.categories.paintings.count);
+  assert.deepEqual(mainnet111kArtists.get('driflady', 'painting', earlier), ['evil biscuit', 'turtle', 'gremlins2movie', 'meinong']);
+});

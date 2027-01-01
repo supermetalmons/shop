@@ -40,6 +40,8 @@ Display `image` in grids and reveal sequences. Size the viewer using `aspectRati
 
 Paths are relative to `https://cdn.lil.org/nft/111k/`. Use the returned URLs and check that paired files match the category and share the same media ID. Media IDs are independent of token IDs.
 
+Use the response `Content-Type` to decode paintings. The *All Spring…* originals use `image/jpeg` at the same `paintings/{id}.png` paths as other paintings.
+
 Use [WebP previews](111k_web_assets.md#published-assets) for smaller tiles and keep `image` as a fallback. Respect reduced motion and load interactive media only while the viewer is open.
 
 [Public API](111k_public_api.md) · [Reveal responses](111k_reveal.md#response-fields-and-media) · [Web assets](111k_web_assets.md) · [Relic claims](111k_relic_claims.md)

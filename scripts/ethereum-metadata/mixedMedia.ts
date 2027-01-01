@@ -12,9 +12,10 @@ import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts
 import { revealCatalogPackageHash } from '../../shared/ethereum/revealCatalogPackage.ts';
 import { mixedAllocationHash, type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { buildMixedReleasePackage } from './mixedReleasePackage.ts';
+import { mixedMediaFormat } from './mixedCatalogChanges.ts';
 
 const CONTENT_TYPES: Record<string, readonly string[]> = {
-  html: ['text/html'],
+  html: ['text/html'], jpeg: ['image/jpeg'],
   png: ['image/png'], webp: ['image/webp'], gif: ['image/gif'], mp4: ['video/mp4'], glb: ['model/gltf-binary', 'application/octet-stream'],
 };
 
@@ -45,9 +46,9 @@ export async function preflightMixedMedia(definition: MixedAllocationDefinition,
   if (includeArtists) artists.requireCoverage(blocks, ownerBlocks);
   let mediaObjects = 0;
   let traitSources = 0;
-  async function checkMedia(url: string) {
+  async function checkMedia(url: string, format = mixedMediaFormat(url)) {
     try {
-      await checkRevealMedia(url, CONTENT_TYPES[url.split('.').at(-1)!] ?? [], fetchSource);
+      await checkRevealMedia(url, CONTENT_TYPES[format] ?? [], fetchSource);
     } catch (error) {
       throw new Error(`${error instanceof Error ? error.message : 'Media check failed.'} ${url}`, { cause: error });
     }
@@ -59,7 +60,7 @@ export async function preflightMixedMedia(definition: MixedAllocationDefinition,
         const supplemental = definition.version === 1 && group.category === 'animated';
         const media = supplemental ? getOwnerHatchingGrail(group.category, id) : revealCatalogMedia(catalog, group.category, id, group.collectionBlock);
         if (!media) throw new Error('Missing mixed release media.');
-        yield () => checkMedia(media.image);
+        yield () => checkMedia(media.image, mixedMediaFormat(media.image, group.category, group.collectionBlock));
         if (media.animation_url) yield () => checkMedia(media.animation_url!);
         yield async () => {
           const traits = await fetchRevealAttributePayload(group.category, id, AbortSignal.timeout(15_000), fetchSource, catalog, supplemental);
