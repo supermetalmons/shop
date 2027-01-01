@@ -6,13 +6,14 @@ import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { ReceiptViewerSource } from '../reveal/types';
 import { buildClaimedReceiptPreviewItems, loadClaimedReceiptImage, normalizeClaimedReceiptIds } from './claims';
 import type { CommerceInventoryRefresh } from './contracts';
+import type { CommerceSession } from './useCommerceSession';
 
 type ClaimPresentationOptions = {
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
   connectedWalletRef: RefObject<string | null>;
   ownerRef: RefObject<string | undefined>;
   claimOpen: boolean;
-  claimModalGenerationRef: RefObject<number>;
+  captureClaimPresentation: CommerceSession['captureClaimPresentation'];
   closeClaimModal: () => void;
   inventory: InventoryItem[];
   refetchInventory: CommerceInventoryRefresh;
@@ -29,7 +30,7 @@ export function useClaimPresentation({
   connectedWalletRef,
   ownerRef,
   claimOpen,
-  claimModalGenerationRef,
+  captureClaimPresentation,
   closeClaimModal,
   inventory,
   refetchInventory,
@@ -49,12 +50,12 @@ export function useClaimPresentation({
       uiIsCurrent()
     );
     if (canPresent && claimOpen) closeClaimModal();
-    const previewGeneration = claimModalGenerationRef.current;
+    const samePresentation = captureClaimPresentation();
     const claimPreviewIsCurrent = () => (
       canPresent &&
       connectedWalletRef.current === record.wallet &&
       ownerRef.current === record.wallet &&
-      claimModalGenerationRef.current === previewGeneration
+      samePresentation()
     );
 
     let opened = false;

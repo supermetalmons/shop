@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { after, afterEach } from 'node:test';
+import test, { after, afterEach, type TestContext } from 'node:test';
 import { transactionFailure } from '../../../src/lib/solanaTransaction.ts';
 import { useRef } from 'react';
 import bs58 from 'bs58';
@@ -16,17 +16,20 @@ import {
 import { WalletSendTransactionError, WalletSignTransactionError } from '@solana/wallet-adapter-base';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../../../shared/fulfillmentAccess.ts';
+import { createCommerceApiClient } from '../../../src/api/commerce.ts';
+import { requestProfileApi } from '../../../src/api/transport.ts';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import { PotentiallySubmittedTransactionError, SubmittedTransactionFailureError } from '../../../src/lib/solana.ts';
 import { receiptOperationKey } from '../../../src/lib/receiptTransfer.ts';
+import { createSolanaAuthController } from '../../../src/lib/solanaAuthController.ts';
 import { sendReceiptSubmission } from '../../../src/shop/commerce/receiptSubmission.ts';
-import { useCommerceModals } from '../../../src/shop/commerce/useCommerceModals.ts';
+import { useCommerceSession } from '../../../src/shop/commerce/useCommerceSession.ts';
 import { useReceiptActions } from '../../../src/shop/commerce/useReceiptActions.ts';
-import { useReceiptOperationState } from '../../../src/shop/commerce/useReceiptOperationState.ts';
 import { useWalletTransactions } from '../../../src/shop/commerce/useWalletTransactions.ts';
 import type { RevealOverlayState } from '../../../src/shop/reveal/types.ts';
 import type { InventoryItem } from '../../../src/types.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
+import { RuntimeHarness, emptyState, readyState, walletState } from '../../helpers/solanaAuth.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
@@ -59,10 +62,11 @@ function deferred<T>() {
 }
 
 function walletContext(account: string): WalletContextState {
+  const signTransaction = async (tx: VersionedTransaction) => tx;
   return {
     publicKey: new PublicKey(account),
-    wallet: { adapter: { publicKey: new PublicKey(account), supportedTransactionVersions: new Set([0]) } },
-    signTransaction: async (tx: VersionedTransaction) => tx,
+    wallet: { adapter: { publicKey: new PublicKey(account), supportedTransactionVersions: new Set([0]), signTransaction } },
+    signTransaction,
   } as unknown as WalletContextState;
 }
 
@@ -77,7 +81,12 @@ function recordSubmission(options: SendOptions) {
   return signature;
 }
 
-function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
+function receiptHarness(
+  mode: Mode,
+  initialWallet = walletContext(owner),
+  captureStaffSession?: Parameters<typeof useReceiptActions>[0]['captureStaffSession'],
+) {
+  const session = new AbortController();
   const calls = { prepared: 0, sent: [] as SendOptions[], finalized: [] as unknown[], reconciled: 0, refreshed: 0, cleared: 0, closed: 0, hidden: 0 };
   const selected = new Set([pack.id]);
   const toasts: string[] = [];
@@ -85,6 +94,7 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
   const showToast = (message: string) => { toasts.push(message); };
   const behavior: {
     prepare?: () => Promise<void>;
+    adminPrepare?: Runtime['prepareAdminIrlRedeemTx'];
     send?: (options: SendOptions, attempt: number) => Promise<string>;
     finalize?: () => Promise<void>;
   } = {};
@@ -102,8 +112,9 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
       await behavior.prepare?.();
       return { encodedTx, dropId: drop.dropId, certificateId: receipt.id };
     },
-    prepareAdminIrlRedeemTx: async () => {
+    prepareAdminIrlRedeemTx: async (...args) => {
       calls.prepared += 1;
+      if (behavior.adminPrepare) return behavior.adminPrepare(...args);
       await behavior.prepare?.();
       return {
         encodedTx, requestId: `request-${calls.prepared}`, dropId: drop.dropId,
@@ -130,20 +141,17 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
     connectedWallet: owner, wallet: initialWallet,
   };
   const view = renderHook(({ connectedWallet, wallet, viewedOwner = connectedWallet }) => {
-    const connectedWalletRef = useRef<string | null>(connectedWallet);
     const ownerRef = useRef(viewedOwner);
     ownerRef.current = viewedOwner;
     const { signAndSendPreparedViaConnection } = useWalletTransactions(wallet, showToast);
-    const receiptState = useReceiptOperationState(connectedWallet);
-    const modals = useCommerceModals({
-      wallet, connectedWallet, connectedWalletRef,
-      rebaseReceiptOperations: receiptState.rebaseReceiptOperations,
-      claimDeepLinkCode: null, navigate: () => undefined,
+    const { connectedWalletRef, receiptState, signer, modals } = useCommerceSession({
+      wallet, connectedWallet, claimDeepLinkCode: null, navigate: () => undefined,
     });
     const actions = useReceiptActions({
-      wallet, modals, receiptState, connectedWallet, connectedWalletRef,
+      signer, modals, receiptState, connectedWallet, connectedWalletRef,
+      captureStaffSession: captureStaffSession ?? (() => session.signal.aborted ? null : () => !session.signal.aborted),
       publicKey: wallet.publicKey, owner: viewedOwner, ownerRef,
-      ensureSignedIn: async () => true, blockViewerModeAction: () => viewedOwner !== connectedWallet, isSignedInWallet: true,
+      ensureSignedIn: async () => true, blockViewerModeAction: () => viewedOwner !== connectedWallet,
       getDropConfig: () => drop, requireKnownDropConfig: () => drop,
       getDropConnection: () => ({} as Connection), selectedDropId: drop.dropId,
       adminIrlRedeemSelection: {
@@ -167,7 +175,7 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
   if (mode === 'direct') act(() => view.result.current.modals.setReceiptTransferTarget(receipt));
   if (mode === 'admin pack') act(() => view.result.current.modals.openDelivery());
   return {
-    ...view, calls, toasts, warnings, behavior, selected,
+    ...view, calls, toasts, warnings, behavior, selected, session,
     run: () => mode === 'direct'
       ? view.result.current.actions.handleReceiptTransfer(destination)
       : view.result.current.actions.handleAdminIrlRedeem(mode === 'admin receipt' ? receipt : undefined),
@@ -216,6 +224,21 @@ async function assertNoReceiptSubmission(mode: Mode, wallet: WalletContextState)
 }
 
 for (const mode of ['direct', 'admin receipt', 'admin pack'] as const) {
+  test(`${mode} stops before broadcast if v0 support disappears during approval without a render`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const wallet = walletContext(owner);
+    let approvals = 0;
+    wallet.signTransaction = async tx => {
+      assert.ok(tx instanceof VersionedTransaction);
+      tx.signatures[0] = bs58.decode(signature);
+      Object.assign(wallet.wallet!.adapter, { supportedTransactionVersions: null });
+      approvals++;
+      return tx;
+    };
+    await assertNoReceiptSubmission(mode, wallet);
+    assert.equal(approvals, 1);
+  });
+
   test(`${mode} ignores a confirmed signature from an unrelated signing error`, async (t) => {
     t.mock.method(console, 'error', () => undefined);
     const unrelatedSignature = bs58.encode(new Uint8Array(64).fill(7));
@@ -511,19 +534,24 @@ test('admin pack does not retry or poll a cloned SDK confirmation failure from a
   assert.equal(sendTransaction.mock.callCount(), 1);
 });
 
-test('admin pack does not retry a submitted expiry reported by a send-only wallet before onSubmitted', async (t) => {
-  t.mock.method(console, 'error', () => undefined);
-  const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
-  const sendTransaction = t.mock.fn(async () => { throw new WalletSendTransactionError('Wallet failed', failure); });
-  const rig = receiptHarness('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
-  rig.behavior.send = (options) => sendReceiptSubmission(options);
-  await act(async () => { await rig.run(); });
-  assert.equal(rig.calls.prepared, 1);
-  assert.equal(sendTransaction.mock.callCount(), 1);
-  assert.equal(rig.calls.finalized.length, 0);
-  assert.deepEqual(rig.pendingRecords(), []);
-  assert.deepEqual(rig.toasts, [failure.message]);
-});
+for (const signOut of [false, true]) {
+  test(`admin pack reports a submitted expiry from a send-only wallet without retrying${signOut ? ' after sign-out' : ''}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
+    const sendTransaction = t.mock.fn(async (): Promise<never> => {
+      if (signOut) rig.session.abort();
+      throw new WalletSendTransactionError('Wallet failed', failure);
+    });
+    const rig = receiptHarness('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
+    rig.behavior.send = (options) => sendReceiptSubmission(options);
+    await act(async () => { await rig.run(); });
+    assert.equal(rig.calls.prepared, 1);
+    assert.equal(sendTransaction.mock.callCount(), 1);
+    assert.equal(rig.calls.finalized.length, 0);
+    assert.deepEqual(rig.pendingRecords(), []);
+    assert.deepEqual(rig.toasts, [failure.message]);
+  });
+}
 
 for (const mode of ['direct', 'admin receipt'] as const) {
   test(`${mode} still requires receipt signing support before preparation`, async () => {
@@ -535,13 +563,16 @@ for (const mode of ['direct', 'admin receipt'] as const) {
     if (mode === 'admin receipt') assert.match(rig.toasts[0], /cannot safely sign receipt transfers/);
     assert.equal(rig.calls.prepared, 0);
   });
+}
 
-  test(`${mode} does not retry a submitted failure reported between broadcast and onSubmitted`, async (t) => {
+for (const [mode, signOut] of [['direct', false], ['admin receipt', false], ['admin receipt', true]] as const) {
+  test(`${mode} reports a failure between broadcast and onSubmitted without retrying${signOut ? ' after sign-out' : ''}`, async t => {
     t.mock.method(console, 'error', () => undefined);
     const rig = receiptHarness(mode);
     const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
     rig.behavior.send = async (options) => {
       recordBroadcast(options);
+      if (signOut) rig.session.abort();
       throw failure;
     };
     await act(async () => {
@@ -592,6 +623,37 @@ test('admin pack does not prepare when the live adapter has already changed acco
   assert.equal(rig.calls.prepared, 0);
   assert.equal(rig.calls.sent.length, 0);
 });
+
+for (const support of ['v0', 'omitted', 'null', 'legacy only', 'removed during preparation'] as const) {
+  test(`native send-only admin pack requires explicit v0 support · ${support}`, async t => {
+    t.mock.method(console, 'error', () => {});
+    const wallet = walletContext(owner);
+    const adapter = wallet.wallet!.adapter;
+    wallet.signTransaction = undefined;
+    Reflect.deleteProperty(adapter, 'signTransaction');
+    if (support === 'omitted') delete adapter.supportedTransactionVersions;
+    if (support === 'null') adapter.supportedTransactionVersions = null;
+    if (support === 'legacy only') adapter.supportedTransactionVersions = new Set(['legacy']);
+    const send = t.mock.fn(async () => signature);
+    wallet.sendTransaction = send;
+    const rig = receiptHarness('admin pack', wallet);
+    if (support === 'removed during preparation') {
+      rig.behavior.prepare = async () => { delete adapter.supportedTransactionVersions; };
+    }
+    rig.behavior.send = options => sendReceiptSubmission({
+      ...options, connection: {
+        getSignatureStatus: async () => ({
+          context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' },
+        }),
+      } as unknown as Connection,
+    });
+    await act(async () => { await rig.run(); });
+    assert.equal(rig.calls.prepared, support === 'v0' || support === 'removed during preparation' ? 1 : 0);
+    assert.equal(send.mock.callCount(), support === 'v0' ? 1 : 0);
+    assert.equal(rig.calls.finalized.length, support === 'v0' ? 1 : 0);
+    assert.deepEqual(rig.pendingRecords(), []);
+  });
+}
 
 for (const switchBack of [false, true]) {
   test(`admin pack does not retry an expired approval after switching wallets${switchBack ? ' and back' : ''}`, async t => {
@@ -653,7 +715,159 @@ test('admin pack checks the live adapter account between signing and broadcast',
   await assertNoReceiptSubmission('admin pack', wallet);
 });
 
-async function finishAdminPackAfterWalletChange(change: (wallet: WalletContextState) => WalletContextState) {
+async function signedInStaff(t: TestContext) {
+  const harness = new RuntimeHarness();
+  const staff = { wallet: owner, token: 'original', refreshedAt: harness.nowMs, expiresAt: harness.nowMs + 10_000 };
+  harness.staffSession = staff;
+  harness.uid = owner;
+  harness.nextState = readyState(owner);
+  harness.runtime.isStaffWallet = address => address === owner;
+  harness.reconcileImpl = () => new Promise(() => {});
+  const auth = createSolanaAuthController(harness.runtime, walletState(owner));
+  t.after(auth.attach());
+  await auth.refreshProfileState();
+  return { harness, staff, auth };
+}
+
+for (const replaced of [false, true]) {
+  test(`admin preparation after a 401 ${replaced ? 'stops at a new sign-in for the same wallet' : 'retries once with the refreshed credential'}`, async t => {
+    t.mock.method(console, 'error', () => {});
+    const { harness, staff, auth } = await signedInStaff(t);
+    const rig = receiptHarness('admin pack', walletContext(owner), auth.captureStaffSession);
+    const refreshes: boolean[] = [];
+    let requests = 0;
+    const api = createCommerceApiClient((route, payload, capture, options) => requestProfileApi(route.path, payload, {
+      origin: () => 'https://shop.invalid',
+      timeoutMs: 1_000,
+      getCredential: async refresh => {
+        refreshes.push(refresh);
+        if (refresh) harness.staffSession = { ...staff, token: replaced ? 'replacement' : staff.token, expiresAt: staff.expiresAt + 10_000 };
+        return { authSubject: owner, token: harness.staffSession!.token };
+      },
+      fetch: async () => {
+        if (++requests === 1) return Response.json({}, { status: 401 });
+        return Response.json({ encodedTx, requestId: 'a'.repeat(20), dropId: drop.dropId, adminWallet: owner, itemCount: 1, targetKind: 'pack' });
+      },
+    }, capture, options));
+    rig.behavior.adminPrepare = api.prepareAdminIrlRedeemTx;
+    await act(async () => { await rig.run(); });
+    assert.deepEqual(refreshes, [false, true]);
+    assert.equal(requests, replaced ? 1 : 2);
+    assert.equal(rig.calls.prepared, 1);
+    assert.equal(rig.calls.sent.length, replaced ? 0 : 1);
+    assert.equal(rig.calls.finalized.length, replaced ? 0 : 1);
+    assert.deepEqual(rig.pendingRecords(), []);
+  });
+}
+
+const staffSessionChanges = [
+  'refresh', 'sign-out', 'expiry', 'credential-expired event', 'profile cleared', 'same-wallet restoration', 'replacement credential',
+] as const;
+for (const mode of ['admin pack', 'admin receipt'] as const) {
+  test(`${mode} asks for a retry when the credential expires before the profile updates`, async t => {
+    const { harness, auth } = await signedInStaff(t);
+    const rig = receiptHarness(mode, walletContext(owner), auth.captureStaffSession);
+    harness.advance(10_000);
+    assert.ok(auth.hasAuthenticatedWalletSession(owner));
+    assert.equal(auth.captureStaffSession(owner), null);
+
+    await act(async () => { await rig.run(); });
+    assert.deepEqual(rig.toasts, ['Sign in again and retry Admin IRL Redeem.']);
+    assert.equal(rig.calls.prepared, 0);
+    assert.equal(rig.calls.sent.length, 0);
+    assert.equal(rig.calls.finalized.length, 0);
+    assert.equal(rig.calls.closed, 0);
+    assert.equal(rig.result.current.modals.deliveryOpen, mode === 'admin pack');
+  });
+
+  for (const change of staffSessionChanges) {
+    test(`${mode} binds approval to the original staff session · ${change}`, async t => {
+      const { harness, staff, auth } = await signedInStaff(t);
+      const intent = auth.getSnapshot().intentCancellationSignal;
+      const wallet = walletContext(owner);
+      const rig = receiptHarness(mode, wallet, auth.captureStaffSession);
+      const signing = deferred<void>();
+      const release = deferred<void>();
+      let approvals = 0;
+      wallet.signTransaction = async tx => {
+        assert.ok(tx instanceof VersionedTransaction);
+        approvals++;
+        signing.resolve();
+        await release.promise;
+        tx.signatures[0] = bs58.decode(signature);
+        return tx;
+      };
+      let broadcasts = 0;
+      const polled: string[] = [];
+      rig.behavior.send = options => sendReceiptSubmission({
+        ...options, connection: {
+          sendRawTransaction: async () => { broadcasts++; return signature; },
+          getSignatureStatus: async (value: string) => {
+            polled.push(value);
+            return { context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' } };
+          },
+        } as unknown as Connection,
+      });
+      let completion!: Promise<void>;
+      await act(async () => {
+        completion = rig.run();
+        await Promise.race([signing.promise, completion]);
+      });
+      assert.equal(approvals, 1);
+      if (change === 'refresh') {
+        harness.staffSession = { ...staff, expiresAt: staff.expiresAt + 10_000 };
+        await auth.refreshProfileState();
+      } else if (change === 'sign-out') {
+        await auth.signOut();
+      } else if (change === 'expiry') {
+        harness.advance(10_000);
+      } else if (change === 'credential-expired event') {
+        harness.staffSession = null;
+        harness.nextState = emptyState();
+        harness.emitAuthSubject(null, 'credential-expired');
+        assert.equal(auth.hasAuthenticatedWalletSession(owner), false);
+      } else if (change === 'replacement credential') {
+        harness.staffSession = { ...staff, token: 'replacement' };
+      } else {
+        harness.nextState = emptyState();
+        await auth.refreshProfileState();
+        assert.equal(auth.hasAuthenticatedWalletSession(owner), false);
+        if (change === 'same-wallet restoration') {
+          harness.nextState = readyState(owner);
+          await auth.refreshProfileState();
+          assert.ok(auth.hasAuthenticatedWalletSession(owner));
+        }
+      }
+      assert.equal(intent.aborted, change === 'sign-out');
+      await act(async () => { release.resolve(); await completion; });
+      const valid = change === 'refresh';
+      assert.equal(approvals, 1);
+      assert.equal(rig.calls.prepared, 1);
+      assert.equal(broadcasts, valid ? 1 : 0);
+      assert.deepEqual(polled, valid ? [signature] : []);
+      assert.deepEqual(rig.pendingRecords(), []);
+      assert.equal(rig.calls.finalized.length, valid ? 1 : 0);
+      if (!valid) {
+        assert.equal(rig.operation(), undefined);
+        assert.deepEqual(rig.toasts, []);
+      }
+    });
+  }
+}
+
+test('admin redemption still finalizes a submitted pack after sign-out', async () => {
+  const rig = receiptHarness('admin pack');
+  rig.behavior.send = async options => {
+    const sent = recordSubmission(options);
+    rig.session.abort();
+    return sent;
+  };
+  await act(async () => { await rig.run(); });
+  assert.equal(rig.calls.finalized.length, 1);
+  assert.deepEqual(rig.pendingRecords(), []);
+});
+
+async function finishSendOnlyAdminPack(change: (wallet: WalletContextState, session: AbortController) => WalletContextState) {
   const started = deferred<void>();
   const release = deferred<string>();
   const wallet = {
@@ -675,7 +889,7 @@ async function finishAdminPackAfterWalletChange(change: (wallet: WalletContextSt
   rig.behavior.finalize = async () => { pendingAtFinalize = rig.pendingRecords(); };
   let completion!: Promise<void>;
   await act(async () => { completion = rig.run(); await started.promise; });
-  const next = change(wallet);
+  const next = change(wallet, rig.session);
   rig.rerender({ connectedWallet: next.publicKey!.toBase58(), wallet: next });
   await act(async () => { release.resolve(signature); await completion; });
   assert.equal(rig.calls.sent.length, 1);
@@ -686,8 +900,15 @@ async function finishAdminPackAfterWalletChange(change: (wallet: WalletContextSt
   return rig;
 }
 
+test('admin pack keeps the signature when sign-out happens while the send-only wallet prompt is open', async () => {
+  await finishSendOnlyAdminPack((wallet, session) => {
+    session.abort();
+    return wallet;
+  });
+});
+
 test('admin pack records, polls and finalizes an already sent transfer for the original wallet', async () => {
-  const rig = await finishAdminPackAfterWalletChange(() => walletContext(destination));
+  const rig = await finishSendOnlyAdminPack(() => walletContext(destination));
   assert.equal(rig.calls.hidden, 0);
   assert.equal(rig.calls.cleared, 0);
   assert.equal(rig.calls.refreshed, 0);
@@ -697,7 +918,7 @@ test('admin pack records, polls and finalizes an already sent transfer for the o
 
 for (const change of ['adapter', 'signing support'] as const) {
   test(`admin pack reconciles after the same wallet changes ${change} during send`, async () => {
-    const rig = await finishAdminPackAfterWalletChange(wallet => change === 'adapter'
+    const rig = await finishSendOnlyAdminPack(wallet => change === 'adapter'
       ? { ...wallet, wallet: walletContext(owner).wallet }
       : { ...wallet, signTransaction: walletContext(owner).signTransaction });
     assert.equal(rig.calls.hidden, 1);

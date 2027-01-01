@@ -13,10 +13,9 @@ const { act, cleanup, renderHook, waitFor } = await import('@testing-library/rea
 const { useShopSignIn } = await import('../../../src/shop/account/useShopSignIn.ts');
 const { useShopActionContinuation } = await import('../../../src/shop/account/useShopActionContinuation.ts');
 const { useShopActionHandlers } = await import('../../../src/shop/useShopActionHandlers.ts');
-const { useCommerceModals } = await import('../../../src/shop/commerce/useCommerceModals.ts');
+const { useCommerceSession } = await import('../../../src/shop/commerce/useCommerceSession.ts');
 const { useDeliveryActions } = await import('../../../src/shop/commerce/useDeliveryActions.ts');
 const { useReceiptActions } = await import('../../../src/shop/commerce/useReceiptActions.ts');
-const { useReceiptOperationState } = await import('../../../src/shop/commerce/useReceiptOperationState.ts');
 
 afterEach(() => { cleanup(); window.localStorage.clear(); });
 after(() => dom.window.close());
@@ -35,21 +34,18 @@ function rig() {
   const approval = new Promise<void>((resolve) => { approve = resolve; });
   const calls = { inventoryChecks: 0, signIn: 0, prepare: 0, send: 0, finalize: 0 };
   const messages: string[] = [];
+  const signTransaction = async (transaction: unknown) => transaction;
   const wallet = {
     publicKey,
-    wallet: { adapter: { publicKey, supportedTransactionVersions: new Set([0]) } },
-    signTransaction: async (transaction: unknown) => transaction,
+    wallet: { adapter: { publicKey, supportedTransactionVersions: new Set([0]), signTransaction } },
+    signTransaction,
     connecting: false, disconnecting: false,
   } as unknown as WalletContextState;
   const initial: RigProps = { scopeKey: '/card_nft_2', inventoryFetched: false };
   const view = renderHook((props: RigProps) => {
-    const connectedWalletRef = useRef<string | null>(owner);
     const ownerRef = useRef<string | undefined>(owner);
-    const receiptState = useReceiptOperationState(owner);
-    const modals = useCommerceModals({
-      wallet, connectedWallet: owner, connectedWalletRef,
-      rebaseReceiptOperations: receiptState.rebaseReceiptOperations,
-      claimDeepLinkCode: null, navigate: () => {},
+    const { connectedWalletRef, prepared, receiptState, signer, modals, beginDeliveryAction } = useCommerceSession({
+      wallet, connectedWallet: owner, claimDeepLinkCode: null, navigate: () => {},
     });
     const showToast = (message: string) => { messages.push(message); };
     const signIn = useShopSignIn({
@@ -76,14 +72,15 @@ function rig() {
     const delivery = useDeliveryActions({
       connectedWallet: owner, publicKey, connectedWalletRef, ownerRef,
       ensureSignedIn: continuation.ensureActionSignedIn, blockViewerModeAction: () => false,
-      prepared: { pendingDeliveryItemIds: new Set() }, modals, recovery: {},
+      prepared, modals, signer, beginDeliveryAction, recovery: {},
       selected: new Set([pack.id]), deliverableItems: [pack], canShipSelected: true,
       setVisible: () => {}, showToast,
     } as unknown as DeliveryOptions);
     const receipts = useReceiptActions({
-      wallet, modals, receiptState, connectedWallet: owner, connectedWalletRef,
+      signer, modals, receiptState, connectedWallet: owner, connectedWalletRef,
       publicKey, owner, ownerRef, ensureSignedIn: continuation.ensureActionSignedIn,
-      blockViewerModeAction: () => false, isSignedInWallet: sessionValid,
+      blockViewerModeAction: () => false,
+      captureStaffSession: address => sessionValid && address === owner ? () => sessionValid : null,
       getDropConfig: () => drop, requireKnownDropConfig: () => drop,
       getDropConnection: () => ({} as Connection), selectedDropId: drop.dropId,
       adminIrlRedeemSelection: {
@@ -164,13 +161,13 @@ test('reopening Shipment after an automatic close starts a new delivery intent',
   const context = rig();
   context.rerender({ ...context.initial, inventoryFetched: true });
   act(() => context.result.current.modals.openDelivery());
-  const previous = context.result.current.modals.deliveryIntentGenerationRef.current;
+  const previous = context.result.current.modals.captureDeliveryIntent();
   act(() => context.result.current.modals.setDeliveryOpen(false));
   let completion!: Promise<void>;
   await act(async () => { completion = context.result.current.handlers.handleOpenShip(); });
   await completion;
   assert.equal(context.result.current.modals.deliveryOpen, true);
-  assert.notEqual(context.result.current.modals.deliveryIntentGenerationRef.current, previous);
+  assert.equal(previous(), false);
 });
 
 test('closing Shipment cancels Admin IRL Redeem while its second sign-in is waiting', async () => {

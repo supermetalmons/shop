@@ -16,6 +16,7 @@ import type { ShopSession } from './useShopSession';
 
 export function useShopCommerce(session: ShopSession, { inventory, selection, reveal }: ShopInventory) {
   const { access, account, action, auth, continuation, drop, modals, prepared, receiptState, transactions, runDeliveryRecovery } = session;
+  const { captureClaimPresentation, beginDeliveryAction, signer } = session;
   const { queries, source, selectionState } = session.inventory;
   const { purchaseState, stripeRecovery, effectiveMintStats } = session.purchase;
   const { connectedWallet, owner, blockViewerModeAction } = access;
@@ -36,12 +37,12 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
   });
 
   const submission = {
-    ...access, modals, showToast, getDropConnection, requireKnownDropConfig, refetchInventory,
+    ...access, modals, signer, showToast, getDropConnection, requireKnownDropConfig, refetchInventory,
     signAndSendPreparedViaConnection: transactions.signAndSendPreparedViaConnection,
   };
   const presentConfirmedNumericClaim = useClaimPresentation({
     connectedWalletRef: access.connectedWalletRef, ownerRef: access.ownerRef, requireKnownDropConfig,
-    claimOpen: modals.claimOpen, claimModalGenerationRef: modals.claimModalGenerationRef, closeClaimModal: modals.closeClaimModal,
+    claimOpen: modals.claimOpen, captureClaimPresentation, closeClaimModal: modals.closeClaimModal,
     inventory: queries.inventory, refetchInventory,
     queueOverlayAction: reveal.queueOverlayAction, openReceiptImageViewerGroup: reveal.openReceiptImageViewerGroup,
   });
@@ -51,22 +52,22 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
   };
   const recovery = usePreparedTransactionRecovery({
     ...submission, ...deliveryRecovery, runDeliveryRecovery, presentConfirmedNumericClaim, isViewerMode, isSignedInWallet,
-    claimModalGenerationRef: modals.claimModalGenerationRef, suspended: session.commerceUiSuspended,
+    captureClaimPresentation, suspended: session.commerceUiSuspended,
     hasAuthenticatedWalletSession: auth.hasAuthenticatedWalletSession, sessionSignal: auth.intentCancellationSignal,
   });
   const delivery = useDeliveryActions({
-    ...submission, ...deliveryRecovery, recovery, awaitingSignIn: preserveDelivery, setVisible: session.setVisible,
+    ...submission, ...deliveryRecovery, recovery, beginDeliveryAction, awaitingSignIn: preserveDelivery, setVisible: session.setVisible,
     selected: selection.selected, deliverableItems: selection.deliverableItems, canShipSelected: selection.canShipSelected,
     replaceSelection: selectionState.replaceSelection, removeSelected: selectionState.removeSelected,
     addressEncryptionPublicKey: ADDRESS_ENCRYPTION_PUBLIC_KEY,
     boxLabelForDropId: drop.boxLabelForDropId, figureLabelForDropId: drop.figureLabelForDropId,
   });
   const claim = useClaimActions({
-    ...submission, prepared, receiptState, recovery, presentConfirmedNumericClaim,
+    ...submission, prepared, receiptState, recovery, captureClaimPresentation, presentConfirmedNumericClaim,
     inventory: queries.inventory, unhideAssetsForWallet: source.actions.unhideAssetsForWallet,
   });
   const receipts = useReceiptActions({
-    ...submission, wallet: session.wallet, receiptState, isSignedInWallet, getDropConfig, setVisible: session.setVisible, showSubmissionWarning,
+    ...submission, receiptState, captureStaffSession: auth.captureStaffSession, getDropConfig, setVisible: session.setVisible, showSubmissionWarning,
     selectedDropId: selection.selectedDropId, adminIrlRedeemSelection: selection.adminIrlRedeemSelection,
     deliverableItems: selection.deliverableItems, removeSelected: selectionState.removeSelected,
     getCurrentOverlay: reveal.getCurrentOverlay, closeRevealOverlay: reveal.closeRevealOverlay,
@@ -89,7 +90,7 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
     handlePonchoOverlayRequestReveal: handlers.handlePonchoOverlayRequestReveal,
   };
   const receiptControls = useReceiptViewerControls({
-    receiptView, modals, receiptActions: { ...receipts, handleAdminIrlRedeem: handlers.handleAdminIrlRedeem },
+    receiptView, modals, signer, receiptActions: { ...receipts, handleAdminIrlRedeem: handlers.handleAdminIrlRedeem },
     walletActionBusy: action.walletActionBusy, revealOverlayClosing: reveal.revealOverlayClosing,
     isClosing: reveal.isClosing, showToast,
   });

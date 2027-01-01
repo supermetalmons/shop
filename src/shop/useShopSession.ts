@@ -14,9 +14,7 @@ import { useShopSignIn } from './account/useShopSignIn';
 import { useShopActionContinuation } from './account/useShopActionContinuation';
 import type { CommerceWalletContext } from './commerce/contracts';
 import { isUserRejectedError } from './commerce/transactionSupport';
-import { useCommerceModals } from './commerce/useCommerceModals';
-import { usePreparedTransactionState } from './commerce/usePreparedTransactionState';
-import { useReceiptOperationState } from './commerce/useReceiptOperationState';
+import { useCommerceSession } from './commerce/useCommerceSession';
 import { useWalletTransactions } from './commerce/useWalletTransactions';
 import { useShopInventoryQueries } from './inventory/useShopInventoryQueries';
 import { useShopInventorySelectionState } from './inventory/useShopInventorySelection';
@@ -45,7 +43,6 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
   const { visible: walletModalVisible, setVisible } = useWalletModal();
   const { publicKey } = wallet;
   const connectedWallet = wallet.connected ? publicKey?.toBase58() : undefined;
-  const connectedWalletRef = useRef<string | null>(connectedWallet || null);
   const walletBusy = wallet.connecting || wallet.disconnecting;
   const [walletDisconnecting, setWalletDisconnecting] = useState(false);
   const [ethereumModalOpen, setEthereumModalOpen] = useState(false);
@@ -102,12 +99,8 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     requireKnownDropConfig: drop.requireKnownDropConfig,
   });
   const selectionState = useShopInventorySelectionState({ connectedWallet, owner });
-  const prepared = usePreparedTransactionState(connectedWallet, connectedWalletRef);
-  const receiptState = useReceiptOperationState(connectedWallet);
-  const modals = useCommerceModals({
-    wallet, connectedWallet, connectedWalletRef,
-    rebaseReceiptOperations: receiptState.rebaseReceiptOperations,
-    claimDeepLinkCode: route.claimDeepLinkCode, navigate,
+  const { connectedWalletRef, ...commerce } = useCommerceSession({
+    wallet, connectedWallet, claimDeepLinkCode: route.claimDeepLinkCode, navigate,
   });
   useShopAccountEffects(account);
 
@@ -156,6 +149,6 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     },
     purchase: { purchaseState, stripeRecovery, effectiveMintStats },
     inventory: { queries, source: inventorySource, selectionState, stripeCheckoutInventoryRefreshPending },
-    transactions, prepared, receiptState, modals, runDeliveryRecovery,
+    transactions, ...commerce, runDeliveryRecovery,
   };
 }

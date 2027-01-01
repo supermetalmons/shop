@@ -153,7 +153,11 @@ The runtime cancels pending frames, removes listeners and releases scene resourc
 
 Leaving a product or changing wallets cancels mint preparation and retries. Dismissing an inventory selection cancels only its Open or Send action. When the wallet signs separately, the shop checks cancellation again before broadcasting.
 
-Admin redemptions check the wallet, adapter and session before every preparation and approval. After submission, recovery warnings and confirmed pack removals follow the connected wallet even when its adapter changes or the admin views another inventory. A timeout keeps the support record and refreshes the original inventory if it is still on screen. Closing or replacing Shipment protects the new selection and dialog.
+Admin redemptions check the wallet, adapter and staff sign-in before each preparation request, including HTTP retries, and before asking the wallet to approve. Refreshing the same credential preserves the approval. Expiry, sign-out or a replacement sign-in stops further preparation and approval, even for the same wallet.
+
+When a wallet signs separately, the shop checks again before broadcasting. For admin pack redemption, a send-only wallet handles approval and broadcast together. Once the shop calls `sendTransaction`, signing out cannot recall the request. Cancel in the wallet if its prompt is still open. The shop records and checks any returned signature even if the staff session has ended.
+
+Recovery warnings and confirmed pack removals follow the connected wallet even when its adapter changes or the admin views another inventory. A timeout keeps the support record and refreshes the original inventory if it is still on screen. Closing or replacing Shipment protects the new selection and dialog.
 
 Mints and pack openings share a warning for unresolved submissions. It includes the signature when available or directs the buyer to check wallet activity. A hidden tab, preview, NFC page, wallet picker or DMX vending reveal pauses the warning. It gets a full display interval when the buyer returns. Switching wallets clears that wallet's warnings. Submission warnings and Stripe checkout errors wait their turn before recovery notices appear.
 
@@ -171,6 +175,14 @@ Wallet purchase notices wait until the vending reveal closes and the notificatio
 After signed broadcast, keep the local payer signature for recovery unless the failure is definitive. A send-only wallet must supply one unambiguous structured signature for polling. If it signs the transaction in place, that signature must agree with any signature in its response or error. In-place signing alone cannot establish submission or prevent a retry after a definitive preflight expiry. A conflicting RPC code or simulation error prevents an expiry retry. Nested text can reveal conflicting expiry evidence even when browser serialization removes the SDK fields. Text alone never supplies a signature to poll. Unresolved or conflicting results never start another approval.
 
 [`revealSession.ts`](reveal/revealSession.ts) owns requests and deferred work for a single mounted shop. [`overlayState.ts`](reveal/overlayState.ts) tracks entrance, active display and closing separately from pack progress. Both inventory snapshots stay frozen until dismissal finishes. [`useRevealSession`](reveal/useRevealSession.ts) schedules frames and timers, handles scroll and restores the source element. Callbacks keep the presentation they started with, even when the next overlay shows the same item.
+
+The [commerce session](commerce/useCommerceSession.ts) tracks the connected address, wallet adapter and signing method. For [prepared transactions](commerce/preparedWallet.ts), Wallet Standard adapters can report different transaction versions for signing and for signing and sending together. The shop checks the active account and the selected feature's v0 support before approval and again before any broadcast it controls. An approval never switches methods mid-request.
+
+Wallet Standard feature changes update the transfer controls even if the wallet stays connected. Losing separate signing disables receipt transfers. A fresh admin pack redemption can still use a supported send-only wallet.
+
+Changing accounts, adapters or signing methods cancels pending approvals, invalidates claim previews, closes the transfer dialog and marks submitted receipt operations for verification. Returning to the original account or method before React renders cannot revive an approval. A refresh that keeps the same adapter, address and signing method preserves the session.
+
+[Commerce dialogs](commerce/useCommerceModals.ts) track which claim or shipment the shopper opened. An action waiting for the first wallet connection keeps that intent. Closing and reopening the dialog or replacing a claim link cancels the old intent. After a successful claim closes the dialog, the receipt preview captures the new state so reopening the form takes priority.
 
 Delivery and numeric claims share the prepared-transaction ledger. Receipt transfers and admin redemption share a separate receipt-operation ledger. Preserve wallet generations, persistence keys, and pending-submission recovery when changing those boundaries.
 

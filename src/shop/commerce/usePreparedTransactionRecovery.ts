@@ -11,6 +11,7 @@ import { watchShipment } from './watchShipment';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { usePreparedTransactionState } from './usePreparedTransactionState';
 import type { useClaimPresentation } from './useClaimPresentation';
+import type { CommerceSession } from './useCommerceSession';
 import type { CommerceInventoryRefresh, DeliveryRecovery, DropConnection } from './contracts';
 import {
   pendingSubmittedTransactionKey,
@@ -40,7 +41,7 @@ type PreparedRecoveryOptions = {
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
   connectedWalletRef: RefObject<string | null>;
   ownerRef: RefObject<string | undefined>;
-  claimModalGenerationRef: RefObject<number>;
+  captureClaimPresentation: CommerceSession['captureClaimPresentation'];
   isViewerMode: boolean;
   suspended: boolean;
   isSignedInWallet: boolean;
@@ -61,7 +62,7 @@ export function usePreparedTransactionRecovery({
   requireKnownDropConfig,
   connectedWalletRef,
   ownerRef,
-  claimModalGenerationRef,
+  captureClaimPresentation,
   isViewerMode,
   suspended,
   isSignedInWallet,
@@ -324,13 +325,11 @@ export function usePreparedTransactionRecovery({
       return () => window.clearTimeout(retry);
     }
     if (!isSignedInWallet) return;
-    const claimGeneration = claimModalGenerationRef.current;
+    const claimUiIsCurrent = captureClaimPresentation();
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled || !isViewingWallet(entry.wallet) || pendingPreparedSubmissionKeysRef.current.has(entry.wallet)) return;
-      void reconcilePendingPreparedTransaction(entry, {
-        claimUiIsCurrent: () => claimModalGenerationRef.current === claimGeneration,
-      });
+      void reconcilePendingPreparedTransaction(entry, { claimUiIsCurrent });
     });
     return () => { cancelled = true; };
   }, [connectedWallet, isSignedInWallet, isViewerMode, pendingPreparedTransaction, sessionSignal, suspended]);

@@ -1,5 +1,5 @@
 import type { ReceiptImageViewerOverlayProps } from '../reveal/types';
-import type { useCommerceModals } from './useCommerceModals';
+import type { CommerceSession } from './useCommerceSession';
 import type { useReceiptActions } from './useReceiptActions';
 import type { useReceiptView } from './useReceiptView';
 import { RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE } from './transactionSupport';
@@ -9,6 +9,7 @@ type ReceiptViewerControls = Pick<ReceiptImageViewerOverlayProps, 'explorerHref'
 export function useReceiptViewerControls({
   receiptView,
   modals,
+  signer,
   receiptActions,
   revealOverlayClosing,
   isClosing,
@@ -16,7 +17,8 @@ export function useReceiptViewerControls({
   walletActionBusy = false,
 }: {
   receiptView: ReturnType<typeof useReceiptView>;
-  modals: ReturnType<typeof useCommerceModals>;
+  modals: CommerceSession['modals'];
+  signer: CommerceSession['signer'];
   receiptActions: ReturnType<typeof useReceiptActions>;
   revealOverlayClosing: boolean;
   isClosing: () => boolean;
@@ -26,8 +28,6 @@ export function useReceiptViewerControls({
   const { receiptExplorerHref, receiptViewerOperation, receiptTransferActionTarget, adminIrlRedeemOverlayReceipt } = receiptView;
   const {
     adminIrlRedeeming,
-    receiptTransferWalletSupported,
-    receiptTransferWalletSupportedRef,
     receiptTransferTarget,
     receiptTransferInFlight,
     receiptTransferInFlightRef,
@@ -53,7 +53,7 @@ export function useReceiptViewerControls({
                 walletActionBusy ||
                 adminIrlRedeeming ||
                 revealOverlayClosing ||
-                !receiptTransferWalletSupported ||
+                !signer.receiptSigningSupported ||
                 Boolean(receiptTransferTarget) ||
                 receiptTransferInFlight,
               onClick: (opener) => {
@@ -63,7 +63,7 @@ export function useReceiptViewerControls({
                   showToast('Wait for Admin IRL Redeem to finish before transferring');
                   return;
                 }
-                if (!receiptTransferWalletSupported || !receiptTransferWalletSupportedRef.current) {
+                if (!signer.canSignReceipts()) {
                   showToast(RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE);
                   return;
                 }

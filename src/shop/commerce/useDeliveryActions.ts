@@ -7,15 +7,18 @@ import { isRetryableReceiptIssuanceError, retryWithBackoff } from '../../lib/api
 import { createPreparedTransactionCoordinator, runPreparedSubmission } from '../preparedSubmission';
 import type { InventoryItem } from '../../types';
 import type { CommerceWalletContext, CommerceInventoryRefresh, PreparedTransactionSender, DropConnection } from './contracts';
+import { SEPARATE_SIGNING_REQUIRED } from './preparedWallet';
 import type { usePreparedTransactionState } from './usePreparedTransactionState';
-import type { useCommerceModals } from './useCommerceModals';
+import type { CommerceSession } from './useCommerceSession';
 import type { usePreparedTransactionRecovery } from './usePreparedTransactionRecovery';
 import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS, createPendingPreparedOperationId, isUserRejectedError } from './transactionSupport';
 
 type DeliveryActionOptions = Omit<CommerceWalletContext, 'owner'> & {
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
   prepared: ReturnType<typeof usePreparedTransactionState>;
-  modals: Pick<ReturnType<typeof useCommerceModals>, 'deliveryOpen' | 'openDelivery' | 'setDeliveryOpen' | 'deliveryActionGenerationRef'>;
+  modals: Pick<CommerceSession['modals'], 'deliveryOpen' | 'openDelivery' | 'setDeliveryOpen'>;
+  beginDeliveryAction: CommerceSession['beginDeliveryAction'];
+  signer: CommerceSession['signer'];
   recovery: ReturnType<typeof usePreparedTransactionRecovery>;
   selected: Set<string>;
   replaceSelection: (ids: Iterable<string>) => void;
@@ -38,6 +41,8 @@ type DeliveryActionOptions = Omit<CommerceWalletContext, 'owner'> & {
 export function useDeliveryActions({
   prepared,
   modals,
+  beginDeliveryAction,
+  signer,
   recovery,
   connectedWallet,
   publicKey,
@@ -71,7 +76,7 @@ export function useDeliveryActions({
     submitPendingPreparedTransaction,
     forgetPendingPreparedTransaction,
   } = prepared;
-  const { deliveryOpen, setDeliveryOpen, deliveryActionGenerationRef } = modals;
+  const { deliveryOpen, setDeliveryOpen } = modals;
   const { startShipmentRefresh, reconcilePendingPreparedTransaction, followUpDelivery, isViewingWallet, captureWalletSession } = recovery;
   useEffect(() => {
     if (!deliveryOpen || awaitingSignIn || canShipSelected || pendingDeliveryItemIds.size) return;
@@ -110,18 +115,18 @@ export function useDeliveryActions({
       return;
     }
     const deliveryWallet = publicKey.toBase58();
-    const deliveryGeneration = ++deliveryActionGenerationRef.current;
+    const sameAction = beginDeliveryAction();
     const deliverableIds = deliverableItems.map((item) => item.id);
     let deliverySession: ReturnType<typeof captureWalletSession> = null;
     const deliveryUiIsCurrent = () => (
-      deliveryActionGenerationRef.current === deliveryGeneration &&
+      sameAction() &&
       connectedWalletRef.current === deliveryWallet &&
       ownerRef.current === deliveryWallet &&
       (!deliverySession || deliverySession.isCurrent())
     );
     const deliveryTransaction = createPreparedTransactionCoordinator('delivery', {
       wallet: deliveryWallet,
-      isCurrent: deliveryUiIsCurrent,
+      isCurrent: () => deliveryUiIsCurrent() && signer.matchesWallet(deliveryWallet),
       readPending: readPendingPreparedTransaction,
       persistReservation: rememberPendingPreparedTransaction,
       persistSubmission: submitPendingPreparedTransaction,
@@ -146,6 +151,10 @@ export function useDeliveryActions({
     const existingPending = deliveryTransaction.readPending(false);
     if (existingPending) {
       if (deliveryUiIsCurrent()) showToast('Another wallet transaction is already pending');
+      return;
+    }
+    if (!signer.receiptSigningSupported) {
+      showToast(SEPARATE_SIGNING_REQUIRED);
       return;
     }
     if (deliverableIds.length !== selected.size) {

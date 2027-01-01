@@ -1,9 +1,9 @@
 import { mockMethod } from '../../helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
 import test, { afterEach, type TestContext } from 'node:test';
-import { useRef } from 'react';
 import bs58 from 'bs58';
 import { PublicKey, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js';
+import { EventEmitter, type WalletAdapterEvents } from '@solana/wallet-adapter-base';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import type { ReceiptOperation } from '../../../src/lib/receiptTransfer.ts';
@@ -12,6 +12,7 @@ import { useDeliveryRecovery } from '../../../src/shop/account/useDeliveryRecove
 import { usePreparedTransactionState } from '../../../src/shop/commerce/usePreparedTransactionState.ts';
 import { useReceiptOperationState } from '../../../src/shop/commerce/useReceiptOperationState.ts';
 import { useCommerceModals } from '../../../src/shop/commerce/useCommerceModals.ts';
+import { useCommerceSession } from '../../../src/shop/commerce/useCommerceSession.ts';
 import { useWalletTransactions } from '../../../src/shop/commerce/useWalletTransactions.ts';
 import { useClaimPresentation } from '../../../src/shop/commerce/useClaimPresentation.ts';
 import { usePreparedTransactionRecovery } from '../../../src/shop/commerce/usePreparedTransactionRecovery.ts';
@@ -69,10 +70,11 @@ function submittedClaim(): PendingSubmittedClaimTransaction {
 }
 
 function walletContext(account = walletA): WalletContextState {
+  const signTransaction = async (transaction: VersionedTransaction) => transaction;
   return {
     publicKey: new PublicKey(account),
-    wallet: { adapter: { publicKey: new PublicKey(account), supportedTransactionVersions: new Set([0]) } },
-    signTransaction: async (transaction: VersionedTransaction) => transaction,
+    wallet: { adapter: { publicKey: new PublicKey(account), supportedTransactionVersions: new Set([0]), signTransaction } },
+    signTransaction,
     sendTransaction: async () => signature,
   } as unknown as WalletContextState;
 }
@@ -175,18 +177,76 @@ test('receipt submissions retain their identity and clear retry metadata for nor
   }
 });
 
+function renderNativeSession(wallet = walletContext()) {
+  const adapter = Object.assign(new EventEmitter<WalletAdapterEvents>(), wallet.wallet!.adapter);
+  const view = renderHook((connectedWallet: string) => {
+    const context = { ...wallet, publicKey: new PublicKey(connectedWallet), wallet: { ...wallet.wallet!, adapter } };
+    const session = useCommerceSession({ wallet: context, connectedWallet, claimDeepLinkCode: null, navigate: () => {} });
+    const { signAndSendPreparedViaConnection } = useWalletTransactions(context, () => {});
+    return { ...session, signAndSendPreparedViaConnection };
+  }, { initialProps: walletA });
+  function connect(address: string) {
+    adapter.publicKey = new PublicKey(address);
+    adapter.emit('connect', adapter.publicKey);
+  }
+  return { ...view, connect };
+}
+
+for (const switched of [false, true]) {
+  test(`native wallet approval ${switched ? 'expires on a batched account round trip' : 'survives a repeated connect'}`, async () => {
+    const approval = deferred<void>();
+    const wallet = walletContext();
+    let approvals = 0;
+    wallet.signTransaction = async tx => { approvals++; await approval.promise; return tx; };
+    const { result, connect } = renderNativeSession(wallet);
+    const tx = new VersionedTransaction(new TransactionMessage({
+      payerKey: new PublicKey(walletA), recentBlockhash: blockhash, instructions: [],
+    }).compileToV0Message());
+    tx.signatures[0] = bs58.decode(signature);
+    let broadcasts = 0;
+    const connection = { sendRawTransaction: async () => { broadcasts++; return signature; } } as unknown as Connection;
+    const submit = () => result.current.signAndSendPreparedViaConnection(
+      tx, connection, result.current.signer.captureSigner(walletA, 'receipt'),
+    );
+    const pending = submit();
+    assert.equal(approvals, 1);
+    act(() => {
+      if (switched) connect(walletB);
+      connect(walletA);
+    });
+    approval.resolve();
+    if (switched) {
+      await assert.rejects(pending, /wallet changed/i);
+      assert.equal(broadcasts, 0);
+      await submit();
+    } else await pending;
+    assert.equal(approvals, switched ? 2 : 1);
+    assert.equal(broadcasts, 1);
+  });
+}
+
+test('a native account change rebases a signed receipt only once when the provider catches up', () => {
+  const { result, rerender, connect } = renderNativeSession();
+  const { beginReceiptOperation, recordReceiptSubmission } = result.current.receiptState;
+  let original!: ReceiptOperation;
+  act(() => {
+    original = beginReceiptOperation({ wallet: walletA, assetId: receiptId, dropId: drop.dropId });
+    recordReceiptSubmission(original, { phase: 'in-flight', signature, recentBlockhash: blockhash });
+  });
+  act(() => connect(walletB));
+  rerender(walletB);
+  const rebased = result.current.receiptState.receiptOperations.get(original.key);
+  assert.equal(rebased?.phase, 'unverified');
+  assert.equal(rebased.generation, original.generation + 1);
+  assert.equal(rebased.signature, signature);
+  assert.doesNotThrow(result.current.signer.captureSigner(walletB, 'receipt').assertWalletCurrent);
+});
+
 test('receipt adapter changes close transfer UI and invalidate pending operation callbacks', () => {
   const initialWallet = walletContext();
-  const { result, rerender } = renderHook(({ wallet }) => {
-    const connectedWalletRef = useRef<string | null>(walletA);
-    const receiptState = useReceiptOperationState(walletA);
-    const modals = useCommerceModals({
-      wallet, connectedWallet: walletA, connectedWalletRef,
-      rebaseReceiptOperations: receiptState.rebaseReceiptOperations,
-      claimDeepLinkCode: null, navigate: () => undefined,
-    });
-    return { receiptState, modals };
-  }, { initialProps: { wallet: initialWallet } });
+  const { result, rerender } = renderHook(({ wallet }) => useCommerceSession({
+    wallet, connectedWallet: walletA, claimDeepLinkCode: null, navigate: () => undefined,
+  }), { initialProps: { wallet: initialWallet } });
   let operation!: ReturnType<typeof result.current.receiptState.beginReceiptOperation>;
   const receipt: InventoryItem = { id: receiptId, dropId: drop.dropId, kind: 'certificate', name: 'Receipt' };
   act(() => {
@@ -196,11 +256,13 @@ test('receipt adapter changes close transfer UI and invalidate pending operation
     }).operation;
     result.current.modals.openReceiptTransfer(receipt, document.createElement('button'));
   });
-  const previousGeneration = result.current.modals.receiptTransferWalletSessionGenerationRef.current;
+  const previous = result.current.signer.captureSigner(walletA, 'receipt');
+  assert.ok(previous.isWalletCurrent());
   rerender({ wallet: walletContext() });
   assert.equal(result.current.modals.receiptTransferTarget, null);
   assert.equal(result.current.modals.receiptTransferReturnFocusRef.current, null);
-  assert.equal(result.current.modals.receiptTransferWalletSessionGenerationRef.current, previousGeneration + 1);
+  assert.equal(previous.isWalletCurrent(), false);
+  assert.ok(result.current.signer.captureSigner(walletA, 'receipt').isWalletCurrent());
   assert.equal(result.current.receiptState.receiptOperations.get(operation.key)?.phase, 'unverified');
   const rebasedRegistry = result.current.receiptState.receiptOperations;
   assert.equal(result.current.receiptState.isReceiptOperationCurrent(operation), false);
@@ -253,17 +315,9 @@ test('receipt submission helpers reject replaced operations without touching oth
 });
 
 test('receipt cleanup uses creation generations after wallet changes and preserves newer transfers', () => {
-  const { result, rerender } = renderHook(({ wallet }) => {
-    const connectedWallet = wallet.publicKey!.toBase58();
-    const connectedWalletRef = useRef<string | null>(connectedWallet);
-    const receiptState = useReceiptOperationState(connectedWallet);
-    useCommerceModals({
-      wallet, connectedWallet, connectedWalletRef,
-      rebaseReceiptOperations: receiptState.rebaseReceiptOperations,
-      claimDeepLinkCode: null, navigate: () => undefined,
-    });
-    return receiptState;
-  }, { initialProps: { wallet: walletContext() } });
+  const { result, rerender } = renderHook(({ wallet }) => useCommerceSession({
+    wallet, connectedWallet: wallet.publicKey!.toBase58(), claimDeepLinkCode: null, navigate: () => undefined,
+  }).receiptState, { initialProps: { wallet: walletContext() } });
   let returned!: ReceiptOperation;
   let newer!: ReceiptOperation;
   let claimStartedGeneration = 0;
@@ -385,25 +439,32 @@ for (const change of ['wallet', 'claim modal'] as const) {
   });
 }
 
-test('numeric claim preview queues once and abandons presentation after modal generation changes', async () => {
+test('numeric claim preview abandons queued work after reopening the dialog', async () => {
   const inventory: InventoryItem[] = [{
     id: address(6), dropId: drop.dropId, kind: 'certificate', name: 'Claimed receipt', dudeId: 11, image: 'receipt.png',
   }];
   const refreshed = deferred<{ data: InventoryItem[] }>();
   const queued: (() => void)[] = [];
   const opened: unknown[] = [];
-  const generation = { current: 1 };
-  const { result } = renderHook(() => useClaimPresentation({
-    requireKnownDropConfig,
-    connectedWalletRef: { current: walletA }, ownerRef: { current: walletA },
-    claimOpen: false, claimModalGenerationRef: generation, closeClaimModal: () => undefined,
-    inventory, refetchInventory: () => refreshed.promise,
-    queueOverlayAction: (run) => { queued.push(run); },
-    openReceiptImageViewerGroup: (...args) => { opened.push(args); return true; },
-  }));
-  result.current(submittedClaim());
+  const wallet = walletContext();
+  const { result } = renderHook(() => {
+    const { connectedWalletRef, modals, captureClaimPresentation } = useCommerceSession({
+      wallet, connectedWallet: walletA, claimDeepLinkCode: null, navigate: () => undefined,
+    });
+    const present = useClaimPresentation({
+      requireKnownDropConfig, connectedWalletRef, ownerRef: { current: walletA },
+      claimOpen: modals.claimOpen, captureClaimPresentation, closeClaimModal: modals.closeClaimModal,
+      inventory, refetchInventory: () => refreshed.promise,
+      queueOverlayAction: (run) => { queued.push(run); },
+      openReceiptImageViewerGroup: (...args) => { opened.push(args); return true; },
+    });
+    return { present, modals };
+  });
+  act(() => result.current.modals.openClaim());
+  act(() => { result.current.present(submittedClaim()); });
+  assert.equal(result.current.modals.claimOpen, false);
   assert.equal(queued.length, 1);
-  generation.current += 1;
+  act(() => result.current.modals.openClaim());
   queued.shift()?.();
   await act(async () => refreshed.resolve({ data: inventory }));
   queued.forEach((run) => run());
@@ -419,7 +480,7 @@ test('numeric claim preview uses the captured inventory and opens once when refr
   const { result } = renderHook(() => useClaimPresentation({
     requireKnownDropConfig,
     connectedWalletRef: { current: walletA }, ownerRef: { current: walletA },
-    claimOpen: false, claimModalGenerationRef: { current: 1 }, closeClaimModal: () => undefined,
+    claimOpen: false, captureClaimPresentation: () => () => true, closeClaimModal: () => undefined,
     inventory, refetchInventory: async () => ({ data: [...inventory] }),
     queueOverlayAction: (run) => { queued.push(run); },
     openReceiptImageViewerGroup: (_items, _rect, options) => {
@@ -456,7 +517,7 @@ function renderRecovery(overrides: Partial<Parameters<typeof usePreparedTransact
     const prepared = usePreparedTransactionState(connectedWallet, connectedWalletRef);
     const recovery = usePreparedTransactionRecovery({
       prepared, connectedWallet, connectedWalletRef, ownerRef,
-      claimModalGenerationRef: { current: 1 }, isViewerMode: connectedWallet !== ownerRef.current, suspended: false,
+      captureClaimPresentation: () => () => true, isViewerMode: connectedWallet !== ownerRef.current, suspended: false,
       isSignedInWallet: true, sessionSignal, requireKnownDropConfig,
       getDropConnection: () => assert.fail('unexpected transaction reconciliation'),
       hasAuthenticatedWalletSession: wallet => wallet === connectedWalletRef.current,
@@ -877,20 +938,17 @@ for (const failure of ['incomplete', 'rejected'] as const) {
   });
 }
 
-test('claim deep links increment presentation generation and closing navigates home', () => {
+test('claim deep links replace the previous intent and closing navigates home', () => {
   const navigations: unknown[] = [];
-  const wallet = walletContext();
   const { result, rerender } = renderHook(({ code }) => useCommerceModals({
-    wallet, connectedWallet: walletA, connectedWalletRef: { current: walletA },
-    rebaseReceiptOperations: () => undefined,
     claimDeepLinkCode: code,
     navigate: (...args) => { navigations.push(args); },
   }), { initialProps: { code: '123' as string | null } });
   assert.equal(result.current.claimOpen, true);
   assert.equal(result.current.claimInitialCode, '123');
-  const generation = result.current.claimModalGenerationRef.current;
+  const sameIntent = result.current.captureClaimIntent();
   rerender({ code: '456' });
-  assert.ok(result.current.claimModalGenerationRef.current > generation);
+  assert.equal(sameIntent(), false);
   assert.equal(result.current.claimInitialCode, '456');
   act(() => result.current.closeClaimModal());
   assert.equal(result.current.claimOpen, false);

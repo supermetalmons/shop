@@ -290,8 +290,11 @@ export function createCommerceApiClient(
     return transferPrepare(callProfileApi, { ...args });
   }
 
-  async function prepareAdminIrlRedeemTx(args: AdminIrlRedeemPrepareRequest): Promise<AdminIrlRedeemPreparedTxResponse> {
-    return adminPrepare(callProfileApi, { ...args, dropId: normalizeDropId(args.dropId) });
+  async function prepareAdminIrlRedeemTx(
+    args: AdminIrlRedeemPrepareRequest,
+    options?: Pick<AuthenticatedApiCallOptions, 'onDispatch'>,
+  ): Promise<AdminIrlRedeemPreparedTxResponse> {
+    return adminPrepare(callProfileApi, { ...args, dropId: normalizeDropId(args.dropId) }, undefined, options);
   }
 
   async function finalizeAdminIrlRedeem(args: AdminIrlRedeemFinalizeRequest): Promise<AdminIrlRedeemFinalizeResult> {

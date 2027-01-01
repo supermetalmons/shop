@@ -11,7 +11,7 @@ const { act, cleanup, renderHook, waitFor } = await import('@testing-library/rea
 const { useShopActionContinuation } = await import('../../../src/shop/account/useShopActionContinuation.ts');
 const { useShopActionHandlers } = await import('../../../src/shop/useShopActionHandlers.ts');
 const { useShopInventorySelectionState } = await import('../../../src/shop/inventory/useShopInventorySelection.ts');
-const { useCommerceModals } = await import('../../../src/shop/commerce/useCommerceModals.ts');
+const { useCommerceSession } = await import('../../../src/shop/commerce/useCommerceSession.ts');
 
 afterEach(cleanup);
 after(() => dom.window.close());
@@ -65,18 +65,17 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
   const view = renderHook((props: RigProps) => {
     const current = useRef(props);
     current.current = props;
-    const connectedWalletRef = useRef<string | null>(props.connectedWallet ?? null);
     const wallet = useMemo(() => {
       const publicKey = props.connectedWallet ? new PublicKey(props.connectedWallet) : null;
+      const signTransaction = publicKey ? async (transaction: unknown) => transaction : undefined;
       return {
         publicKey,
-        wallet: publicKey ? { adapter: { publicKey, supportedTransactionVersions: new Set([0]) } } : null,
-        signTransaction: publicKey ? async (transaction: unknown) => transaction : undefined,
+        wallet: publicKey ? { adapter: { publicKey, supportedTransactionVersions: new Set([0]), signTransaction } } : null,
+        signTransaction,
       } as unknown as WalletContextState;
     }, [props.connectedWallet]);
-    const modals = useCommerceModals({
-      wallet, connectedWallet: props.connectedWallet, connectedWalletRef,
-      rebaseReceiptOperations: () => {}, claimDeepLinkCode: null, navigate: () => {},
+    const { modals, captureClaimPresentation } = useCommerceSession({
+      wallet, connectedWallet: props.connectedWallet, claimDeepLinkCode: null, navigate: () => {},
     });
     const selectionState = useShopInventorySelectionState({ connectedWallet: props.connectedWallet, owner: props.owner });
     const selected = selectionState.selected;
@@ -126,23 +125,23 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
       },
     } as unknown as HandlerOptions;
     const handlers = useShopActionHandlers(source);
-    return { handlers, continuation, modals, selectionState };
+    return { handlers, continuation, modals, captureClaimPresentation, selectionState };
   }, { initialProps: initial });
   return { ...view, initial, signIn, walletConnection, signInRequests, walletRequests, calls, messages };
 }
 
-test('numeric claim keeps its original code and survives wallet-driven modal generation resets', async () => {
+test('numeric claim keeps its original code through wallet connection while stale previews expire', async () => {
   const context = rig();
   act(() => context.result.current.modals.openClaim());
-  const initialTransactionGeneration = context.result.current.modals.claimModalGenerationRef.current;
-  const initialIntentGeneration = context.result.current.modals.claimIntentGenerationRef.current;
+  const samePresentation = context.result.current.captureClaimPresentation();
+  const sameIntent = context.result.current.modals.captureClaimIntent();
   const payload = { code: '123456' };
   let completion!: ReturnType<typeof context.result.current.handlers.handleClaim>;
   act(() => { completion = context.result.current.handlers.handleClaim(payload); });
   payload.code = '654321';
   context.rerender({ ...context.initial, connectedWallet: owner });
-  assert.ok(context.result.current.modals.claimModalGenerationRef.current > initialTransactionGeneration);
-  assert.equal(context.result.current.modals.claimIntentGenerationRef.current, initialIntentGeneration);
+  assert.equal(samePresentation(), false);
+  assert.equal(sameIntent(), true);
   await act(async () => { context.signIn.resolve(true); });
   await waitFor(() => assert.equal(context.calls.length, 1));
   await completion;

@@ -1,18 +1,16 @@
-import type { WalletContextState } from '@solana/wallet-adapter-react';
 import type { Connection } from '@solana/web3.js';
 import { prepareAdminIrlRedeemTx, finalizeAdminIrlRedeem, prepareReceiptTransferTx } from '../../api/commerce';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import { canAdminIrlRedeemCardReceipt, canAdminIrlRedeemSelection, forgetPendingAdminIrlRedeem, rememberPendingAdminIrlRedeem } from '../../lib/adminIrlRedeem';
 import { isPotentiallySubmittedTransactionError, isSubmittedTransactionFailureError, reconcileSubmittedTransaction, shortAddress } from '../../lib/solana';
 import { unresolvedSubmission } from '../../lib/solanaTransaction';
-import { canSignReceiptTransferTransaction, receiptOperationKey } from '../../lib/receiptTransfer';
+import { receiptOperationKey } from '../../lib/receiptTransfer';
 import type { InventoryItem } from '../../types';
 import { ADMIN_VIEWER_READ_ONLY_MESSAGE } from '../account/display';
 import type { RevealOverlayState } from '../reveal/types';
 import type { CommerceWalletContext, CommerceInventoryRefresh, PreparedTransactionSender, DropConnection } from './contracts';
-import type { useCommerceModals } from './useCommerceModals';
-import type { useReceiptOperationState } from './useReceiptOperationState';
-import { isRetryableBlockhashExpiry, isUserRejectedError, RECEIPT_TRANSFER_WALLET_CHANGED_MESSAGE, RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE } from './transactionSupport';
+import type { CommerceSession } from './useCommerceSession';
+import { isRetryableBlockhashExpiry, isUserRejectedError, RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE } from './transactionSupport';
 import { sendReceiptSubmission } from './receiptSubmission';
 import { createReceiptOperationTracker } from './receiptOperationTracker';
 import { useReceiptReconciliation } from './useReceiptReconciliation';
@@ -25,11 +23,8 @@ const DEFAULT_RUNTIME = {
   reconcileSubmittedTransaction,
 };
 
-type ReceiptActionOptions = CommerceWalletContext & {
-  wallet: WalletContextState;
-  modals: ReturnType<typeof useCommerceModals>;
-  receiptState: ReturnType<typeof useReceiptOperationState>;
-  isSignedInWallet: boolean;
+type ReceiptActionOptions = CommerceWalletContext & Pick<CommerceSession, 'signer' | 'modals' | 'receiptState'> & {
+  captureStaffSession: (wallet: string) => (() => boolean) | null;
   getDropConfig: (dropId?: string) => FrontendDeploymentConfig | undefined;
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
   getDropConnection: DropConnection;
@@ -48,7 +43,7 @@ type ReceiptActionOptions = CommerceWalletContext & {
 };
 
 export function useReceiptActions({
-  wallet,
+  signer,
   modals,
   receiptState,
   connectedWallet,
@@ -58,7 +53,7 @@ export function useReceiptActions({
   ownerRef,
   ensureSignedIn,
   blockViewerModeAction,
-  isSignedInWallet,
+  captureStaffSession,
   getDropConfig,
   requireKnownDropConfig,
   getDropConnection,
@@ -84,13 +79,8 @@ export function useReceiptActions({
   } = { ...DEFAULT_RUNTIME, ...runtime };
   const {
     adminIrlRedeeming,
-    deliveryIntentGenerationRef,
+    captureDeliveryIntent,
     receiptTransferTarget,
-    receiptTransferWalletAdapter,
-    receiptTransferWalletSupported,
-    receiptTransferWalletSessionGenerationRef,
-    receiptTransferWalletAdapterRef,
-    receiptTransferWalletSupportedRef,
     receiptTransferInFlightRef,
     setAdminIrlRedeeming,
     setDeliveryOpen,
@@ -102,30 +92,6 @@ export function useReceiptActions({
     updateReceiptOperation,
     isReceiptOperationCurrent,
   } = receiptState;
-  const captureWalletSession = (expectedWallet: string, requiresReceiptSigning: boolean) => {
-    const generation = receiptTransferWalletSessionGenerationRef.current;
-    const isWalletCurrent = () =>
-      receiptTransferWalletSessionGenerationRef.current === generation &&
-      connectedWalletRef.current === expectedWallet &&
-      receiptTransferWalletAdapterRef.current === receiptTransferWalletAdapter &&
-      receiptTransferWalletAdapter?.publicKey?.toBase58() === expectedWallet;
-    const assertWalletCurrent = () => {
-      if (!isWalletCurrent()) {
-        throw new Error(requiresReceiptSigning
-          ? RECEIPT_TRANSFER_WALLET_CHANGED_MESSAGE
-          : 'The connected wallet changed. Start Admin IRL Redeem again.');
-      }
-      if (requiresReceiptSigning && (
-        !receiptTransferWalletSupported ||
-        !receiptTransferWalletSupportedRef.current ||
-        !canSignReceiptTransferTransaction(wallet.signTransaction, receiptTransferWalletAdapter?.supportedTransactionVersions)
-      )) {
-        throw new Error(RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE);
-      }
-    };
-    return { isWalletCurrent, assertWalletCurrent };
-  };
-
   const { reconcilePendingReceiptSubmission, checkReceiptOperationStatus } = useReceiptReconciliation({
     receiptState, connectedWalletRef, getDropConnection, refetchInventory, showToast,
   }, { reconcileSubmittedTransaction });
@@ -142,15 +108,27 @@ export function useReceiptActions({
       setVisible(true);
       return;
     }
-    if (isReceiptTarget && !receiptTransferWalletSupported) {
+    if (isReceiptTarget && !signer.receiptSigningSupported) {
       showToast(RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE);
       return;
     }
     const wallet = publicKey.toBase58();
-    const deliveryIntent = deliveryIntentGenerationRef.current;
-    const { isWalletCurrent, assertWalletCurrent } = captureWalletSession(wallet, isReceiptTarget);
-    const signedIn = isSignedInWallet || await ensureSignedIn();
-    if (!signedIn || !isWalletCurrent()) return;
+    const sameDialog = captureDeliveryIntent();
+    const { isWalletCurrent, assertWalletCurrent: assertSigner } = signer.captureSigner(wallet, isReceiptTarget ? 'receipt' : 'admin-pack');
+    if (!isWalletCurrent()) return;
+    let sameSession = captureStaffSession(wallet);
+    if (!sameSession) {
+      if (!await ensureSignedIn() || !isWalletCurrent()) return;
+      sameSession = captureStaffSession(wallet);
+      if (!sameSession) {
+        showToast('Sign in again and retry Admin IRL Redeem.');
+        return;
+      }
+    }
+    const assertWalletCurrent = () => {
+      if (!sameSession()) throw new DOMException('Admin sign-in changed', 'AbortError');
+      assertSigner();
+    };
     if (
       isReceiptTarget &&
       receiptOperationsRef.current.has(receiptOperationKey(wallet, receiptTarget.id))
@@ -217,7 +195,7 @@ export function useReceiptActions({
       ? isWalletCurrent() && isReceiptOperationCurrent(receiptTracker?.operation ?? null)
       : connectedWalletRef.current === wallet;
     const ownsInventory = () => ownsRedemption() && (isReceiptTarget || ownerRef.current === wallet);
-    const ownsDialog = () => ownsInventory() && (isReceiptTarget || deliveryIntentGenerationRef.current === deliveryIntent);
+    const ownsDialog = () => ownsInventory() && (isReceiptTarget || sameDialog());
     const warnBuyer = isReceiptTarget ? showToast : showSubmissionWarning;
     try {
       setAdminIrlRedeeming(true);
@@ -236,7 +214,7 @@ export function useReceiptActions({
           owner: wallet,
           dropId: adminIrlDrop.dropId,
           itemIds: redeemIds,
-        });
+        }, { onDispatch: assertWalletCurrent });
       };
       const submitTransfer = (encodedTx: string, requestId: string): Promise<string> =>
         sendReceiptSubmission({
@@ -272,7 +250,7 @@ export function useReceiptActions({
       try {
         sig = await submitTransfer(resp.encodedTx, resp.requestId);
       } catch (err) {
-        if (transfer.submitted || !isRetryableBlockhashExpiry(err)) throw err;
+        if (transfer.submitted || !isRetryableBlockhashExpiry(err) || !sameSession()) throw err;
         if (transfer.attemptId) {
           forgetPendingAdminIrlRedeem(wallet, transfer.attemptId);
           transfer.attemptId = undefined;
@@ -318,21 +296,21 @@ export function useReceiptActions({
     } catch (err) {
       if (transfer.attemptId) forgetPendingAdminIrlRedeem(wallet, transfer.attemptId);
       const { submitted, confirmed } = transfer;
-      if (!submitted && isUserRejectedError(err)) return;
+      const submission = unresolvedSubmission(err);
+      const failed = !confirmed && isSubmittedTransactionFailureError(err);
+      if (!submitted && !failed && !submission && (isUserRejectedError(err) || !sameSession())) return;
       console.error(err);
+      if (failed) {
+        if (submitted) forgetPendingAdminIrlRedeem(wallet, submitted.requestId);
+        transfer.submitted = undefined;
+        if (ownsRedemption()) showToast(err.message);
+        return;
+      }
       if (!submitted) {
-        const submission = unresolvedSubmission(err);
         if (submission && ownsRedemption()) warnBuyer(submission.message);
         else if (isWalletCurrent() && ownsDialog()) {
           showToast(err instanceof Error ? err.message : 'Failed to run Admin IRL Redeem');
         }
-        return;
-      }
-
-      if (!confirmed && isSubmittedTransactionFailureError(err)) {
-        forgetPendingAdminIrlRedeem(wallet, submitted.requestId);
-        transfer.submitted = undefined;
-        if (ownsRedemption()) showToast(err.message);
         return;
       }
 
@@ -385,7 +363,7 @@ export function useReceiptActions({
     if (!wallet || owner !== wallet) {
       throw new Error('Sign in with the receipt owner wallet to transfer.');
     }
-    const { assertWalletCurrent } = captureWalletSession(wallet, true);
+    const { assertWalletCurrent } = signer.captureSigner(wallet, 'receipt');
     assertWalletCurrent();
     if (receiptOperationsRef.current.has(receiptOperationKey(wallet, target.id))) {
       throw new Error('Check the existing receipt transfer status before starting another transfer');

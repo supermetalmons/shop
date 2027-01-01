@@ -7,6 +7,7 @@ import {
   sendSignedTransactionViaConnection,
 } from '../../lib/solana';
 import { payerSignature, transactionFailure, walletSendSignature } from '../../lib/solanaTransaction';
+import { preparedWallet, V0_UNSUPPORTED } from './preparedWallet';
 import { isRetryableBlockhashExpiry, recoverConnectionSendError, type SendViaConnectionOptions } from './transactionSupport';
 
 export function useWalletTransactions(wallet: WalletContextState, showToast: (message: string) => void) {
@@ -16,12 +17,13 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
       tx: VersionedTransaction,
       targetConnection: Connection,
       options?: SendViaConnectionOptions,
+      signer: Pick<WalletContextState, 'signTransaction'> = wallet,
     ): Promise<string | null> => {
-      if (wallet.signTransaction) {
+      if (signer.signTransaction) {
         options?.assertWalletCurrent?.();
         let signed: VersionedTransaction;
         try {
-          signed = await wallet.signTransaction(tx);
+          signed = await signer.signTransaction(tx);
         } catch (error) {
           throw transactionFailure({ stage: 'signing' }, error);
         }
@@ -97,16 +99,18 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
         'assertWalletCurrent' | 'signedSendTimeoutMs' | 'onBroadcastAttempt'
       >,
     ): Promise<string> => {
+      const signer = preparedWallet(wallet);
+      if (signer.method === 'unavailable') throw new Error(V0_UNSUPPORTED);
       const signature = await signAndSendViaConnection(tx, targetConnection, {
         surfaceSignedSubmissionImmediately: true,
         ...options,
-      });
+      }, signer);
       if (!signature) {
         throw new Error('Wallet submitted the transaction but did not provide a recoverable signature');
       }
       return signature;
     },
-    [signAndSendViaConnection],
+    [signAndSendViaConnection, wallet],
   );
 
   async function retryAfterBlockhashExpiry<T>(sendOnce: () => Promise<T>, expiredMessage: string, canRetry: () => boolean): Promise<T> {

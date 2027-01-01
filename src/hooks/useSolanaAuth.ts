@@ -25,6 +25,7 @@ export function useSolanaAuthWithRuntime(wallet: SolanaAuthWalletState, runtime:
     awaitWalletSessionRestoration: controller.awaitWalletSessionRestoration,
     beginDeliveryRecoveryScheduleUpdate: controller.beginDeliveryRecoveryScheduleUpdate,
     hasAuthenticatedWalletSession: controller.hasAuthenticatedWalletSession,
+    captureStaffSession: controller.captureStaffSession,
   };
 }
 

@@ -93,10 +93,10 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
     }
     if (options.blockViewerModeAction()) return Promise.resolve({ deferred: true });
     const input = { ...payload };
-    const generation = options.modals.claimIntentGenerationRef.current;
+    const sameDialog = options.modals.captureClaimIntent();
     return continuation.run({
       key: 'claim', requirement: 'sign-in', cancelled: { deferred: true } as const,
-      isCurrent: () => latest.current.modals.claimOpen && latest.current.modals.claimIntentGenerationRef.current === generation,
+      isCurrent: () => latest.current.modals.claimOpen && sameDialog(),
       execute: () => latest.current.claim.handleClaim(input),
     });
   };
@@ -111,11 +111,11 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
   const handleShip: ActionHandlersOptions['delivery']['handleShip'] = (payload) => {
     if (options.blockViewerModeAction()) return Promise.resolve();
     const input = { ...payload };
-    const generation = options.modals.deliveryIntentGenerationRef.current;
+    const sameDialog = options.modals.captureDeliveryIntent();
     const intent = inventoryIntent(options.selection.deliverableItems, true);
     return continuation.run({
       ...intent, key: 'ship', requirement: 'sign-in', cancelled: undefined,
-      isCurrent: () => latest.current.modals.deliveryOpen && latest.current.modals.deliveryIntentGenerationRef.current === generation,
+      isCurrent: () => latest.current.modals.deliveryOpen && sameDialog(),
       execute: () => latest.current.delivery.handleShip(input),
     });
   };
@@ -144,12 +144,12 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
   const handleAdminIrlRedeem: ActionHandlersOptions['receipts']['handleAdminIrlRedeem'] = (target) => {
     if (options.blockViewerModeAction()) return Promise.resolve();
     const intent = inventoryIntent(target ? [target] : options.selection.deliverableItems, !target);
-    const deliveryGeneration = options.modals.deliveryIntentGenerationRef.current;
+    const sameDialog = options.modals.captureDeliveryIntent();
     return continuation.run({
       ...intent, key: 'admin-redeem', requirement: 'sign-in', cancelled: undefined,
       isCurrent: () => target
         ? options.reveal.isCurrentPresentation()
-        : latest.current.modals.deliveryOpen && latest.current.modals.deliveryIntentGenerationRef.current === deliveryGeneration,
+        : latest.current.modals.deliveryOpen && sameDialog(),
       execute: () => {
         const currentTarget = target ? findItem(latest.current, target.id) : undefined;
         if (target && !currentTarget) throw new Error('This item is no longer available.');

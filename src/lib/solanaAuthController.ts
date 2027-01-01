@@ -191,6 +191,19 @@ export function createSolanaAuthController(runtime: SolanaAuthRuntime, initialWa
     return Boolean(attached && wallet && owner?.wallet === wallet && owner.subject === snapshot.authSubject);
   }
 
+  function captureStaffSession(wallet: string) {
+    const current = owner;
+    const revision = sessionRevision;
+    const signal = intent.signal;
+    const staff = runtime.currentStaffSession?.();
+    if (!hasAuthenticatedWalletSession(wallet) || staff?.wallet !== wallet || staff.expiresAt <= runtime.now()) return null;
+    return () => {
+      if (signal.aborted || current !== owner || revision !== sessionRevision || !hasAuthenticatedWalletSession(wallet)) return false;
+      const active = runtime.currentStaffSession?.();
+      return active?.wallet === wallet && active.token === staff.token && active.expiresAt > runtime.now();
+    };
+  }
+
   function beginDeliveryRecoveryScheduleUpdate() {
     const current = owner;
     if (!current) return () => false;
@@ -543,6 +556,6 @@ export function createSolanaAuthController(runtime: SolanaAuthRuntime, initialWa
   return {
     attach, setWallet, subscribe, getSnapshot: () => snapshot,
     signIn, signOut, reconcileProfile, refreshProfileState, awaitWalletSessionRestoration,
-    beginDeliveryRecoveryScheduleUpdate, hasAuthenticatedWalletSession,
+    beginDeliveryRecoveryScheduleUpdate, hasAuthenticatedWalletSession, captureStaffSession,
   };
 }

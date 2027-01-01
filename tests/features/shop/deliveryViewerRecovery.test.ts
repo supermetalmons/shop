@@ -7,9 +7,9 @@ import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../../../shared/fulfillmentA
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from '../../../src/config/addressEncryption.ts';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import { loadPendingPreparedTransaction } from '../../../src/lib/pendingPreparedTransactions.ts';
+import { useCommerceSession } from '../../../src/shop/commerce/useCommerceSession.ts';
 import { useDeliveryActions } from '../../../src/shop/commerce/useDeliveryActions.ts';
 import { usePreparedTransactionRecovery } from '../../../src/shop/commerce/usePreparedTransactionRecovery.ts';
-import { usePreparedTransactionState } from '../../../src/shop/commerce/usePreparedTransactionState.ts';
 import { useWalletTransactions } from '../../../src/shop/commerce/useWalletTransactions.ts';
 import { installBrowserLocks } from '../../helpers/browserLocks.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
@@ -30,10 +30,10 @@ const presence = { scope: 'wallet', expectedWallet: wallet, stripeSessionIds: []
 const unavailable = () => Response.json({ error: { code: 'unavailable', message: 'Retry later' } }, { status: 503 });
 const issued = () => Response.json({ processed: true, deliveryId: 17, receiptsMinted: 1, receiptTxs: [signature], closeDeliveryTx: null });
 const preparation = ['address save', 'delivery preparation', 'wallet approval'] as const;
-type PreparationStep = typeof preparation[number];
+type DeliveryStep = typeof preparation[number] | 'broadcast';
 
 function renderDelivery(t: TestContext, outcome: 'issued' | 'unavailable', options: {
-  pauseAt?: PreparationStep;
+  pauseAt?: DeliveryStep;
   shipmentPresence?: (poll: number) => Response;
 } = {}) {
   installBrowserLocks(t);
@@ -48,20 +48,21 @@ function renderDelivery(t: TestContext, outcome: 'issued' | 'unavailable', optio
   const encodedTx = Buffer.from(new VersionedTransaction(message).serialize()).toString('base64');
   const steps: string[] = [];
   const pause = Promise.withResolvers<void>();
-  function step(name: PreparationStep) {
+  function step(name: DeliveryStep) {
     steps.push(name);
     if (name === options.pauseAt) return pause.promise;
   }
-  const adapter = {
-    publicKey,
-    signTransaction: async (tx: VersionedTransaction) => {
-      await step('wallet approval');
-      tx.signatures[0] = bs58.decode(signature);
-      return tx;
-    },
-  } as WalletContextState;
+  const signTransaction = async (tx: VersionedTransaction) => {
+    await step('wallet approval');
+    tx.signatures[0] = bs58.decode(signature);
+    return tx;
+  };
+  const walletAdapter = () => ({
+    adapter: { publicKey, supportedTransactionVersions: new Set([0]), signTransaction },
+  }) as unknown as WalletContextState['wallet'];
+  let adapter = { publicKey, wallet: walletAdapter(), signTransaction } as WalletContextState;
   const connection = {
-    sendRawTransaction: async () => { steps.push('broadcast'); return signature; },
+    sendRawTransaction: async () => { await step('broadcast'); return signature; },
     getSignatureStatus: async () => ({
       context: { slot: 123 }, value: { slot: 123, err: null, confirmations: 1, confirmationStatus: 'confirmed' },
     }),
@@ -94,16 +95,16 @@ function renderDelivery(t: TestContext, outcome: 'issued' | 'unavailable', optio
     }
   });
 
-  const connectedWalletRef = { current: wallet };
   const ownerRef = { current: wallet };
-  const deliveryActionGenerationRef = { current: 0 };
   let sessionWallet: string | undefined = wallet;
   let session = new AbortController();
   const recoveries: unknown[] = [];
   const updates: string[] = [];
   const { result, rerender } = renderHook((owner: string) => {
     ownerRef.current = owner;
-    const prepared = usePreparedTransactionState(wallet, connectedWalletRef);
+    const { modals, connectedWalletRef, prepared, beginDeliveryAction, captureClaimPresentation, signer } = useCommerceSession({
+      wallet: adapter, connectedWallet: wallet, claimDeepLinkCode: null, navigate: () => {},
+    });
     const shared = {
       connectedWallet: wallet, connectedWalletRef, ownerRef, prepared, requireKnownDropConfig: () => drop,
       getDropConnection: () => connection, hideAssetsForWallet: () => { updates.push('hide assets'); },
@@ -113,25 +114,43 @@ function renderDelivery(t: TestContext, outcome: 'issued' | 'unavailable', optio
     };
     const recovery = usePreparedTransactionRecovery({
       ...shared, isViewerMode: owner !== wallet, isSignedInWallet: sessionWallet === wallet, sessionSignal: session.signal, suspended: false,
-      claimModalGenerationRef: { current: 0 }, hasAuthenticatedWalletSession: address => address === sessionWallet,
+      captureClaimPresentation, hasAuthenticatedWalletSession: address => address === sessionWallet,
       presentConfirmedNumericClaim: () => assert.fail('Unexpected claim'),
       runDeliveryRecovery: async request => { recoveries.push(request); },
     });
     const { signAndSendPreparedViaConnection } = useWalletTransactions(adapter, shared.showToast);
-    return useDeliveryActions({
-      ...shared, publicKey, recovery, ensureSignedIn: async () => true, blockViewerModeAction: () => owner !== wallet,
-      modals: { deliveryOpen: false, openDelivery: () => {}, setDeliveryOpen: () => { updates.push('modal'); }, deliveryActionGenerationRef },
+    const actions = useDeliveryActions({
+      ...shared, publicKey, signer, recovery, modals, beginDeliveryAction, ensureSignedIn: async () => true, blockViewerModeAction: () => owner !== wallet,
       selected: new Set([item.id]), deliverableItems: [item], canShipSelected: true, addressEncryptionPublicKey: ADDRESS_ENCRYPTION_PUBLIC_KEY,
       replaceSelection: () => {}, removeSelected: () => { updates.push('selection'); }, setVisible: () => {},
       boxLabelForDropId: () => 'Pack', figureLabelForDropId: () => 'Card', signAndSendPreparedViaConnection,
     });
+    return { ...actions, modals };
   }, { initialProps: wallet });
+  act(() => result.current.modals.openDelivery());
 
   return {
     result, rerender, issues, recoveries, updates, polls, profileResults, steps, resume: pause.resolve,
     rejectCredential: () => firstIssue.resolve(Response.json({ error: { code: 'unauthenticated' } }, { status: 401 })),
     failFirstIssue: () => firstIssue.resolve(unavailable()),
     finishFirstIssue: () => firstIssue.resolve(issued()),
+    replaceAdapter() {
+      adapter = { ...adapter, wallet: walletAdapter() };
+      rerender(wallet);
+    },
+    switchLiveAccount() {
+      Object.assign(adapter.wallet!.adapter, { publicKey: PublicKey.default });
+    },
+    removeVersionSupport() {
+      Object.assign(adapter.wallet!.adapter, { supportedTransactionVersions: null });
+    },
+    removeSigningMethod() {
+      Reflect.deleteProperty(adapter.wallet!.adapter, 'signTransaction');
+    },
+    replaceSignerCallback() {
+      adapter = { ...adapter, signTransaction: async tx => tx };
+      rerender(wallet);
+    },
     setSignedIn(signedIn: boolean) {
       sessionWallet = signedIn ? wallet : undefined;
       rerender(wallet);
@@ -156,10 +175,80 @@ for (const [index, pauseAt] of preparation.entries()) {
     await act(async () => { resume(); await shipment; });
     assert.deepEqual(steps, expected);
     assert.equal(loadPendingPreparedTransaction(wallet), null);
+    assert.equal(result.current.modals.deliveryOpen, true);
     assert.deepEqual(issues, []);
     assert.deepEqual(updates, []);
   });
 }
+
+test('a shipment needs separate v0 signing before saving the address', async t => {
+  const rig = renderDelivery(t, 'issued');
+  rig.removeVersionSupport();
+  rig.rerender(wallet);
+  await act(async () => { await rig.result.current.handleShip(address); });
+  assert.deepEqual(rig.steps, []);
+  assert.equal(rig.updates.length, 1);
+  assert.match(rig.updates[0], /sign Solana v0 transactions separately/);
+  assert.equal(rig.result.current.modals.deliveryOpen, true);
+});
+
+const walletChanged = ['Wallet changed while preparing shipment'];
+const approvalChanges: [string, (rig: ReturnType<typeof renderDelivery>) => void, string[]][] = [
+  ['adapter replacement', rig => rig.replaceAdapter(), []],
+  ['v0 support removed', rig => { rig.removeVersionSupport(); rig.rerender(wallet); }, []],
+  ['dialog reopened', rig => act(() => {
+    rig.result.current.modals.closeDelivery();
+    rig.result.current.modals.openDelivery();
+  }), []],
+  ['account switch before React updates', rig => rig.switchLiveAccount(), walletChanged],
+  ['v0 support removed before React updates', rig => rig.removeVersionSupport(), walletChanged],
+  ['signing method removed before React updates', rig => rig.removeSigningMethod(), walletChanged],
+];
+for (const [change, applyChange, expectedUpdates] of approvalChanges) {
+  test(`unsubmitted delivery is cancelled during approval · ${change}`, async t => {
+    const rig = renderDelivery(t, 'issued', { pauseAt: 'wallet approval' });
+    let shipment!: Promise<void>;
+    await act(async () => { shipment = rig.result.current.handleShip(address); });
+    assert.equal(loadPendingPreparedTransaction(wallet)?.phase, 'preparing');
+    applyChange(rig);
+    await act(async () => { rig.finishFirstIssue(); rig.resume(); await shipment; });
+    assert.deepEqual(rig.steps, preparation);
+    assert.equal(loadPendingPreparedTransaction(wallet), null);
+    assert.equal(rig.result.current.modals.deliveryOpen, true);
+    assert.deepEqual(rig.issues, []);
+    assert.deepEqual(rig.updates, expectedUpdates);
+  });
+}
+
+test('a fresh signing callback on the same adapter keeps the original approval valid', async t => {
+  const rig = renderDelivery(t, 'issued', { pauseAt: 'wallet approval' });
+  let shipment!: Promise<void>;
+  await act(async () => { shipment = rig.result.current.handleShip(address); });
+  assert.equal(loadPendingPreparedTransaction(wallet)?.phase, 'preparing');
+  rig.replaceSignerCallback();
+  await act(async () => { rig.finishFirstIssue(); rig.resume(); await shipment; });
+  assert.deepEqual(rig.steps, [...preparation, 'broadcast']);
+  assert.deepEqual(rig.issues, [issue]);
+  assert.equal(loadPendingPreparedTransaction(wallet), null);
+  assert.equal(rig.result.current.modals.deliveryOpen, false);
+  assert.ok(rig.updates.includes('selection'));
+});
+
+test('a same-wallet adapter swap after broadcast continues receipt issuance without changing the dialog', async t => {
+  const rig = renderDelivery(t, 'issued', { pauseAt: 'broadcast' });
+  let shipment!: Promise<void>;
+  await act(async () => { shipment = rig.result.current.handleShip(address); });
+  assert.equal(loadPendingPreparedTransaction(wallet)?.phase, 'submitted');
+  rig.replaceAdapter();
+  await act(async () => { rig.finishFirstIssue(); rig.resume(); await shipment; });
+  assert.deepEqual(rig.steps, [...preparation, 'broadcast']);
+  assert.deepEqual(rig.issues, [issue]);
+  assert.equal(loadPendingPreparedTransaction(wallet), null);
+  assert.equal(rig.result.current.modals.deliveryOpen, true);
+  assert.ok(rig.updates.includes('hide assets'));
+  assert.ok(!rig.updates.includes('selection'));
+  assert.ok(!rig.updates.some(message => message.startsWith('Shipment submitted')));
+});
 
 for (const replaced of [false, true]) {
   test(`receipt issuance after a 401 ${replaced ? 'stops in a replacement session' : 'retries in the original session'}`, async t => {

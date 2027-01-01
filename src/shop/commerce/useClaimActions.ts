@@ -7,8 +7,9 @@ import { hasAlphabeticClaimCodeCharacters, isStripeReceiptClaimCode } from '../.
 import type { InventoryItem } from '../../types';
 import { createPreparedTransactionCoordinator, runPreparedSubmission } from '../preparedSubmission';
 import type { CommerceWalletContext, CommerceInventoryRefresh, PreparedTransactionSender, DropConnection } from './contracts';
+import { SEPARATE_SIGNING_REQUIRED } from './preparedWallet';
 import type { usePreparedTransactionState } from './usePreparedTransactionState';
-import type { useCommerceModals } from './useCommerceModals';
+import type { CommerceSession } from './useCommerceSession';
 import type { useReceiptOperationState } from './useReceiptOperationState';
 import type { usePreparedTransactionRecovery } from './usePreparedTransactionRecovery';
 import type { useClaimPresentation } from './useClaimPresentation';
@@ -16,7 +17,9 @@ import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS, createPendingPreparedOpera
 
 type ClaimActionOptions = CommerceWalletContext & {
   prepared: ReturnType<typeof usePreparedTransactionState>;
-  modals: Pick<ReturnType<typeof useCommerceModals>, 'claimModalGenerationRef' | 'closeClaimModal'>;
+  modals: Pick<CommerceSession['modals'], 'closeClaimModal'>;
+  captureClaimPresentation: CommerceSession['captureClaimPresentation'];
+  signer: CommerceSession['signer'];
   receiptState: Pick<ReturnType<typeof useReceiptOperationState>, 'receiptOperationGenerationRef' | 'clearAuthoritativelyReturnedReceiptOperations'>;
   recovery: ReturnType<typeof usePreparedTransactionRecovery>;
   presentConfirmedNumericClaim: ReturnType<typeof useClaimPresentation>;
@@ -32,6 +35,8 @@ type ClaimActionOptions = CommerceWalletContext & {
 export function useClaimActions({
   prepared,
   modals,
+  captureClaimPresentation,
+  signer,
   receiptState,
   recovery,
   presentConfirmedNumericClaim,
@@ -57,14 +62,13 @@ export function useClaimActions({
     submitPendingPreparedTransaction,
     forgetPendingPreparedTransaction,
   } = prepared;
-  const { claimModalGenerationRef, closeClaimModal } = modals;
+  const { closeClaimModal } = modals;
   const { receiptOperationGenerationRef, clearAuthoritativelyReturnedReceiptOperations } = receiptState;
   const { reconcilePendingPreparedTransaction } = recovery;
   const handleClaim = async ({ code, recipient }: { code: string; recipient?: string }) => {
     if (blockViewerModeAction()) return { deferred: true };
-    const claimGeneration = claimModalGenerationRef.current;
+    const claimUiIsCurrent = captureClaimPresentation();
     const receiptOperationCreatedGenerationAtClaimStart = receiptOperationGenerationRef.current;
-    const claimUiIsCurrent = () => claimModalGenerationRef.current === claimGeneration;
     if (isStripeReceiptClaimCode(code)) {
       let recipientWallet: string;
       try {
@@ -111,7 +115,7 @@ export function useClaimActions({
     );
     const claimTransaction = createPreparedTransactionCoordinator('claim', {
       wallet: claimWallet,
-      isCurrent: numericClaimUiIsCurrent,
+      isCurrent: () => numericClaimUiIsCurrent() && signer.matchesWallet(claimWallet),
       readPending: readPendingPreparedTransaction,
       persistReservation: rememberPendingPreparedTransaction,
       persistSubmission: submitPendingPreparedTransaction,
@@ -147,6 +151,7 @@ export function useClaimActions({
       if (numericClaimUiIsCurrent()) showToast('Another wallet transaction is already pending');
       return { deferred: true };
     }
+    if (!signer.receiptSigningSupported) throw new Error(SEPARATE_SIGNING_REQUIRED);
     const requestTx = async () => {
       assertClaimReservationCurrent();
       const prepared = await requestClaimTx(claimWallet, code);

@@ -39,6 +39,7 @@ const auth: ReturnType<typeof useSolanaAuth> = {
   signIn: async () => ({ wallet: '' }), signOut: async () => {}, reconcileProfile: async () => null,
   refreshProfileState: async () => false, awaitWalletSessionRestoration: async () => 'sign-in-required',
   beginDeliveryRecoveryScheduleUpdate: () => () => false, hasAuthenticatedWalletSession: () => false,
+  captureStaffSession: () => null,
 };
 let activeAuth = auth;
 const bridgeKey = '__nfcAppIsolationTest';
@@ -214,9 +215,10 @@ test('a Stripe return to home stays reloadable and completes once before the fir
 
 test('a Stripe confirmation waits for both the transfer dialog and the receipt viewer to close', async t => {
   const publicKey = new PublicKey(new Uint8Array(32).fill(1));
+  const signTransaction: WalletContextState['signTransaction'] = async transaction => transaction;
   const page = fixture(t, undefined, undefined, {
-    ...wallet, connected: true, publicKey, signTransaction: async transaction => transaction,
-    wallet: { adapter: { publicKey, supportedTransactionVersions: new Set([0]) } } as unknown as WalletContextState['wallet'],
+    ...wallet, connected: true, publicKey, signTransaction,
+    wallet: { adapter: { publicKey, supportedTransactionVersions: new Set([0]), signTransaction } } as unknown as WalletContextState['wallet'],
   });
   const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
   const refreshProfileState = t.mock.fn(async () => true);
