@@ -1,4 +1,4 @@
-import { assertRuntimeMigrations, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
+import { activateHistoricalStorage, assertRuntimeMigrations, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import { nextPreparedDeliveryRecoveryDelayMs } from '../../../../shared/deliveryRecovery.ts';
 import { createDeliveryRecoveryRecord, parseDeliveryRecoveryRow } from '../../../../shared/deliveryRecoveryState.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
@@ -78,7 +78,7 @@ function insertDocument(
       db.prepare(`INSERT INTO commerce_commit_guards
         (guard_id, expectations_json, created_at_ms, delivery_recovery_paths_json, delivery_recovery_expectations_json)
         VALUES (?, '[]', 0, ?, ?)`).bind(guardId, JSON.stringify([key.path]), JSON.stringify([{ parentPath: key.path, generation: null, revision: -1 }])),
-      statement, deliveryRecoveryWriteStatement(db, state, true),
+      statement, deliveryRecoveryWriteStatement(db, state, null),
       db.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').bind(guardId),
     ];
   }
@@ -222,12 +222,7 @@ test('registered delivery configuration migration requires the old scope reset i
           CAST(strftime('%s','now') AS INTEGER) * 1000 + 60000)`).bind(crypto.randomUUID()),
       db.prepare(`UPDATE commerce_authority_control SET paused_at_ms = CAST(strftime('%s','now') AS INTEGER) * 1000,
         updated_at_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE singleton = 1`),
-      ...['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control',
-        'commerce_pack_status_outbox_control', 'commerce_delivery_recovery_control'].flatMap(table => [
-        db.prepare(`UPDATE ${table} SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET storage_mode = 'table' WHERE singleton = 1`),
-      ]),
+      ...activateHistoricalStorage(db),
       db.prepare(`UPDATE commerce_authority_control SET authority_state = 'd1', revision = revision + 1,
         paused_at_ms = NULL, updated_at_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE singleton = 1`),
       db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1'),
@@ -311,23 +306,6 @@ test('commerce repository reads and transaction guards run through the real D1 r
         SET paused_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
           updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
         WHERE singleton = 1 AND authority_state = 'paused' AND paused_at_ms IS NULL`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing' WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_notification_outbox_control SET preparation_state = 'ready',
-        source_documents_revision = 0, prepared_at_ms = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_notification_outbox_control SET storage_mode = 'table' WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'preparing',
-        source_documents_revision = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'ready',
-        source_documents_revision = 0, prepared_at_ms = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_stripe_checkout_state_control SET storage_mode = 'table' WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_pack_status_outbox_control SET preparation_state = 'preparing',
-        source_documents_revision = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_pack_status_outbox_control SET preparation_state = 'ready',
-        prepared_at_ms = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_pack_status_outbox_control SET storage_mode = 'table' WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_delivery_recovery_control SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_delivery_recovery_control SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE commerce_delivery_recovery_control SET storage_mode = 'table' WHERE singleton = 1`),
       env.COMMERCE_DB.prepare(`UPDATE commerce_authority_control
         SET authority_state = 'd1', revision = revision + 1, paused_at_ms = NULL,
           updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
@@ -850,7 +828,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
     assert.ok(outboxes.every((record) => record.family === 'ready'));
     assert.deepEqual(observedBatchSizes, [4]);
     assert.equal(observedPreparedSql.length, 4);
-    assert.equal(observedPreparedSql.filter((sql) => /FROM commerce_authority_control WHERE singleton = 1/.test(sql)).length, 1);
+    assert.equal(observedPreparedSql.filter((sql) => /FROM commerce_runtime_authority WHERE singleton = 1/.test(sql)).length, 1);
     const outboxReadSql = observedPreparedSql.filter((sql) => /FROM commerce_notification_outbox WHERE family = \? AND parent_path IN/.test(sql));
     assert.deepEqual(outboxReadSql.map((sql) => sql.match(/\?/g)?.length ?? 0), [51, 51, 2]);
 
@@ -883,13 +861,13 @@ test('commerce repository reads and transaction guards run through the real D1 r
       assert.deepEqual(observedBatchSizes, [3], firstAccess);
       if (firstAccess === 'mutation') await unit.update(checkoutKey, { startupProbe: true });
       else assert.equal((await unit.get(checkoutKey))?.key.path, checkoutKey.path);
-      assert.deepEqual(observedBatchSizes, [3, 3], firstAccess);
+      assert.deepEqual(observedBatchSizes, [3, 2], firstAccess);
       const secondCheckoutKey = commerceKeys.stripeCheckout('runtime', 'cs_terminal');
       if (firstAccess === 'mutation') await unit.update(secondCheckoutKey, { startupProbe: true });
       else assert.equal((await unit.get(secondCheckoutKey))?.key.path, secondCheckoutKey.path);
-      assert.deepEqual(observedBatchSizes, [3, 3, 2], firstAccess);
-      assert.equal(observedPreparedSql.filter((sql) => /FROM commerce_authority_control WHERE singleton = 1/.test(sql)).length, 1);
-      assert.equal(observedPreparedSql.filter((sql) => /^SELECT storage_mode FROM commerce_stripe_checkout_state_control/.test(sql)).length, 1);
+      assert.deepEqual(observedBatchSizes, [3, 2, 2], firstAccess);
+      assert.equal(observedPreparedSql.filter((sql) => /FROM commerce_runtime_authority WHERE singleton = 1/.test(sql)).length, 1);
+      assert.doesNotMatch(observedPreparedSql.join('\n'), /storage_mode|commerce_stripe_checkout_state_control/);
       unit.rollback();
     }
 

@@ -38,10 +38,6 @@ function fixture(t: TestContext) {
     database.exec(`INSERT INTO commerce_available_dudes (drop_id, dude_id, pool_position)
       SELECT drop_id, value, key FROM commerce_inventory_initializations, json_each(eligible_card_ids_json)`);
     database.exec("UPDATE commerce_inventory_drops SET ready=1; UPDATE commerce_authority_control SET dude_inventory_mode='rows'");
-    for (const table of COMMERCE_STORAGE_CONTROLS) database.exec(`UPDATE ${table}
-      SET preparation_state='preparing', source_documents_revision=0;
-      UPDATE ${table} SET preparation_state='ready', prepared_at_ms=1;
-      UPDATE ${table} SET storage_mode='table'`);
   });
   const queries: string[] = [];
   const execute = commerceTestQuery(database);
@@ -70,7 +66,8 @@ test('readiness accepts initialized paused and active Commerce without scanning 
     const sql = queries.find(statement => statement.includes(`FROM ${table}`));
     assert.match(sql ?? '', /LIMIT \d+$/);
   }
-  assert.equal(queries.length, 11);
+  assert.equal(queries.length, 7);
+  assert.equal(queries.filter(sql => sql.includes('FROM commerce_runtime_authority')).length, 1);
   commerceTestLease(database, () => database.exec(`UPDATE commerce_authority_control SET authority_state='d1',
     revision=revision+1, paused_at_ms=NULL, updated_at_ms=${commerceTestNow}`));
   assert.equal((await checkCommerceReadiness(query)).authorityState, 'd1');
@@ -92,7 +89,7 @@ test('readiness batches the authority, storage controls and inventory after sche
   assert.deepEqual(actual, expected);
   assert.deepEqual(batches, [
     ['migrations', 'catalog', 'tables'],
-    ['audit', 'preorderCards', 'authority', ...COMMERCE_STORAGE_CONTROLS, 'inventory'],
+    ['audit', 'preorderCards', 'authority', 'inventory'],
   ]);
   assert.deepEqual(singles, []);
 });
@@ -181,7 +178,7 @@ test('readiness rejects migration ledger drift and altered schema before reading
   database.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(migration.name);
   database.exec('DROP INDEX commerce_notification_outbox_family_due');
   await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
-  for (const sql of queries) assert.doesNotMatch(sql, /FROM commerce_(authority_control|inventory_drops)/);
+  for (const sql of queries) assert.doesNotMatch(sql, /FROM commerce_(runtime_authority|inventory_drops)/);
 });
 
 test('readiness rejects strict table and preorder catalog drift', async t => {
@@ -192,16 +189,19 @@ test('readiness rejects strict table and preorder catalog drift', async t => {
   await assert.rejects(checkCommerceReadiness(query), /preorder catalog is invalid/);
 });
 
-test('readiness rejects missing or non-ready storage controls', async t => {
+test('readiness rejects an unavailable storage authority and a substituted readiness view', async t => {
+  const { database, query } = fixture(t);
   for (const table of COMMERCE_STORAGE_CONTROLS) {
-    const { query } = fixture(t);
-    for (const patch of [null, { storage_mode: 'legacy' }, { preparation_state: 'preparing' }, { prepared_at_ms: null }]) {
-      await assert.rejects(checkCommerceReadiness(sql => {
-        const rows = query(sql);
-        return sql.includes(`JOIN ${table} AS state`) ? patch === null ? [] : rows.map(row => ({ ...row, ...patch })) : rows;
-      }), { message: new RegExp(`^${table} (control is invalid|requires ready table storage)`) });
-    }
+    const trigger = query(`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = '${table}'
+      AND sql LIKE '%BEFORE DELETE%'`)[0];
+    database.exec('SAVEPOINT invalid_control');
+    try {
+      database.exec(`DROP TRIGGER ${trigger.name}; DELETE FROM ${table}; ${trigger.sql}`);
+      await assert.rejects(checkCommerceReadiness(query), /ready storage/);
+    } finally { database.exec('ROLLBACK TO invalid_control; RELEASE invalid_control'); }
   }
+  database.exec('DROP VIEW commerce_runtime_authority; CREATE VIEW commerce_runtime_authority AS SELECT * FROM commerce_authority_control');
+  await assert.rejects(checkCommerceReadiness(query), /schema commerce_runtime_authority is invalid/);
 });
 
 test('readiness rejects uninitialized or mismatched inventory headers and authority mode', async t => {
@@ -216,7 +216,7 @@ test('readiness rejects uninitialized or mismatched inventory headers and author
   }
   await assert.rejects(checkCommerceReadiness(sql => {
     const rows = query(sql);
-    return sql.includes('FROM commerce_authority_control') && !sql.includes(' JOIN ')
+    return sql.includes('FROM commerce_runtime_authority')
       ? rows.map(row => ({ ...row, dude_inventory_mode: 'legacy' })) : rows;
   }), /initialized figure inventory/);
 });

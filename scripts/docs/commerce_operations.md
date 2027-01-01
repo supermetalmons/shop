@@ -133,6 +133,46 @@ lowercase mapping to `k` for legacy IDs. Changes to those normalization rules
 require a new migration. Changes to the configured drop list take effect at
 read time.
 
+### Permanent table storage and typed delivery recovery
+
+Roll out [0063](../../cloud/workers/api/commerce-migrations/0063_retire_storage_cutovers.sql)
+and [0064](../../cloud/workers/api/commerce-migrations/0064_typed_delivery_recovery.sql)
+with `npm run deploy:api:full`. Finish any outstanding maintenance first.
+Migration 0063 rejects outstanding commit guards, wipe guards and authority
+leases, including expired lease rows. [Resume an interrupted 0062 wipe](#resume-a-wipe-before-0063)
+with its original tooling before retrying the release. The migration accepts active or paused databases
+with all four cutovers complete. It can also initialize the four controls on an
+unused paused database, including a verified partial inventory bootstrap.
+
+The four control rows are read-only compatibility records. The Worker and
+readiness check use `commerce_runtime_authority`, which returns the authority
+only when all four controls are present, ready and consistent with its document
+revision. A pause still blocks business writes. Inventory retains its separate
+initialization, generation and availability checks.
+
+Migration 0064 adds columns without rewriting any existing recovery records.
+New orders use typed fields. On the first recovery mutation of an older order,
+the Worker validates the original schedule and writes the typed fields in the
+same guarded transaction. A null `typed_revision` identifies a legacy row.
+Otherwise it must match `revision`. Lease expiry, attempt count and time,
+probe count and scheduling columns govern retries. `receipt_recovery_json`
+preserves the original bytes. `journal_patch_json` records changes to the
+submission, probe timestamp and diagnostic fields. A null field there removes
+the original value from the current journal. Cancelling a lease preserves
+legacy probe values that the scheduler ignores. Explicitly clearing a probe
+removes that value from the current journal.
+
+The Worker, inspector and full audit use the [same receipt decoder](../../shared/pendingReceiptSubmission.ts)
+for typed journal entries. It checks the signature, blockhash, block height
+and one to three distinct asset IDs. The Worker still normalizes imported
+submissions when recovering an order. Use the recovery snapshot or the
+[shared decoder](../../shared/deliveryRecoveryState.ts) to read the current state.
+
+An older Worker can finish a guarded write to an unconverted record during
+rollout. D1 rejects its writes once the record has been converted. After the
+first typed write, any rollback must use a Worker that understands 0064.
+Preserve outstanding leases and pending submissions during recovery.
+
 Small checks use batched queries; documents,
 outboxes, checkout state, recovery state, and dispute history are validated in
 pages of at most 100 rows. Every shared row parser and integrity check still runs.
@@ -166,6 +206,30 @@ Inspection includes pending ages, failure reasons, and processing
 leases. It does not send emails or contact payment or chain providers. Inventory
 status checks ownership documents and reports configuration matches, stock
 counts, and orphan reservations; the integrity check also validates availability.
+
+### Resume a wipe before 0063
+
+The release preflight checks for an unfinished wipe on schema 0062. Migration
+0063 cannot proceed while a wipe guard exists. The current `wipe-drop` command
+needs the authority view added in 0063 and the recovery columns added in 0064.
+
+1. Keep Commerce and its queues paused. Use the original wipe checkout with
+   its 0062-compatible scripts and dependencies, the same database bindings,
+   and the original drop ID. Preserve the working tree, any
+   `.cache/wipe-drop/<DROP_ID>.json` recovery manifest and quarantine files.
+   A clean checkout lacks the interrupted operation's local state.
+2. In that checkout, run `npm run commerce-authority-control -- status` and
+   confirm the original paused revision and completed drain. Preview with
+   `npm run wipe-drop -- --drop-id <DROP_ID> --dry-run`. If the database,
+   drop or remaining work differs from the original operation, stop and
+   reconcile the discrepancy.
+3. Resume the original authorized wipe with
+   `npm run wipe-drop -- --drop-id <DROP_ID>`. Let the tool verify the
+   database and repository cleanup and release its guards. Never delete
+   guards manually or change migration history to unblock the release.
+4. Carry the completed repository cleanup into the release checkout. Retry
+   `npm run deploy:api:full` there with Commerce still paused. Publish the
+   matching frontend before [resuming Commerce](#pause-and-resume-maintenance).
 
 ## Pause and resume maintenance
 
@@ -206,12 +270,15 @@ metadata.
 
 ## Initialize an empty database
 
-Configure the intended fresh D1 databases and Queue bindings before these
-commands. Bootstrap accepts only an empty Commerce database or verified partial
-initialization from an earlier bootstrap attempt. It refuses business records,
-revision tombstones, unfinished wipes, and unexpected initialization state.
+**For a replacement database, restore authoritative Commerce data.** Both
+`mi_note_cards` and `mi_note_cards_devnet` use frozen inventory manifests.
+`bootstrap:commerce` rejects the current registry because an empty database
+cannot reconstruct preorder claims or public assignments. Run the full
+Commerce audit after the restore and before publication.
 
-Apply every migration before initializing storage:
+Use the following procedure only for a registry without frozen inventory
+manifests and an empty database or a verified partial bootstrap. Configure
+the intended D1 databases and Queue bindings first.
 
 ```sh
 npm run db:migrate:api
@@ -228,13 +295,13 @@ npm run check:queue-backlogs
 
 Even when migrations leave the fresh database paused, run the coordinator to
 complete its drains and set `paused_at_ms`. Bootstrap verifies the exact current
-schema, initializes registry-defined inventory with fresh generations, and moves
-empty state controls through their existing guarded transitions. It remains
-paused and does not deploy, resume Queues, call providers, or create business
-records. Publish the frontend only after the API is ready.
+schema and permanent storage controls, then initializes registry-defined
+inventory with fresh generations. Commerce stays paused. Bootstrap does
+not deploy, resume Queues, call providers, or create business records.
+Publish the frontend only after the API is ready.
 
 Bootstrap is resumable after interrupted writes or lost acknowledgements. It
-verifies existing inventory and completed transitions before continuing. It
+verifies existing inventory and its generation before continuing. It
 never replenishes ready stock or imports frozen historical JSON. On failure,
 leave Commerce paused, resolve the reported mismatch, and rerun with the current
 paused revision. Do not use bootstrap on a previously used database whose rows
@@ -242,7 +309,12 @@ were deleted.
 
 ## Initialize a new inventory drop
 
-After registering a new drop, complete the pause above and run:
+For a new, unstarted drop with a frozen manifest, follow the
+[`initialize-new` procedure](mi_note_public_inventory.md#initialize-a-new-devnet-drop)
+with the verified preorder ledger while Commerce is active in `rows` mode.
+
+For a new drop without a frozen manifest, register the drop and complete
+the coordinated pause before running these commands.
 
 ```sh
 npm run dude-inventory-control -- prepare --drop <DROP_ID> --expected-revision <PAUSED_REVISION> --write

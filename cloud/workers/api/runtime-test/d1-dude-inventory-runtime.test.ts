@@ -1,4 +1,4 @@
-import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
+import { activateHistoricalStorage, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import { inventoryWordMismatchSql } from '../../../../scripts/shared/commerceInventoryAudit.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
@@ -234,6 +234,7 @@ test('D1 backfills a permuted legacy pool and resolves only selected slots in on
     await worker.applyD1Migrations('COMMERCE_DB');
     const { COMMERCE_DB: db } = await worker.getEnv();
     await pause(db);
+    await db.batch(activateHistoricalStorage(db));
     const pool = [CARD_NFT_2_COMMON_CARD_IDS[1], CARD_NFT_2_AS_GOOD_AS_SUPER_RARE_CARD_IDS[0],
       CARD_NFT_2_COMMON_CARD_IDS[0], CARD_NFT_2_AS_GOOD_AS_SUPER_RARE_CARD_IDS[1]];
     const positions = [0, 31, 32, 63];
@@ -253,6 +254,8 @@ test('D1 backfills a permuted legacy pool and resolves only selected slots in on
     const counts = () => db.prepare('SELECT available_count, assigned_count FROM commerce_inventory_sampling WHERE drop_id = ?')
       .bind(DROP_ID).first();
     assert.deepEqual(await counts(), { available_count: 4, assigned_count: 1 });
+    migrations.stageThrough();
+    await worker.applyD1Migrations('COMMERCE_DB');
     const randomInt = (maximum: number) => maximum - 1;
     const config = { dropId: DROP_ID, dropFamily: 'card_nft_2', itemsPerBox: 3, maxDudeId: CARD_NFT_2_MAX_CARD_ID };
     const competitor = new D1CommerceRepository(db);

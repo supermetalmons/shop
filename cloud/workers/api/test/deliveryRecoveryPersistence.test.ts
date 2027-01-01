@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { updateDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
+import { advanceDeliveryRecovery, updateDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys, type CommerceDocumentWriteData } from '../src/commerceRepository.ts';
-import { createCommerceD1Harness } from './commerceD1Harness.ts';
+import { applyCommerceMigrationsFrom, createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import { activateRecoveryFixture } from '../../../../tests/helpers/deliveryRecoveryFixture.ts';
 
 const key = commerceKeys.deliveryOrder('card_nft_2', '7');
@@ -21,9 +21,8 @@ async function claim(repository: D1CommerceRepository, nowMs = 2_000): Promise<v
   await repository.run(nowMs, async (unit) => {
     const snapshot = await unit.getRecoverySnapshot(key);
     assert.ok(snapshot);
-    unit.stageRecovery(updateDeliveryRecoveryRecord(snapshot.state, {
-      receiptRecoveryJson: JSON.stringify({ ...JSON.parse(snapshot.state.receiptRecoveryJson!), lastAttemptAt: nowMs, leaseExpiresAt: nowMs + 90_000 }),
-      leaseId,
+    unit.stageRecovery(advanceDeliveryRecovery(snapshot.state, {
+      lastAttemptAtMs: nowMs, leaseExpiresAtMs: nowMs + 90_000, attemptCount: 1, leaseId,
     }, nowMs));
   });
 }
@@ -205,6 +204,11 @@ test('metadata updates preserve authoritative recovery JSON after frozen metadat
   assert.deepEqual(query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path'), recoveryBefore);
   assert.equal(query(`SELECT COUNT(*) AS count FROM commerce_documents
     WHERE json_type(document_json, '$.receiptRecovery') IS NOT NULL`)[0].count, 0);
+  applyCommerceMigrationsFrom(database, 34);
+  const upgraded = query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path');
+  for (const [index, row] of recoveryBefore.entries()) {
+    for (const [column, value] of Object.entries(row)) assert.equal(upgraded[index][column], value, column);
+  }
   acquireLease();
   database.exec(`UPDATE commerce_authority_control SET authority_state = 'd1', revision = revision + 1,
       paused_at_ms = NULL, updated_at_ms = ${now};
@@ -219,7 +223,7 @@ test('metadata updates preserve authoritative recovery JSON after frozen metadat
   }
   assert.equal(query(`SELECT COUNT(*) AS count FROM commerce_documents
     WHERE json_type(document_json, '$.receiptRecovery') IS NOT NULL`)[0].count, 0);
-  assert.deepEqual(query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path'), recoveryBefore);
+  assert.deepEqual(query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path'), upgraded);
 });
 
 test('snapshot and page reads keep large escaped recovery payloads out of metadata JSON', async (t) => {
@@ -260,4 +264,40 @@ test('snapshot and page reads keep large escaped recovery payloads out of metada
   assert.equal(page.length, 1);
   assert.equal(page[0].state.receiptRecoveryJson, raw);
   assert.equal(snapshots, 3);
+});
+
+test('first typed write preserves an imported journal and fences old-format writers, including downgrade attempts', async t => {
+  const updates: string[] = [];
+  const harness = createCommerceD1Harness({ typedRecoveryMigration: false, observeStatement: ({ sql }) => {
+    if (sql.startsWith('UPDATE commerce_delivery_recovery SET')) updates.push(sql);
+  } });
+  const { database } = harness;
+  t.after(() => database.close());
+  const legacy = { attemptCount: '2.9', lastAttemptAt: 10, pendingSubmission: { signature: 'unresolved' } };
+  seedCommerceDocument(harness, { key, data: { deliveryId: 7, owner: 'owner', status: 'processing', receiptRecovery: legacy } });
+  applyCommerceMigrationsFrom(database, 64);
+  const repository = new D1CommerceRepository(harness.db);
+  const source = await repository.getRecoverySnapshot(key);
+  assert.ok(source && !source.state.typed);
+  assert.equal(source.state.attemptCount, 2);
+  await claim(repository);
+  const promoted = await repository.getRecoverySnapshot(key);
+  assert.ok(promoted?.state.typed);
+  assert.equal(updates.length, 1);
+  assert.doesNotMatch(updates[0], /receipt_recovery_json/);
+  assert.equal(promoted.state.receiptRecoveryJson, JSON.stringify(legacy));
+  assert.equal(promoted.state.processingRetryAtMs, 32_000);
+  assert.deepEqual((promoted.order.data.receiptRecovery as Record<string, unknown>).pendingSubmission, legacy.pendingSubmission);
+  for (const update of ["receipt_recovery_json = '{}'", "typed_revision = NULL", "typed_revision = revision + 1, prepared_delay_ms = NULL",
+    "typed_revision = revision + 1, processing_retry_at_ms = 30000"]) {
+    database.exec('BEGIN');
+    try {
+      database.prepare(`INSERT INTO commerce_commit_guards (guard_id, expectations_json, created_at_ms,
+        delivery_recovery_expectations_json) VALUES ('previous-worker', '[]', 3000, ?)`)
+        .run(JSON.stringify([{ parentPath: key.path, generation: promoted.state.generation, revision: promoted.state.revision }]));
+      assert.throws(() => database.prepare(`UPDATE commerce_delivery_recovery SET revision = revision + 1, ${update}
+        WHERE parent_path = ?`).run(key.path), /CHECK constraint|cannot be downgraded/);
+    } finally { database.exec('ROLLBACK'); }
+    assert.deepEqual(await repository.getRecoverySnapshot(key), promoted);
+  }
 });

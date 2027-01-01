@@ -85,7 +85,8 @@ test('the badge counts distinct reviewable sessions by drop in one guarded D1 re
   assert.deepEqual(await client.getFulfillmentManualReviewCount(dropIds), { dropIds, count: 5 });
   assert.equal(reads.length, 1);
   assert.equal(reads[0].length, 2);
-  assert.match(reads[0][0], /commerce_stripe_checkout_state_control/);
+  assert.match(reads[0][0], /commerce_runtime_authority/);
+  assert.doesNotMatch(reads[0].join('\n'), /commerce_stripe_checkout_state_control|storage_mode/);
   assert.match(reads[0][1], /COUNT\(\*\).*AS total/);
   assert.match(reads[0][1], /commerce_stripe_checkouts_manual_review_cursor/);
   assert.deepEqual(await client.getFulfillmentManualReviewCount([card]), { dropIds: [card], count: 2 });

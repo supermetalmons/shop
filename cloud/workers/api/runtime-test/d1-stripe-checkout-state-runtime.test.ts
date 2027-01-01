@@ -1,4 +1,4 @@
-import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
+import { activateHistoricalStorage, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CommerceWriteConflict, D1CommerceRepository, commerceFieldValue, commerceKeys } from '../src/commerceRepository.ts';
@@ -31,9 +31,7 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
     await worker.applyD1Migrations('COMMERCE_DB');
     const { COMMERCE_DB: db } = await worker.getEnv();
     await db.batch([lease(db), drained(db),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing' WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'ready', source_documents_revision = 0, prepared_at_ms = 0 WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET storage_mode = 'table' WHERE singleton = 1"),
+      ...activateHistoricalStorage(db, ['commerce_notification_outbox_control']),
       ...resume(db),
     ]);
     const key = commerceKeys.stripeCheckout('drop', 'cs_legacy');
@@ -67,7 +65,14 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
     await assert.rejects(db.batch(resume(db)), /cutover is incomplete/);
     await db.prepare("UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1").run();
     await db.prepare("UPDATE commerce_stripe_checkout_state_control SET storage_mode = 'table' WHERE singleton = 1").run();
-    await db.batch(resume(db));
+    await db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1').run();
+    migrations.stageThrough(30);
+    await worker.applyD1Migrations('COMMERCE_DB');
+    await db.batch([lease(db), ...activateHistoricalStorage(db, ['commerce_pack_status_outbox_control', 'commerce_delivery_recovery_control']),
+      db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1')]);
+    migrations.stageThrough();
+    await worker.applyD1Migrations('COMMERCE_DB');
+    await db.batch([lease(db), ...resume(db)]);
     const first = await repository.begin(Date.now());
     const stale = await repository.begin(Date.now());
     const checkout = await first.stripeCheckouts.get(key);
@@ -98,7 +103,8 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
     assert.equal(record.data.status, 'fulfilled');
     assert.equal(Object.hasOwn(record.data, 'processingAttemptId'), false);
     assert.equal(Object.hasOwn(record.data, 'nextFulfillmentRetryAt'), false);
-    assert.equal((await db.prepare('SELECT document_json FROM commerce_documents WHERE document_path = ?').bind(key.path).first<{ document_json: string }>())!.document_json, sourceJson);
+    const metadata = await db.prepare('SELECT document_json FROM commerce_documents WHERE document_path = ?').bind(key.path).first<string>('document_json');
+    assert.deepEqual(JSON.parse(metadata!), { retained: legacy.retained });
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM commerce_notification_outbox_stripe_due').first<{ count: number }>())!.count, 1);
     const guardId = crypto.randomUUID();
     await assert.rejects(db.batch([
@@ -108,7 +114,7 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
       db.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').bind(guardId),
     ]), /stripe checkout state commit is incomplete/);
     assert.equal((await repository.get(key))!.version, 4);
-    await assert.rejects(db.prepare("UPDATE commerce_documents SET document_json = json_set(document_json, '$.status', 'processing'), version = version + 1 WHERE document_path = ?").bind(key.path).run(), /stripe checkout state is unavailable/);
+    await assert.rejects(db.prepare("UPDATE commerce_documents SET document_json = json_set(document_json, '$.status', 'processing'), version = version + 1 WHERE document_path = ?").bind(key.path).run(), /legacy stripe checkout state writes are disabled/);
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM commerce_commit_guards').first<{ count: number }>())!.count, 0);
     const projectionKey = commerceKeys.stripeCheckout('drop', 'cs_projection');
     await repository.run(Date.now(), (unit) => unit.create(projectionKey, {

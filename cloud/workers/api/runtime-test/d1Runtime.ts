@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { Miniflare } from 'miniflare';
 import { createTestHarness, unstable_splitSqlQuery } from 'wrangler';
+import { COMMERCE_STORAGE_CONTROLS, type CommerceStorageControl } from '../../../../scripts/shared/commerceStateControl.ts';
 import { readCommerceMigrations } from '../../../../scripts/shared/commerceMigrationReplay.ts';
 import { readCommerceSchemaManifest } from '../../../../scripts/shared/commerceSchemaManifest.ts';
 import { readD1Migrations } from '../../../../scripts/shared/d1MigrationReplay.ts';
@@ -30,7 +31,7 @@ export function stageCommerceMigrations(context: TestContext, initialVersion: nu
   const directory = mkdtempDisposableSync(join(tmpdir(), 'mons-commerce-migrations-'));
   context.after(() => directory.remove());
   let staged = 0;
-  function stageThrough(version: number) {
+  function stageThrough(version = migrations.length) {
     assert.ok(Number.isInteger(version) && version > staged && version <= migrations.length);
     for (const { name, sql } of migrations.slice(staged, version)) {
       writeFileSync(join(directory.path, name), sql, { flag: 'wx' });
@@ -40,6 +41,15 @@ export function stageCommerceMigrations(context: TestContext, initialVersion: nu
   }
   stageThrough(initialVersion);
   return { directory: directory.path, stageThrough };
+}
+
+export function activateHistoricalStorage(db: D1Database, controls: readonly CommerceStorageControl[] = COMMERCE_STORAGE_CONTROLS) {
+  return controls.flatMap(table => [
+    db.prepare(`UPDATE ${table} SET preparation_state = 'preparing',
+      source_documents_revision = (SELECT documents_revision FROM commerce_authority_control WHERE singleton = 1)`),
+    db.prepare(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 0`),
+    db.prepare(`UPDATE ${table} SET storage_mode = 'table'`),
+  ]);
 }
 
 export async function assertRuntimeMigrations(db: D1Database, schema: 'data' | 'ops' | 'commerce', through?: number) {

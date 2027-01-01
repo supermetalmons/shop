@@ -256,8 +256,10 @@ test('checkout batches reject omitted typed-state writes and stale legacy writer
   assert.equal(harness.database.prepare('SELECT COUNT(*) AS count FROM commerce_stripe_checkout_state').get()!.count, 0);
 });
 
-test('table-only checkout runtime rejects legacy mode without affecting ordinary document reads', async () => {
-  const harness = createCommerceD1Harness({ stripeCheckoutStateMode: 'legacy', frozenCommerceMetadataCleanupMigration: false });
+test('the Worker rejects unmigrated Commerce schemas even when every store is activated', async context => {
+  const harness = createCommerceD1Harness({ commerceStorageRetirementMigration: false });
+  context.after(() => harness.database.close());
+  context.mock.method(console, 'error', () => {});
   seedCommerceDocument(harness, { key, data: { status: 'created', updatedAt: 100 } });
   const repository = new D1CommerceRepository(harness.db);
   await assert.rejects(repository.get(key), { code: 'unavailable' });
@@ -272,6 +274,7 @@ test('table-only checkout runtime rejects legacy mode without affecting ordinary
   await assert.rejects(repository.run(Date.now(), (unit) => unit.create(commerceKeys.stripeCheckout('drop', 'cs_new'),
     { status: 'created', updatedAt: 100 })), { code: 'unavailable' });
   const other = commerceKeys.claimCode('CODE');
-  await repository.run(Date.now(), (unit) => unit.create(other, { status: 'unclaimed' }));
-  assert.equal((await repository.get(other))?.data.status, 'unclaimed');
+  await assert.rejects(repository.run(Date.now(), (unit) => unit.create(other, { status: 'unclaimed' })), { code: 'unavailable' });
+  await assert.rejects(repository.get(other), { code: 'unavailable' });
+  assert.equal(harness.database.prepare('SELECT COUNT(*) AS count FROM commerce_documents').get()?.count, 1);
 });

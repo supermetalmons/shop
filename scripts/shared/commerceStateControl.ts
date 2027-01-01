@@ -29,7 +29,7 @@ export async function readCommerceInspectionCount(query: CommerceAuthorityQuery,
   return safeInteger(rows[0].count, 'Commerce inspection count');
 }
 
-export function commerceStorageStateSql(table: CommerceStorageControl) {
+function commerceStorageStateSql(table: CommerceStorageControl) {
   return `SELECT authority.authority_state, authority.paused_at_ms, authority.revision,
       authority.documents_revision, state.storage_mode, state.preparation_state,
       state.source_documents_revision, state.prepared_at_ms
@@ -41,7 +41,7 @@ export async function readCommerceStorageState(query: CommerceAuthorityQuery, ta
   return parseCommerceStorageState(table, await query(commerceStorageStateSql(table)));
 }
 
-export function parseCommerceStorageState(table: CommerceStorageControl, rows: CommerceD1Row[]) {
+function parseCommerceStorageState(table: CommerceStorageControl, rows: CommerceD1Row[]) {
   const row = rows[0];
   if (rows.length !== 1 || !['legacy', 'table'].includes(String(row.storage_mode)) ||
     !['idle', 'preparing', 'ready'].includes(String(row.preparation_state)) ||
@@ -50,11 +50,16 @@ export function parseCommerceStorageState(table: CommerceStorageControl, rows: C
     (row.preparation_state === 'ready' && (row.source_documents_revision === null || row.prepared_at_ms === null))) {
     throw new Error(`${table} control is invalid.`);
   }
+  const documentsRevision = safeInteger(row.documents_revision, 'Documents revision');
+  const sourceDocumentsRevision = row.source_documents_revision === null
+    ? null : safeInteger(row.source_documents_revision, 'State source revision');
+  if (sourceDocumentsRevision !== null && sourceDocumentsRevision > documentsRevision) {
+    throw new Error(`${table} control is invalid. Its source revision exceeds the current document revision.`);
+  }
   return {
     mode: row.storage_mode as 'legacy' | 'table', preparation: row.preparation_state as 'idle' | 'preparing' | 'ready',
     paused: row.authority_state === 'paused' && row.paused_at_ms !== null,
-    revision: safeInteger(row.revision, 'Authority revision'), documentsRevision: safeInteger(row.documents_revision, 'Documents revision'),
-    sourceDocumentsRevision: row.source_documents_revision === null ? null : safeInteger(row.source_documents_revision, 'State source revision'),
+    revision: safeInteger(row.revision, 'Authority revision'), documentsRevision, sourceDocumentsRevision,
     preparedAtMs: row.prepared_at_ms === null ? null : safeInteger(row.prepared_at_ms, 'State preparation timestamp'),
   };
 }

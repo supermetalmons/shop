@@ -440,21 +440,14 @@ test('native D1 rejects stale Ethereum state inside the document commit', async 
     const runtimeEnv = await worker.getEnv();
     const db = runtimeEnv.COMMERCE_DB;
     const now = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
-    const initialize = [
+    await db.batch([
       db.prepare(`INSERT INTO commerce_authority_control_lease (singleton, lease_token, acquired_at_ms, expires_at_ms)
         VALUES (1, ?, ${now}, ${now} + 60000)`).bind(crypto.randomUUID()),
       db.prepare(`UPDATE commerce_authority_control SET paused_at_ms = ${now}, updated_at_ms = ${now} WHERE singleton = 1`),
-    ];
-    for (const table of ['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control',
-      'commerce_pack_status_outbox_control', 'commerce_delivery_recovery_control']) {
-      initialize.push(db.prepare(`UPDATE ${table} SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET storage_mode = 'table' WHERE singleton = 1`));
-    }
-    initialize.push(db.prepare(`UPDATE commerce_authority_control SET authority_state = 'd1', revision = revision + 1,
-      paused_at_ms = NULL, updated_at_ms = ${now} WHERE singleton = 1`),
-    db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1'));
-    await db.batch(initialize);
+      db.prepare(`UPDATE commerce_authority_control SET authority_state = 'd1', revision = revision + 1,
+        paused_at_ms = NULL, updated_at_ms = ${now} WHERE singleton = 1`),
+      db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1'),
+    ]);
 
     const contract = '0x1111111111111111111111111111111111111111';
     await activateEthereumControl(db, contract);

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import bs58 from 'bs58';
 import { preparedDeliveryRecoveryNextCheckMs, processingDeliveryRecoveryNextCheckMs } from '../../../../shared/deliveryRecovery.ts';
-import { parseDeliveryOrderOwnership, parseDeliveryRecoveryState, parseDeliveryShipmentItemCounts } from '../src/deliveryOrderReadModel.ts';
+import { parseDeliveryOrderOwnership, parseDeliveryShipmentItemCounts } from '../src/deliveryOrderReadModel.ts';
 import { parseDeliveryOrderReceiptView } from '../src/deliveryOrderReceiptView.ts';
 import { confirmedReceiptTransactions } from '../src/deliveryReceiptStore.ts';
 import { parseDeliveryOrderNotificationView } from '../src/deliveryOrderNotificationView.ts';
 import { parseDeliveryOrderProjectionView } from '../src/deliveryOrderProjectionView.ts';
-import type { CommerceDocumentData } from '../src/commerceRepository.ts';
+import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
+import { createCommerceD1Harness } from './commerceD1Harness.ts';
 
 test('delivery ownership retains truthy malformed owners so wallet guards reject them', () => {
   for (const owner of [true, 1, [], {}]) {
@@ -41,7 +42,10 @@ test('receipt validation is lazy and preserves legacy fee fallback and per-item 
   assert.deepEqual(raw, { itemIds: null, items: [{ assetId: 'asset', kind: 'box', refId: '2' }], deliveryLamports: null, shippingLamports: '3' });
 });
 
-test('recovery scheduling preserves shared legacy timing and exhaustion rules', () => {
+test('typed recovery summaries preserve legacy timing and exhaustion rules', async t => {
+  const harness = createCommerceD1Harness();
+  t.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
   const orders: CommerceDocumentData[] = [
     {},
     { status: 'prepared', createdAt: 1_000, receiptRecovery: { preparedProbeCount: '1' } },
@@ -50,10 +54,14 @@ test('recovery scheduling preserves shared legacy timing and exhaustion rules', 
     { status: 'processing', receiptRecovery: { lastAttemptAt: 1_000, leaseExpiresAt: 90_000 } },
     { status: 'processing', receiptRecovery: null },
   ];
-  for (const order of orders) {
-    const view = parseDeliveryRecoveryState(order);
-    assert.equal(view.preparedNextCheckAt(2_000), preparedDeliveryRecoveryNextCheckMs(order, 2_000));
-    assert.equal(view.processingNextCheckAt(2_000), processingDeliveryRecoveryNextCheckMs(order, 2_000));
+  for (const [index, order] of orders.entries()) {
+    const owner = `owner-${index}`;
+    const key = commerceKeys.deliveryOrder('card_nft_2', String(index + 1));
+    await repository.run(1_000, unit => unit.create(key, { owner, ...order }));
+    const summary = await repository.queryDeliveryRecoveryState({ owner, nowMs: 2_000, preparedNowMs: 2_000 });
+    const expected = order.status === 'prepared' ? preparedDeliveryRecoveryNextCheckMs(order, 2_000)
+      : processingDeliveryRecoveryNextCheckMs(order, 2_000);
+    assert.equal(summary.nextCheckAt, expected);
   }
 });
 

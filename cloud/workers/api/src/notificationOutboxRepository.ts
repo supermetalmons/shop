@@ -7,22 +7,9 @@ import {
 } from '../../../../shared/notificationOutbox.js';
 import { CommerceRepositoryError } from './commerceRepositoryTypes.js';
 import { NOTIFICATION_OUTBOX_COLUMNS, notificationOutboxDueQuery } from './commerceQueries.js';
+import { authorityStatement, requireCommerceAuthority } from './commerceRepositorySupport.js';
 import { executeCommerceD1Batch } from './commerceD1Batch.js';
 import { parseNotificationOutboxCandidate, validateNotificationDueCursor, type NotificationDueCursor, type NotificationOutboxCandidate } from './commerceDiscoveryCandidates.js';
-
-export function notificationOutboxAuthorityStatement(db: D1Database, includeCheckoutState = false): D1PreparedStatement {
-  return db.prepare(`SELECT authority_state,
-    (SELECT storage_mode FROM commerce_notification_outbox_control WHERE singleton = 1) AS storage_mode
-    ${includeCheckoutState ? ', (SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1) AS checkout_state_mode' : ''}
-    FROM commerce_authority_control WHERE singleton = 1`);
-}
-
-export function requireNotificationOutboxAuthority(result: D1Result<Record<string, unknown>>): void {
-  if (!result.success || result.results.length !== 1 || result.results[0]?.authority_state !== 'd1' ||
-    result.results[0]?.storage_mode !== 'table') {
-    throw new CommerceRepositoryError('unavailable', 'Notification outbox is unavailable.');
-  }
-}
 
 export function notificationOutboxWriteStatement(db: D1Database, value: NotificationOutboxRecord): D1PreparedStatement {
   const row = parseNotificationOutboxRecord(value);
@@ -94,6 +81,7 @@ export class NotificationOutboxRepository {
       state = ?, entries_json = ?, revision = ?, attempt_count = ?, next_attempt_at_ms = ?,
       claim_id = ?, claim_expires_at_ms = ?, retry_until_ms = ?, updated_at_ms = ?, last_error_code = ?
       WHERE parent_path = ? AND family = ? AND generation = ? AND revision = ? AND claim_id IS ?
+        AND EXISTS (SELECT 1 FROM commerce_runtime_authority WHERE singleton = 1 AND authority_state = 'd1')
         ${args.parentVersion === undefined ? '' : `AND EXISTS (
           SELECT 1 FROM commerce_documents WHERE document_path = parent_path AND version = ?
         )`}
@@ -112,14 +100,14 @@ export class NotificationOutboxRepository {
   ): Promise<T[]> {
     if (statements.length === 0) return [];
     const results = await executeCommerceD1Batch(this.db, () => [
-      notificationOutboxAuthorityStatement(this.db), ...statements,
+      authorityStatement(this.db), ...statements,
     ], {
       invalidResult: () => new CommerceRepositoryError('unavailable', 'Notification outbox is unavailable.'),
-      mapBatchError: (error) => error instanceof Error && /notification outbox is unavailable|authority is not d1/i.test(error.message)
+      mapBatchError: (error) => error instanceof Error && /notification outbox is unavailable|authority is not d1|no such table: (?:main\.)?commerce_runtime_authority/i.test(error.message)
         ? new CommerceRepositoryError('unavailable', 'Notification outbox is unavailable.')
         : error,
     });
-    requireNotificationOutboxAuthority(results[0]);
+    requireCommerceAuthority(results[0]);
     return results.slice(1).flatMap((result) => result.results.map(parse));
   }
 }

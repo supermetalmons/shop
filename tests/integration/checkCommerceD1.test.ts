@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import bs58 from 'bs58';
 import {
   checkCommerceD1,
   type CheckCommerceD1Query,
@@ -9,7 +10,7 @@ import {
 import { commerceD1AuditRows, sequentialD1QueryBatch } from '../../scripts/shared/commerceD1Audit.ts';
 import { createD1MaintenanceRunner } from '../../scripts/shared/d1MaintenanceRunner.ts';
 import { inventoryDropConfigs } from '../../scripts/shared/dudeInventoryMaintenance.ts';
-import { createDeliveryRecoveryRecord, deliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
+import { advanceDeliveryRecovery, createDeliveryRecoveryRecord, deliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
 import { packStatusOutboxRow } from '../../shared/packStatusOutbox.ts';
 import {
   adminIrlRedeemWorkflowStatusQuery,
@@ -201,7 +202,7 @@ function currentDatabase(seedDocuments = true, migrationCount = commerceMigratio
   }
   const database = rawDatabase(migrationCount);
   seedInventory(database);
-  for (const table of CONTROL_TABLES) database.exec(`UPDATE ${table}
+  if (migrationCount < 63) for (const table of CONTROL_TABLES) database.exec(`UPDATE ${table}
     SET preparation_state = 'preparing', source_documents_revision = 0;
     UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 1;
     UPDATE ${table} SET storage_mode = 'table'`);
@@ -309,6 +310,88 @@ for (const chainId of [11155111, 1] as const) test(`full Commerce audit accepts 
   assert.deepEqual(query('SELECT * FROM commerce_inventory_drops ORDER BY drop_id'), beforeInventory);
   assert.deepEqual(query('SELECT * FROM commerce_available_dudes ORDER BY drop_id,dude_id'), beforeAvailable);
   assert.equal((await checkCommerceReadiness(query)).inventoryDrops, beforeInventory.length);
+});
+
+test('Commerce audit and readiness accept a populated 0062 upgrade and reject inconsistent typed journal fields', async t => {
+  const database = currentDatabase(true, 62);
+  t.after(() => database.close());
+  const query = localQuery(database);
+  const key = commerceKeys.deliveryOrder('drop', '1');
+  const before = query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path');
+  applyMigrations(database, commerceMigrations.slice(62));
+  const upgraded = query('SELECT * FROM commerce_delivery_recovery ORDER BY parent_path');
+  assert.equal(upgraded.length, before.length);
+  for (const [index, row] of before.entries()) {
+    for (const [name, value] of Object.entries(row)) assert.equal(upgraded[index][name], value);
+    assert.equal(upgraded[index].typed_revision, null);
+  }
+  const repository = new D1CommerceRepository(d1Database(database));
+  await repository.run(5_000, async unit => {
+    const snapshot = await unit.getRecoverySnapshot(key);
+    assert.ok(snapshot);
+    unit.stageRecovery(advanceDeliveryRecovery(snapshot.state, {
+      attemptCount: 3, lastAttemptAtMs: 5_000, journal: { lastErrorCode: 'unavailable' },
+    }, 5_000));
+  });
+  const audit = checkCommerceD1(query, { forDeployment: true, recordMigrationAudit: true });
+  assert.equal(audit.deliveryRecoveryStateRows, before.length);
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+  for (const change of [{ typed_revision: 1 }, { processing_retry_at_ms: 5_000 },
+    { attempt_count: -1 }, { journal_patch_json: '{"leaseExpiresAt":0}' }]) {
+    const corrupt = (sql: string) => query(sql).map(row =>
+      row.parent_path === key.path && row.typed_revision === 2 ? { ...row, ...change } : row);
+    assert.throws(() => checkCommerceD1(corrupt), /delivery recovery/i);
+  }
+});
+
+test('Commerce audit and recovery inspector validate typed pending submissions while preserving legacy JSON', async t => {
+  const database = currentDatabase(false);
+  t.after(() => database.close());
+  resumeDatabase(database);
+  const query = localQuery(database);
+  const key = commerceKeys.deliveryOrder('card_nft_2', '1');
+  insertDocuments(database, [{ path: key.path, kind: 'delivery_order', dropId: key.dropId, id: key.documentId,
+    data: { status: 'processing', deliveryId: 1 } }]);
+  const write = (pendingSubmission: unknown) => {
+    const patch = pendingSubmission === undefined ? null : JSON.stringify({ pendingSubmission });
+    database.exec(`INSERT INTO commerce_commit_guards
+      (guard_id, expectations_json, created_at_ms, delivery_recovery_expectations_json)
+      SELECT 'journal', '[]', 1000, json_array(json_object('parentPath', parent_path,
+        'generation', generation, 'revision', revision)) FROM commerce_delivery_recovery`);
+    database.prepare(`UPDATE commerce_delivery_recovery SET revision = revision + 1,
+      receipt_recovery_json = '{"pendingSubmission":{}}', journal_patch_json = :patch,
+      typed_revision = CASE WHEN :patch IS NOT NULL THEN revision + 1 END`).run({ patch });
+    database.exec("DELETE FROM commerce_commit_guards WHERE guard_id = 'journal'");
+  };
+  const valid = {
+    signature: bs58.encode(new Uint8Array(64).fill(1)),
+    blockhash: bs58.encode(new Uint8Array(32).fill(2)),
+    lastValidBlockHeight: 123,
+    assetIds: [bs58.encode(new Uint8Array(32).fill(3))],
+  };
+  for (const pending of [undefined, valid, null]) {
+    write(pending);
+    assert.equal(checkCommerceD1(query).deliveryRecoveryStateRows, 1);
+    assert.equal((await runDeliveryRecoveryStateControl(['validate'], { query })).validation, 'passed');
+  }
+  const cleared = await new D1CommerceRepository(d1Database(database)).getRecoverySnapshot(key);
+  assert.equal(cleared?.state.receiptRecoveryJson, '{"pendingSubmission":{}}');
+  assert.deepEqual(cleared?.order.data.receiptRecovery, {});
+  for (const pending of [
+    {}, { ...valid, signature: '1'.repeat(64) }, { ...valid, signature: ' ' + valid.signature },
+    { ...valid, blockhash: 'bad' }, { ...valid, lastValidBlockHeight: '123' },
+    { ...valid, lastValidBlockHeight: 0 }, { ...valid, lastValidBlockHeight: 123.5 },
+    { ...valid, lastValidBlockHeight: Number.MAX_SAFE_INTEGER + 1 },
+    { ...valid, assetIds: [] }, { ...valid, assetIds: ['bad'] },
+    { ...valid, assetIds: [...valid.assetIds, ...valid.assetIds] },
+    { ...valid, assetIds: [3, 4, 5, 6].map(n => bs58.encode(new Uint8Array(32).fill(n))) },
+  ]) {
+    write(pending);
+    const inspection = await runDeliveryRecoveryStateControl(['validate'], { query });
+    assert.equal(inspection.validation, 'failed', JSON.stringify(pending));
+    assert.equal(inspection.validationError, 'Invalid delivery recovery journal.');
+    assert.throws(() => checkCommerceD1(query), { message: inspection.validationError });
+  }
 });
 
 test('Commerce audits are read-only by default and can record the verified migration for readiness', async context => {
@@ -875,6 +958,7 @@ test('Commerce D1 checker rejects every inactive control state for inspection an
         { storage_mode: 'legacy', preparation_state: 'preparing' },
         { storage_mode: 'legacy', preparation_state: 'ready' },
         { storage_mode: 'table', preparation_state: 'preparing' },
+        { source_documents_revision: 1 }, { prepared_at_ms: null },
       ]) {
         const invalid: CheckCommerceD1Query = (sql) => query(sql).map((row) =>
           sql === `SELECT * FROM ${table}` ? { ...row, ...state } : row);
@@ -930,11 +1014,11 @@ test('Commerce D1 checker rejects mismatched Stripe mode without recording a suc
   }
 });
 
-test('Commerce D1 checker rejects uninitialized latest schema and accepts initialized empty storage', () => {
+test('Commerce D1 checker still requires initialized inventory after storage is ready', () => {
   const uninitialized = rawDatabase();
   try {
-    assert.throws(() => checkCommerceD1(localQuery(uninitialized)), /control is invalid/);
-    assert.throws(() => checkCommerceD1(localQuery(uninitialized), { forDeployment: true }), /control is invalid/);
+    assert.throws(() => checkCommerceD1(localQuery(uninitialized)), /requires initialized figure inventory/);
+    assert.throws(() => checkCommerceD1(localQuery(uninitialized), { forDeployment: true }), /requires initialized figure inventory/);
   } finally { uninitialized.close(); }
   const database = currentDatabase(false);
   try {
@@ -1607,7 +1691,7 @@ test('Commerce D1 checker rejects a malformed Admin IRL Workflow operation index
 });
 
 test('Commerce D1 checker rejects weakened notification fences and outbox indexes', () => {
-  for (const name of ['commerce_notification_legacy_update_fence', 'commerce_notification_outbox_resume_guard', 'commerce_notification_outbox_family_due']) {
+  for (const name of ['commerce_notification_legacy_update_fence', 'commerce_notification_outbox_control_update_guard', 'commerce_notification_outbox_family_due']) {
     const database = currentDatabase(false);
     try {
       const type = name.endsWith('_due') ? 'INDEX' : 'TRIGGER';
@@ -1692,8 +1776,9 @@ test('upgrading active Commerce indexes existing recovery inputs without changin
     query('SELECT * FROM commerce_authority_control'),
   ];
   const before = snapshot();
-  applyMigrations(database, commerceMigrations.slice(61));
+  applyMigrations(database, commerceMigrations.slice(61, 62));
   assert.deepEqual(snapshot(), before);
+  applyMigrations(database, commerceMigrations.slice(62));
   const repository = new D1CommerceRepository(d1Database(database));
   assert.deepEqual(await repository.queryDeliveryRecoveryState({ owner, nowMs: 100, preparedNowMs: 200 }),
     { remainingProcessing: 2, nextCheckAt: 30_750.5 });

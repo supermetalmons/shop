@@ -1,4 +1,4 @@
-import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
+import { activateHistoricalStorage, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import test from 'node:test';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
 import { deliveryRecoveryPageQuery, deliveryRecoveryStateQuery } from '../src/commerceQueries.ts';
-import { createDeliveryRecoveryRecord, updateDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
+import { advanceDeliveryRecovery, createDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
 
 const SQL_NOW = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
 const LEASE = '00000000-0000-4000-8000-000000000030';
@@ -40,14 +40,7 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     await worker.applyD1Migrations('COMMERCE_DB');
     const { COMMERCE_DB: db } = await worker.getEnv();
     await db.batch([lease(db), drained(db),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing' WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'ready', source_documents_revision = 0, prepared_at_ms = 0 WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET storage_mode = 'table' WHERE singleton = 1"),
-      ...['commerce_stripe_checkout_state_control', 'commerce_pack_status_outbox_control'].flatMap((table) => [
-        db.prepare(`UPDATE ${table} SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1`),
-        db.prepare(`UPDATE ${table} SET storage_mode = 'table' WHERE singleton = 1`),
-      ]),
+      ...activateHistoricalStorage(db, ['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control', 'commerce_pack_status_outbox_control']),
       ...resume(db),
     ]);
     const key = commerceKeys.deliveryOrder('card_nft_2', '7');
@@ -78,7 +71,7 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     await db.prepare("UPDATE commerce_delivery_recovery_control SET preparation_state = 'preparing'").run();
     const imported = createDeliveryRecoveryRecord({ parentPath: key.path, receiptRecoveryJson: JSON.stringify(legacy),
       generation: crypto.randomUUID(), nowMs: 1_000 });
-    await deliveryRecoveryWriteStatement(db, imported, true).run();
+    await deliveryRecoveryWriteStatement(db, imported, null).run();
     await db.batch([
       db.prepare("UPDATE commerce_delivery_recovery_control SET preparation_state = 'ready', prepared_at_ms = 0"),
       db.prepare("UPDATE commerce_delivery_recovery_control SET storage_mode = 'table'"),
@@ -107,6 +100,16 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     assert.deepEqual(await db.prepare('SELECT * FROM commerce_authority_control').first(), authorityBeforeCleanup);
     migrations.stageThrough(61);
     await worker.applyD1Migrations('COMMERCE_DB');
+    const recoveryBefore = await db.prepare('SELECT * FROM commerce_delivery_recovery WHERE parent_path = ?').bind(key.path).first();
+    migrations.stageThrough(62);
+    await worker.applyD1Migrations('COMMERCE_DB');
+    assert.deepEqual(await db.prepare('SELECT * FROM commerce_delivery_recovery WHERE parent_path = ?').bind(key.path).first(), recoveryBefore);
+    assert.deepEqual(await db.prepare(`SELECT recovery_delivery_id, recovery_created_at_ms, recovery_metadata_valid
+      FROM commerce_documents WHERE document_path = ?`).bind(key.path).first(),
+      { recovery_delivery_id: 7, recovery_created_at_ms: 1_000, recovery_metadata_valid: 1 });
+    migrations.stageThrough();
+    await worker.applyD1Migrations('COMMERCE_DB');
+    assert.deepEqual(await db.prepare('SELECT * FROM commerce_authority_control').first(), authorityBeforeCleanup);
     await db.batch([lease(db), ...resume(db)]);
     const snapshot = await repository.getRecoverySnapshot(key);
     assert.ok(snapshot);
@@ -122,18 +125,29 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
     const firstSnapshot = await first.getRecoverySnapshot(key);
     const secondSnapshot = await second.getRecoverySnapshot(key);
     assert.ok(firstSnapshot && secondSnapshot);
-    first.stageRecovery(updateDeliveryRecoveryRecord(firstSnapshot.state, { leaseId: LEASE }, 2_000));
-    second.stageRecovery(updateDeliveryRecoveryRecord(secondSnapshot.state, { receiptRecoveryJson: '{}' }, 2_000));
+    const promoted = advanceDeliveryRecovery(firstSnapshot.state, {
+      leaseId: LEASE, leaseExpiresAtMs: 90_000, attemptCount: 1, lastAttemptAtMs: 2_000,
+    }, 2_000);
+    first.stageRecovery(promoted);
+    second.stageRecovery(advanceDeliveryRecovery(secondSnapshot.state, { journal: { pendingSubmission: null } }, 2_000));
     await first.commit();
     await assert.rejects(second.commit(), CommerceWriteConflict);
     assert.deepEqual(await db.prepare('SELECT document_json, version, update_time FROM commerce_documents WHERE document_path = ?').bind(key.path).first(), before);
     assert.deepEqual(await db.prepare('SELECT documents_revision FROM commerce_authority_control').first(), authorityBefore);
     const current = await repository.getRecoverySnapshot(key);
     assert.ok(current);
-    assert.equal(current.state.revision, 2);
-    assert.equal(current.state.leaseId, LEASE);
+    assert.deepEqual(current.state, promoted);
+    assert.deepEqual(current.order.data.receiptRecovery, { ...legacy, leaseExpiresAt: 90_000, attemptCount: 1, lastAttemptAt: 2_000 });
+    assert.deepEqual(await db.prepare(`SELECT revision, typed_revision, lease_id, lease_expires_at_ms, attempt_count, last_attempt_at_ms,
+      processing_retry_at_ms, prepared_probe_count, receipt_recovery_json FROM commerce_delivery_recovery WHERE parent_path = ?`)
+      .bind(key.path).first(), {
+      revision: 2, typed_revision: 2, lease_id: LEASE, lease_expires_at_ms: 90_000, attempt_count: 1, last_attempt_at_ms: 2_000,
+      processing_retry_at_ms: 32_000, prepared_probe_count: 2, receipt_recovery_json: JSON.stringify(legacy),
+    });
 
-    const rollbackState = updateDeliveryRecoveryRecord(current.state, { receiptRecoveryJson: '{}' }, 3_000);
+    const rollbackState = advanceDeliveryRecovery(current.state, {
+      leaseId: null, leaseExpiresAtMs: null, journal: { pendingSubmission: null, lastErrorCode: 'retry' },
+    }, 3_000);
     await assert.rejects(db.batch([
       db.prepare(`INSERT INTO commerce_commit_guards (guard_id, expectations_json, created_at_ms,
         delivery_recovery_expectations_json, delivery_recovery_paths_json) VALUES ('rollback', ?, 3000, ?, ?)`)
@@ -141,19 +155,12 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
           parentPath: key.path, generation: current.state.generation, revision: current.state.revision,
         }]), JSON.stringify([key.path])),
       db.prepare("UPDATE commerce_documents SET document_json = json_set(document_json, '$.status', 'processing'), version = version + 1 WHERE document_path = ?").bind(key.path),
-      deliveryRecoveryWriteStatement(db, rollbackState, false),
+      deliveryRecoveryWriteStatement(db, rollbackState, current.state),
       db.prepare("SELECT json('invalid json')"),
     ]), /malformed JSON/);
     assert.deepEqual(await repository.getRecoverySnapshot(key), current);
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM commerce_commit_guards').first<{ count: number }>())!.count, 0);
 
-    migrations.stageThrough(62);
-    await worker.applyD1Migrations('COMMERCE_DB');
-    assert.deepEqual(await repository.getRecoverySnapshot(key), current);
-    assert.deepEqual(await db.prepare('SELECT documents_revision FROM commerce_authority_control').first(), authorityBefore);
-    assert.deepEqual(await db.prepare(`SELECT recovery_delivery_id, recovery_created_at_ms, recovery_metadata_valid
-      FROM commerce_documents WHERE document_path = ?`).bind(key.path).first(),
-      { recovery_delivery_id: 7, recovery_created_at_ms: 1_000, recovery_metadata_valid: 1 });
     await db.prepare('ANALYZE').run();
     const pageQuery = deliveryRecoveryPageQuery({ owner: 'owner', phase: 'prepared', limit: 9 });
     const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${pageQuery.sql}`).bind(...pageQuery.bindings)

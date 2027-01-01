@@ -1,4 +1,3 @@
-import { preparedDeliveryRecoveryNextCheckMs, processingDeliveryRecoveryNextCheckMs } from '../../../../shared/deliveryRecovery.js';
 import { normalizeFulfillmentStatus, type FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
 import { normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
 import { storedFulfillmentShipStationLabel } from '../../../../shared/shipstationLabels.js';
@@ -6,7 +5,6 @@ import { parseShipStationPackage } from '../../../../shared/shipstationPackage.j
 import { parseLegacyPositiveInteger } from '../../../../shared/positiveInteger.js';
 import type { FulfillmentShipStationLabel } from '../../../../shared/contracts.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
-import type { CommerceDocumentData, CommerceJsonValue } from './commerceRepositoryTypes.js';
 import { isRecord } from './dataAccess.js';
 import { optionalString, storedShipStationRateQuotes } from './profileWriteRates.js';
 
@@ -176,39 +174,6 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
         requestedAt: numberValue(request.requestedAt),
       };
     },
-  };
-}
-
-type DeliveryRecoveryState = {
-  status: string | undefined;
-  createdAtMs: number | null;
-  processingAtMs: number | null;
-  lastAttemptAtMs: number | null;
-  leaseExpiresAtMs: number | null;
-  rawAttemptCount: CommerceJsonValue | undefined;
-  rawLastAttemptAt: CommerceJsonValue | undefined;
-  rawPreparedProbeCount: CommerceJsonValue | undefined;
-  preparedNextCheckAt: (nowMs?: number) => number | null;
-  processingNextCheckAt: (nowMs: number) => number | null;
-};
-
-function finiteMillis(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-export function parseDeliveryRecoveryState(order: CommerceDocumentData): DeliveryRecoveryState {
-  const recovery = isRecord(order.receiptRecovery) ? order.receiptRecovery : {};
-  return {
-    status: typeof order.status === 'string' ? order.status : undefined,
-    createdAtMs: finiteMillis(order.createdAt),
-    processingAtMs: finiteMillis(order.processingAt),
-    lastAttemptAtMs: finiteMillis(recovery.lastAttemptAt),
-    leaseExpiresAtMs: finiteMillis(recovery.leaseExpiresAt),
-    rawAttemptCount: recovery.attemptCount,
-    rawLastAttemptAt: recovery.lastAttemptAt,
-    rawPreparedProbeCount: recovery.preparedProbeCount,
-    preparedNextCheckAt: (nowMs) => preparedDeliveryRecoveryNextCheckMs(order, nowMs),
-    processingNextCheckAt: (nowMs) => processingDeliveryRecoveryNextCheckMs(order, nowMs),
   };
 }
 

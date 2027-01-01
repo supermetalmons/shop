@@ -350,9 +350,12 @@ migrations and historical seeds must never be edited; append a migration and
 regenerate for schema changes.
 
 Use the [Commerce operations guide](commerce_operations.md) for read-only
-status, new-drop inventory initialization, pause/resume, and recovery. A fresh
-database applies every migration, completes the coordinated pause/drain, and
-runs `bootstrap:commerce` before its first API deployment. Historical recovery
+status, new-drop inventory initialization, pause/resume, and recovery.
+The current registry includes frozen Mi Note inventory manifests. When
+provisioning a replacement database, restore authoritative Commerce data
+and run the full audit before publication.
+[`bootstrap:commerce`](commerce_operations.md#initialize-an-empty-database)
+requires a registry without frozen inventory manifests. Historical recovery
 uses the source revision recorded in that guide.
 
 Delivery recovery reads its authoritative table, preserving pending transaction

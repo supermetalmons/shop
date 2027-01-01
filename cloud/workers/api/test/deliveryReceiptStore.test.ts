@@ -322,6 +322,51 @@ test('receipt submissions are persisted before broadcast and promoted idempotent
   assert.equal((stored?.data.receiptRecovery as Record<string, unknown> | undefined)?.pendingSubmission, undefined);
 });
 
+test('an invalid new receipt submission cannot extend a lease or replace the journal', async t => {
+  const native = await nativeDeliveryContext({ deliveryId: 7, owner: OWNER, status: 'processing' });
+  t.after(() => native.harness.database.close());
+  const key = deliveryOrderKey('drops/card_nft_2/deliveryOrders/7');
+  const lease = await claimRecoveryLease(native.context);
+  const before = await readDeliveryRecovery(native.context, key);
+  const pending = { signature: SIGNATURE, blockhash: OWNER, lastValidBlockHeight: 123, assetIds: [OWNER] };
+  for (const invalid of [
+    { ...pending, signature: 'bad' }, { ...pending, lastValidBlockHeight: 123.5 }, { ...pending, assetIds: [OWNER, OWNER] },
+  ]) {
+    await assert.rejects(persistPendingReceiptSubmission(native.context, key, invalid, lease,
+      () => deliveryCleanupContext(native.context)), /Invalid delivery recovery journal/);
+    assert.deepEqual(await readDeliveryRecovery(native.context, key), before);
+  }
+});
+
+test('renewing an unresolved imported submission preserves its extra fields through settlement', async t => {
+  const pending = {
+    signature: SECOND_SIGNATURE, blockhash: OWNER, lastValidBlockHeight: 123, assetIds: [OWNER],
+    future: { provider: 'original', retries: 7 },
+  };
+  const native = await nativeDeliveryContext({ deliveryId: 7, owner: OWNER, status: 'processing',
+    receiptRecovery: { pendingSubmission: pending, attemptCount: { toString: 0 } } });
+  t.after(() => native.harness.database.close());
+  const key = deliveryOrderKey('drops/card_nft_2/deliveryOrders/7');
+  const lease = await claimRecoveryLease(native.context);
+  const snapshot = await readDeliveryRecovery(native.context, key);
+  assert.ok(snapshot);
+  const normalized = pendingReceiptSubmission(snapshot.order.data);
+  assert.ok(normalized);
+  const cleanup = () => deliveryCleanupContext(native.context);
+  await persistPendingReceiptSubmission(native.context, key, normalized, lease, cleanup);
+  const renewed = await readDeliveryRecovery(native.context, key);
+  assert.ok(renewed);
+  assert.ok(renewed.state.leaseExpiresAtMs! > lease.leaseExpiresAtMs);
+  assert.deepEqual((renewed.order.data.receiptRecovery as CommerceDocumentData).pendingSubmission, pending);
+  assert.equal(renewed.state.journalPatchJson, null);
+  await settlePendingReceiptSubmission(native.context, key, normalized, 'confirmed', lease, cleanup);
+  const settled = await readDeliveryRecovery(native.context, key);
+  assert.ok(settled);
+  assert.equal(pendingReceiptSubmission(settled.order.data), undefined);
+  assert.equal(settled.state.receiptRecoveryJson, snapshot.state.receiptRecoveryJson);
+  assert.deepEqual(settled.order.data.receiptTxs, [SECOND_SIGNATURE]);
+});
+
 test('receipt submission intent recovers a lost D1 commit acknowledgement', async () => {
   let armed = false;
   const native = await nativeDeliveryContext({

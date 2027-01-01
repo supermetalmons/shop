@@ -67,12 +67,7 @@ const SHIPMENT_PREDICATE = `document_kind = 'delivery_order'
   AND status IN ('processing', 'ready_to_ship') AND source IS NOT 'admin_irl_redeem'
   AND source IS NOT 'admin_receipt_issuance'`;
 export const NOTIFICATION_OUTBOX_COLUMNS = 'parent_path, family, drop_id, generation, outcome, state, entries_json, revision, attempt_count, next_attempt_at_ms, claim_id, claim_expires_at_ms, retry_until_ms, created_at_ms, updated_at_ms, last_error_code';
-const NOTIFICATION_OUTBOX_ACTIVE_SQL = `EXISTS (
-  SELECT 1 FROM commerce_authority_control AS authority
-  CROSS JOIN commerce_notification_outbox_control AS control
-  WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
-    AND control.singleton = 1 AND control.storage_mode = 'table'
-)`;
+const NOTIFICATION_OUTBOX_ACTIVE_SQL = "EXISTS (SELECT 1 FROM commerce_authority_control AS authority WHERE authority.singleton = 1 AND authority.authority_state = 'd1')";
 
 export function notificationOutboxDueQuery(args: { family?: NotificationOutboxFamily; dueAtMs: number; limit: number; startAfter?: NotificationDueCursor }): CommerceSqlQuery {
   const cursor = args.startAfter;
@@ -198,12 +193,12 @@ export function dmxShipmentHistoryPageQuery(args: DmxHistoryArgs): CommerceSqlQu
   return {
     sql: `WITH page AS MATERIALIZED (${page.sql}), ${dmxCheckouts('history')}
       SELECT ${DOCUMENT_COLUMNS}, page_position, shipment_sort_at_ms, legacy_dmx_shipment,
-        NULL AS checkout_state_json, NULL AS checkout_state_mode, NULL AS conflicting_shipments FROM page
+        NULL AS checkout_state_json, NULL AS conflicting_shipments FROM page
       UNION ALL
       SELECT ${DOCUMENT_COLUMNS}, NULL, NULL, NULL,
-        checkout_state_json, checkout_state_mode, ${DMX_CONFLICTING_SHIPMENTS} FROM checkouts
+        checkout_state_json, ${DMX_CONFLICTING_SHIPMENTS} FROM checkouts
       UNION ALL
-      SELECT ${DOCUMENT_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL FROM commerce_documents
+      SELECT ${DOCUMENT_COLUMNS}, NULL, NULL, NULL, NULL, NULL FROM commerce_documents
       WHERE document_path IN (
         SELECT 'drops/' || drop_id || '/deliveryOrders/' || CAST(json_extract(document_json, '$.deliveryId') AS INTEGER)
         FROM checkouts WHERE json_extract(checkout_state_json, '$.status') = 'fulfilled'

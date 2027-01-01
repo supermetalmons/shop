@@ -1,12 +1,13 @@
 import {
   DELIVERY_RECOVERY_FIELD_COLUMNS,
   deliveryRecoveryRow,
+  deliveryRecoveryPayload,
   parseDeliveryRecoveryRow,
   type DeliveryRecoveryRecord,
 } from '../../../../shared/deliveryRecoveryState.js';
 import { parseRow, publicRecord, type StoredDocument } from './commerceDocumentCodec.js';
-import type { CommerceDocumentData, CommerceDocumentRecord } from './commerceRepositoryTypes.js';
-import { unavailableCommerce, unavailableCommerceData } from './commerceRepositorySupport.js';
+import type { CommerceDocumentData, CommerceDocumentRecord, CommerceJsonValue } from './commerceRepositoryTypes.js';
+import { unavailableCommerceData } from './commerceRepositorySupport.js';
 
 export type RecoverySnapshot = Readonly<{
   order: CommerceDocumentRecord<CommerceDocumentData, 'delivery_order'>;
@@ -25,24 +26,19 @@ export function recoverySnapshotColumns(alias: string): string {
       WHERE document_path = ${alias}.document_path), 0) AS recovery_path_revision`;
 }
 
-export function deliveryRecoveryAuthorityStatement(db: D1Database): D1PreparedStatement {
-  return db.prepare(`SELECT authority_state, revision, documents_revision,
-    (SELECT storage_mode FROM commerce_delivery_recovery_control WHERE singleton = 1) AS recovery_mode
-    FROM commerce_authority_control WHERE singleton = 1`);
-}
-
-export function requireDeliveryRecoveryAuthority(result: D1Result<Record<string, unknown>>): void {
-  if (!result.success || result.results.length !== 1 || result.results[0].authority_state !== 'd1' ||
-    result.results[0].recovery_mode !== 'table') throw unavailableCommerce();
+export function recoveryOrderData(data: CommerceDocumentData, state: DeliveryRecoveryRecord): CommerceDocumentData {
+  const result = { ...data };
+  const recovery = deliveryRecoveryPayload(state);
+  if (recovery === undefined) delete result.receiptRecovery;
+  else result.receiptRecovery = recovery as CommerceJsonValue;
+  return result;
 }
 
 export function recoverySnapshot(document: StoredDocument, state: DeliveryRecoveryRecord, pathRevision: number): RecoverySnapshot {
   if (document.key.kind !== 'delivery_order' || state.parentPath !== document.key.path ||
     !Number.isSafeInteger(pathRevision) || pathRevision < 0) throw unavailableCommerceData();
   const record = publicRecord(document);
-  const data = { ...record.data };
-  delete data.receiptRecovery;
-  if (state.receiptRecoveryJson !== null) data.receiptRecovery = JSON.parse(state.receiptRecoveryJson);
+  const data = recoveryOrderData(record.data, state);
   return {
     order: { ...record, key: { ...record.key, kind: 'delivery_order' }, data },
     state: { ...state },
@@ -73,10 +69,13 @@ export function parseRecoveryState(row: Record<string, unknown>): DeliveryRecove
   }
 }
 
-export function deliveryRecoveryWriteStatement(db: D1Database, record: DeliveryRecoveryRecord, create: boolean): D1PreparedStatement {
+export function deliveryRecoveryWriteStatement(
+  db: D1Database, record: DeliveryRecoveryRecord, previous: DeliveryRecoveryRecord | null,
+): D1PreparedStatement {
   const row = deliveryRecoveryRow(record);
+  if (previous && previous.receiptRecoveryJson === record.receiptRecoveryJson) delete row.receipt_recovery_json;
   const columns = Object.keys(row);
-  if (create) return db.prepare(`INSERT INTO commerce_delivery_recovery (${columns.join(', ')})
+  if (!previous) return db.prepare(`INSERT INTO commerce_delivery_recovery (${columns.join(', ')})
     VALUES (${columns.map(() => '?').join(', ')})`).bind(...columns.map((column) => row[column]));
   const updates = columns.filter((column) => column !== 'parent_path' && column !== 'generation' && column !== 'created_at_ms');
   return db.prepare(`UPDATE commerce_delivery_recovery SET ${updates.map((column) => `${column} = ?`).join(', ')}

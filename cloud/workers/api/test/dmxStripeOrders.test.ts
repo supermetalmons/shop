@@ -431,7 +431,7 @@ test('history isolates a missing checkout state row but still requires an author
     const results = await batch<Record<string, unknown>>(statements);
     const row = results[1].results.find(row => row.document_id === SESSION);
     if (row) {
-      if (invalidGuard) results[0].results[0].checkout_state_mode = 'legacy';
+      if (invalidGuard) results[0].results[0].authority_state = 'paused';
       else row.checkout_state_json = null;
     }
     return results;

@@ -1,5 +1,6 @@
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
+import { decodePendingReceiptSubmission, type PendingReceiptSubmission } from '../../../../shared/pendingReceiptSubmission.js';
 import { runDeliveryAssignments } from './deliveryDudeAssignments.js';
 import {
   IRL_CLAIM_CODE_DIGITS,
@@ -14,7 +15,6 @@ import {
   commerceKeys,
 } from './commerceRepository.js';
 import {
-  commerceTimestamp,
   runCommerceTransaction,
   type CommerceRepositoryContext,
 } from './commerceTransactions.js';
@@ -32,13 +32,12 @@ import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
 import type { DeliveryRuntime } from './deliveryReceiptOnchain.js';
 import { createReadyToShipNotificationIntent } from './readyToShipNotifications.js';
 import {
-  patchDeliveryRecoveryRecord,
   requireDeliveryRecoveryLease,
   requireSameDeliveryRecoverySnapshot,
   ownsDeliveryRecoveryLease,
   type DeliveryRecoveryLease,
 } from './deliveryRecoveryStore.js';
-import type { DeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.js';
+import { advanceDeliveryRecovery, type DeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.js';
 import type { TransactionSubmissionOutcome } from './transactionSubmissionRecovery.js';
 import type {
   DeliveryCloseUpdate,
@@ -49,13 +48,6 @@ import type {
 } from './deliveryReceiptTypes.js';
 
 const DELIVERY_AMBIGUOUS_SUBMISSION_LEASE_MS = 4 * 60_000;
-
-export type PendingReceiptSubmission = {
-  signature: string;
-  blockhash: string;
-  lastValidBlockHeight: number;
-  assetIds: string[];
-};
 
 export type DeliveryReceiptCompletion = {
   deliveryPda: string;
@@ -305,11 +297,8 @@ export async function markDeliveryProcessing(
     if (!current) throw new DeliveryReceiptError('not-found', 'Delivery order not found.');
     requireDeliveryRecoveryLease(current, lease);
     requireSameDeliveryRecoverySnapshot(current, verifiedSnapshot);
-    transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
-      lastPreparedProbeAt: commerceFieldValue.delete(),
-      preparedProbeCount: commerceFieldValue.delete(),
-      nextPreparedProbeAt: commerceFieldValue.delete(),
-      status: commerceFieldValue.delete(),
+    transaction.stageRecovery(advanceDeliveryRecovery(current.state, {
+      preparedProbeCount: null, preparedExplicitAtMs: null, journal: { lastPreparedProbeAt: null, status: null },
     }, context.nowMs));
     await updateDeliveryOrder(transaction, current.order.key, {
       dropId: runtime.dropId,
@@ -355,15 +344,10 @@ export async function markDeliveryReady(
       dropId: runtime.dropId, nowMs: context.nowMs,
     });
     if (notificationOutbox) await transaction.enqueueNotificationOutbox(notificationOutbox);
-    transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
-      leaseExpiresAt: commerceFieldValue.delete(),
-      lastErrorCode: commerceFieldValue.delete(),
-      lastErrorMessage: commerceFieldValue.delete(),
-      lastPreparedProbeAt: commerceFieldValue.delete(),
-      preparedProbeCount: commerceFieldValue.delete(),
-      nextPreparedProbeAt: commerceFieldValue.delete(),
-      status: commerceFieldValue.delete(),
-    }, context.nowMs, null));
+    transaction.stageRecovery(advanceDeliveryRecovery(current.state, {
+      leaseId: null, leaseExpiresAtMs: null, preparedProbeCount: null, preparedExplicitAtMs: null,
+      journal: { lastErrorCode: null, lastErrorMessage: null, lastPreparedProbeAt: null, status: null },
+    }, context.nowMs));
     await updateDeliveryOrder(transaction, document.key, {
       ...fields,
       processedAt: commerceFieldValue.serverTimestamp(),
@@ -402,24 +386,11 @@ export function pendingReceiptSubmission(order: Record<string, unknown>): Pendin
   const recovery = isRecord(order.receiptRecovery) ? order.receiptRecovery : {};
   const value = recovery.pendingSubmission;
   if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) {
+  const pending = decodePendingReceiptSubmission(value, 'legacy');
+  if (!pending) {
     throw new DeliveryReceiptError('failed-precondition', 'Stored receipt submission recovery is invalid.');
   }
-  const signature = typeof value.signature === 'string' ? value.signature.trim() : '';
-  const blockhash = typeof value.blockhash === 'string' ? value.blockhash.trim() : '';
-  const lastValidBlockHeight = Math.floor(Number(value.lastValidBlockHeight));
-  const assetIds = Array.isArray(value.assetIds)
-    ? value.assetIds.map((assetId) => typeof assetId === 'string' ? assetId.trim() : '')
-    : [];
-  if (
-    !isNonZeroBase58Bytes(signature, 64) || !isNonZeroBase58Bytes(blockhash, 32) ||
-    !Number.isSafeInteger(lastValidBlockHeight) || lastValidBlockHeight < 1 ||
-    assetIds.length < 1 || assetIds.length > 3 || new Set(assetIds).size !== assetIds.length ||
-    assetIds.some((assetId) => !isNonZeroBase58Bytes(assetId, 32))
-  ) {
-    throw new DeliveryReceiptError('failed-precondition', 'Stored receipt submission recovery is invalid.');
-  }
-  return { signature, blockhash, lastValidBlockHeight, assetIds };
+  return pending;
 }
 
 function samePendingReceiptSubmission(left: PendingReceiptSubmission, right: PendingReceiptSubmission): boolean {
@@ -487,9 +458,9 @@ export async function persistPendingReceiptSubmission(
       if (existing && !samePendingReceiptSubmission(existing, pending)) {
         throw new DeliveryReceiptError('aborted', 'A receipt transaction is still being reconciled.');
       }
-      return { state: patchDeliveryRecoveryRecord(snapshot.state, {
-        pendingSubmission: pending,
-        leaseExpiresAt: commerceTimestamp(Math.max(snapshot.state.leaseExpiresAtMs ?? 0, context.nowMs + DELIVERY_AMBIGUOUS_SUBMISSION_LEASE_MS)),
+      return { state: advanceDeliveryRecovery(snapshot.state, {
+        journal: existing ? undefined : { pendingSubmission: pending },
+        leaseExpiresAtMs: Math.max(snapshot.state.leaseExpiresAtMs ?? 0, context.nowMs + DELIVERY_AMBIGUOUS_SUBMISSION_LEASE_MS),
       }, context.nowMs) };
     },
     isApplied: (snapshot) => {
@@ -519,7 +490,7 @@ export async function settlePendingReceiptSubmission(
         throw new DeliveryReceiptError('aborted', 'Receipt submission recovery changed.');
       }
       return {
-        state: patchDeliveryRecoveryRecord(snapshot.state, { pendingSubmission: commerceFieldValue.delete() }, context.nowMs),
+        state: advanceDeliveryRecovery(snapshot.state, { journal: { pendingSubmission: null } }, context.nowMs),
         ...(outcome === 'confirmed' ? { receiptTx: pending.signature } : {}),
       };
     },

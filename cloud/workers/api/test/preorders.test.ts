@@ -299,7 +299,7 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
     const control = gate(), ethereum = gate(), identity = gate(), binding = gate();
     const ownership = gate(), claims = gate();
     t.after(() => { for (const step of [control, ethereum, identity, binding, ownership, claims]) step.resolve(); });
-    for (const [db, table, step] of [[h.db, 'commerce_authority_control', control], [h.env.OPS_DB, 'auth_wallet_bindings', binding]] as const) {
+    for (const [db, table, step] of [[h.db, 'commerce_runtime_authority', control], [h.env.OPS_DB, 'auth_wallet_bindings', binding]] as const) {
       const prepare = db.prepare.bind(db);
       t.mock.method(db, 'prepare', (sql: string) => {
         const statement = prepare(sql);
@@ -362,7 +362,7 @@ for (const failure of ['maintenance', 'ethereum', 'identity'] as const) {
     const prepare = h.db.prepare.bind(h.db);
     t.mock.method(h.db, 'prepare', (sql: string) => {
       const statement = prepare(sql);
-      if (sql.includes('FROM commerce_authority_control')) {
+      if (sql.includes('FROM commerce_runtime_authority')) {
         const first = statement.first.bind(statement);
         t.mock.method(statement, 'first', async <T>() => {
           await commerce.enter();
@@ -417,7 +417,7 @@ for (const failure of ['maintenance', 'ethereum'] as const) {
     const prepare = db.prepare.bind(db);
     t.mock.method(db, 'prepare', (sql: string) => {
       const statement = prepare(sql);
-      if (failure === 'maintenance' && sql.includes('FROM commerce_authority_control')) {
+      if (failure === 'maintenance' && sql.includes('FROM commerce_runtime_authority')) {
         const first = statement.first.bind(statement);
         t.mock.method(statement, 'first', async <T>() => ({ ...await first<Record<string, unknown>>(), authority_state: 'paused' }) as T);
       }

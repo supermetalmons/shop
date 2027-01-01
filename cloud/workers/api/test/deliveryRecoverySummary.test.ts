@@ -49,7 +49,7 @@ test('recovery summaries aggregate timing fields while preserving owner scope an
   assert.equal(calls[0].statements.length, 2);
   const query = deliveryRecoveryStateQuery('owner', 100_000, 100_000);
   assert.equal(calls[0].statements[1].sql, query.sql);
-  assert.match(calls[0].statements[0].sql, /commerce_delivery_recovery_control/);
+  assert.match(calls[0].statements[0].sql, /commerce_runtime_authority/);
   assert.doesNotMatch(query.sql, /ORDER BY|document_json|receipt_recovery_json/);
   const plan = harness.database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.bindings)
     .map((row) => row.detail).join('\n');

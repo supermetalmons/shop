@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import nacl from 'tweetnacl';
 import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
 import { STRIPE_API_VERSION } from '../src/stripeProviderConfig.ts';
-import { createCommerceD1, createCommerceD1Harness, seedCommerceDocument, seedCommerceDocuments } from './commerceD1Harness.ts';
+import { applyCommerceMigrationsFrom, createCommerceD1, createCommerceD1Harness, seedCommerceDocument, seedCommerceDocuments } from './commerceD1Harness.ts';
 import {
   ADMIN_PROFILE_PATH,
   ADMIN_DELIVERY_ORDER_OWNERS_PATH,
@@ -303,7 +302,7 @@ test('fulfillment exposes only validated Ethereum transaction references for leg
     },
     processedAt: { seconds: Math.floor(NOW_MS / 1000), nanos: index },
   }));
-  harness.database.exec(readFileSync('cloud/workers/api/commerce-migrations/0041_ethereum_111k_control.sql', 'utf8'));
+  applyCommerceMigrationsFrom(harness.database, 41);
   const result = await handleStaffReadRequest(
     tokenRequest(FULFILLMENT_ORDERS_PATH, { dropId: '111k_devnet' }),
     { COMMERCE_DB: harness.db, ADDRESS_DECRYPTION_SECRET: '' },

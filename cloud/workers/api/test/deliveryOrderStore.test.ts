@@ -1,5 +1,4 @@
-import { parseDeliveryRecoveryState } from '../src/deliveryOrderReadModel.ts';
-import { updateDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
+import { advanceDeliveryRecovery } from '../../../../shared/deliveryRecoveryState.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { D1CommerceRepository, commerceFieldValue, commerceKeys } from '../src/commerceRepository.ts';
@@ -11,7 +10,6 @@ import {
   updateDeliveryOrder,
 } from '../src/deliveryOrderStore.ts';
 import type { NotificationOutboxMutation } from '../../../../shared/notificationOutbox.ts';
-import type { DeliveryRecoveryPatch } from '../src/deliveryOrderUpdates.ts';
 import type { FulfillmentDeliveryOrderUpdates } from '../src/fulfillmentDeliveryOrderUpdates.ts';
 import { mutateDeliveryOrder, runFulfillmentTransition } from '../src/fulfillmentStorePersistence.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
@@ -28,8 +26,8 @@ if (false) {
   void updateDeliveryOrder(transaction, commerceKeys.stripeCheckout(DROP_ID, 'session'), {});
   // @ts-expect-error Delivery operational fields must be spelled correctly.
   void updateDeliveryOrder(transaction, key, { buyerOrderShippedEmailJobID: 'job' });
-  // @ts-expect-error A recovery lease must use a native timestamp transform.
-  void ({ 'receiptRecovery.leaseExpiresAt': 'tomorrow' } satisfies DeliveryRecoveryPatch);
+  // @ts-expect-error A recovery lease must use milliseconds.
+  void ({ leaseExpiresAtMs: 'tomorrow' } satisfies Parameters<typeof advanceDeliveryRecovery>[1]);
   // @ts-expect-error Notification state must be supported.
   void ({ state: 'sent' } satisfies NotificationOutboxMutation);
   // @ts-expect-error Notification attempts must be numeric.
@@ -74,14 +72,13 @@ test('delivery operational views preserve the envelope and raw legacy fields wit
   const fulfillment = deliveryOrderFulfillmentDocument(document);
   const snapshot = await repository.getRecoverySnapshot(key);
   assert.ok(snapshot);
-  const recovery = { ...snapshot.order, recovery: parseDeliveryRecoveryState(snapshot.order.data) };
   assert.equal(fulfillment.data, document.data);
-  assert.equal(recovery.data, snapshot.order.data);
   assert.equal(fulfillment.version, document.version);
-  assert.equal(recovery.updateTime, document.updateTime);
+  assert.equal(snapshot.order.updateTime, document.updateTime);
   assert.equal(fulfillment.fulfillment.fulfillmentTrackingCode, 'TRACKING');
-  assert.equal(recovery.recovery.rawAttemptCount, '2');
-  assert.equal(recovery.recovery.lastAttemptAtMs, NOW_MS);
+  assert.equal(snapshot.state.attemptCount, 2);
+  assert.deepEqual(snapshot.order.data.receiptRecovery, data.receiptRecovery);
+  assert.equal(snapshot.state.lastAttemptAtMs, NOW_MS);
   const { receiptRecovery: _recovery, ...metadata } = data;
   assert.deepEqual(document.data, metadata);
   await assert.rejects(repository.run(NOW_MS, (unit) => unit.update(key, {
@@ -90,9 +87,7 @@ test('delivery operational views preserve the envelope and raw legacy fields wit
   await repository.run(NOW_MS, async (unit) => {
     const current = await unit.getRecoverySnapshot(key);
     assert.ok(current);
-    unit.stageRecovery(updateDeliveryRecoveryRecord(current.state, {
-      receiptRecoveryJson: JSON.stringify({ ...data.receiptRecovery, leaseExpiresAt: NOW_MS }),
-    }, NOW_MS));
+    unit.stageRecovery(advanceDeliveryRecovery(current.state, { leaseExpiresAtMs: NOW_MS }, NOW_MS));
   });
   const updated = await repository.getRecoverySnapshot(key);
   assert.deepEqual(updated?.order.data.legacy, data.legacy);

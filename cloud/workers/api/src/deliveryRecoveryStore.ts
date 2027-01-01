@@ -1,13 +1,12 @@
-import type { DeliveryRecoveryPatch } from './deliveryOrderUpdates.js';
+import { recoveryOrderData } from './deliveryRecoveryPersistence.js';
 import {
   DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS,
   DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS,
   nextPreparedDeliveryRecoveryDelayMs,
-  normalizeRecoveryCount,
-  processingRecoveryRetryAtMs,
+  positiveRecoveryTimeMs,
 } from '../../../../shared/deliveryRecovery.js';
 import {
-  updateDeliveryRecoveryRecord,
+  advanceDeliveryRecovery,
   type DeliveryRecoveryRecord,
 } from '../../../../shared/deliveryRecoveryState.js';
 import type {
@@ -17,12 +16,9 @@ import type {
 } from '../../../../shared/contracts.js';
 import {
   CommerceWriteConflict,
-  commerceFieldValue,
   type CommerceDocumentData,
-  type CommerceJsonValue,
   type CommerceUnitOfWork,
 } from './commerceRepository.js';
-import { materializeUpdate } from './commerceDocumentCodec.js';
 import {
   commerceTimestamp,
   runCommerceTransaction,
@@ -36,7 +32,7 @@ import {
   type RecoverySnapshot,
 } from './deliveryOrderStore.js';
 import {
-  parseDeliveryRecoveryState,
+  parseDeliveryOrderStatus,
   parseDeliveryOrderOwnership,
 } from './deliveryOrderReadModel.js';
 import { resolveDeliveryRecoveryIdentity } from './deliveryOrderIdentity.js';
@@ -62,10 +58,8 @@ export type DeliveryRecoveryLease = {
   attemptCount: number;
   lastAttemptAtMs: number;
   leaseExpiresAtMs: number;
-  previousAttemptCount: CommerceJsonValue | undefined;
-  previousLastAttemptAt: CommerceJsonValue | undefined;
-  previousAttemptCountJson: string | undefined;
-  previousLastAttemptAtJson: string | undefined;
+  previousAttemptCount: number | null;
+  previousLastAttemptAtMs: number | null;
 };
 
 export type DeliveryRecoveryLeaseResult =
@@ -75,105 +69,6 @@ export type DeliveryRecoveryLeaseResult =
 type DeliveryRecoveryEligibility =
   | { eligible: true }
   | { eligible: false; outcome: DeliveryRecoveryOutcome; message: string };
-
-type RecoveryJsonField = { name: string; property: string; value: string };
-
-function recoveryJsonFields(raw: string | null): RecoveryJsonField[] {
-  if (raw === null || !isRecord(JSON.parse(raw))) return [];
-  const fields: RecoveryJsonField[] = [];
-  let offset = raw.indexOf('{') + 1;
-  while (offset < raw.length) {
-    while (/\s/.test(raw[offset])) offset += 1;
-    if (raw[offset] === '}') break;
-    const propertyStart = offset;
-    offset += 1;
-    while (raw[offset] !== '"') offset += raw[offset] === '\\' ? 2 : 1;
-    offset += 1;
-    const name: string = JSON.parse(raw.slice(propertyStart, offset));
-    while (/\s/.test(raw[offset])) offset += 1;
-    offset += 1;
-    while (/\s/.test(raw[offset])) offset += 1;
-    const valueStart = offset;
-    let depth = 0;
-    let inString = false;
-    for (; offset < raw.length; offset += 1) {
-      const character = raw[offset];
-      if (inString) {
-        if (character === '\\') offset += 1;
-        else if (character === '"') inString = false;
-      } else if (character === '"') {
-        inString = true;
-      } else if (character === '{' || character === '[') {
-        depth += 1;
-      } else if (character === '}' || character === ']') {
-        if (depth === 0) break;
-        depth -= 1;
-      } else if (character === ',' && depth === 0) {
-        break;
-      }
-    }
-    fields.push({ name, property: raw.slice(propertyStart, offset), value: raw.slice(valueStart, offset).trimEnd() });
-    if (raw[offset] === '}') break;
-    offset += 1;
-  }
-  return fields;
-}
-
-function patchRecoveryJson(
-  raw: string | null,
-  updates: DeliveryRecoveryPatch,
-  nowMs: number,
-  restored: Partial<Record<'attemptCount' | 'lastAttemptAt', string | undefined>> = {},
-): string {
-  const fields = recoveryJsonFields(raw);
-  const values = new Map(fields.map((field) => [field.name, field.value]));
-  const replacements = new Map<string, string | undefined>();
-  const now = commerceTimestamp(nowMs).value;
-  for (const [field, update] of Object.entries(updates)) {
-    if (update === undefined) continue;
-    const current = values.get(field);
-    const value = materializeUpdate(current === undefined ? undefined : JSON.parse(current), update, now);
-    replacements.set(field, value === undefined ? undefined : JSON.stringify(value));
-  }
-  for (const [field, value] of Object.entries(restored)) {
-    if (value !== undefined) JSON.parse(value);
-    replacements.set(field, value);
-  }
-  const properties: string[] = [];
-  const replaced = new Set<string>();
-  for (const field of fields) {
-    if (!replacements.has(field.name)) {
-      properties.push(field.property);
-      continue;
-    }
-    if (replaced.has(field.name)) continue;
-    replaced.add(field.name);
-    const value = replacements.get(field.name);
-    if (value !== undefined) properties.push(`${JSON.stringify(field.name)}:${value}`);
-  }
-  for (const [field, value] of replacements) {
-    if (!replaced.has(field) && value !== undefined) properties.push(`${JSON.stringify(field)}:${value}`);
-  }
-  return `{${properties.join(',')}}`;
-}
-
-export function patchDeliveryRecoveryRecord(
-  record: DeliveryRecoveryRecord,
-  updates: DeliveryRecoveryPatch,
-  nowMs: number,
-  leaseId = record.leaseId,
-): DeliveryRecoveryRecord {
-  return updateDeliveryRecoveryRecord(record, {
-    receiptRecoveryJson: patchRecoveryJson(record.receiptRecoveryJson, updates, nowMs), leaseId,
-  }, nowMs);
-}
-
-function recoverySnapshotWithState(snapshot: RecoverySnapshot, state: DeliveryRecoveryRecord): RecoverySnapshot {
-  const data = { ...snapshot.order.data };
-  if (state.receiptRecoveryJson === null) delete data.receiptRecovery;
-  else data.receiptRecovery = JSON.parse(state.receiptRecoveryJson) as CommerceJsonValue;
-  return { ...snapshot, state, order: { ...snapshot.order, data } };
-}
 
 export function ownsDeliveryRecoveryLease(snapshot: RecoverySnapshot, lease: DeliveryRecoveryLease): boolean {
   return snapshot.order.key.path === lease.parentPath && snapshot.state.generation === lease.generation &&
@@ -235,14 +130,14 @@ export async function runDeliveryRecoveryPageQuery(
 
 export function deliveryRecoveryEligibility(
   order: CommerceDocumentData,
+  state: DeliveryRecoveryRecord,
   nowMs: number,
   force: boolean,
 ): DeliveryRecoveryEligibility {
-  const recovery = parseDeliveryRecoveryState(order);
-  const status = recovery.status ?? 'unknown';
+  const status = parseDeliveryOrderStatus(order).status ?? 'unknown';
   if (status === 'processing') {
     if (force) return { eligible: true };
-    const retryAt = processingRecoveryRetryAtMs(recovery.lastAttemptAtMs);
+    const retryAt = state.processingRetryAtMs;
     if (retryAt !== null && nowMs < retryAt) {
       return { eligible: false, outcome: 'not_eligible', message: 'processing order retry backoff is active' };
     }
@@ -250,10 +145,11 @@ export function deliveryRecoveryEligibility(
   }
   if (status === 'prepared') {
     if (force) return { eligible: true };
-    const nextCheckAt = recovery.preparedNextCheckAt(nowMs);
-    if (nextCheckAt === null) {
+    if (state.preparedDelayMs === null) {
       return { eligible: false, outcome: 'not_eligible', message: 'prepared order recovery checks are exhausted' };
     }
+    const created = positiveRecoveryTimeMs(order.createdAt);
+    const nextCheckAt = state.preparedExplicitAtMs ?? (created === null ? nowMs : created + state.preparedDelayMs);
     if (nextCheckAt > nowMs) {
       return { eligible: false, outcome: 'not_eligible', message: 'prepared order is not due for recovery yet' };
     }
@@ -280,7 +176,7 @@ export function orderResultBase(document: Pick<DeliveryOrderDocument, 'key' | 'd
   if (!identity || !Object.hasOwn(API_DROPS, identity.dropId)) return null;
   return {
     ...identity,
-    statusBefore: parseDeliveryRecoveryState(document.data).status ?? 'unknown',
+    statusBefore: parseDeliveryOrderStatus(document.data).status ?? 'unknown',
   };
 }
 
@@ -289,30 +185,19 @@ function stageRecoveryLease(
   snapshot: RecoverySnapshot,
   nowMs: number,
 ): { lease: DeliveryRecoveryLease; snapshot: RecoverySnapshot } {
-  const recovery = parseDeliveryRecoveryState(snapshot.order.data);
-  const previousFields = new Map(recoveryJsonFields(snapshot.state.receiptRecoveryJson).map((field) => [field.name, field.value]));
-  const attemptCount = normalizeRecoveryCount(recovery.rawAttemptCount) + 1;
+  const attemptCount = Math.min((snapshot.state.attemptCount ?? 0) + 1, Number.MAX_SAFE_INTEGER);
   const leaseExpiresAtMs = nowMs + DELIVERY_RECOVERY_LEASE_MS;
   const leaseId = crypto.randomUUID();
-  const state = patchDeliveryRecoveryRecord(snapshot.state, {
-    leaseExpiresAt: commerceTimestamp(leaseExpiresAtMs),
-    lastAttemptAt: commerceTimestamp(nowMs),
-    attemptCount,
-  }, nowMs, leaseId);
+  const state = advanceDeliveryRecovery(snapshot.state, { leaseId, leaseExpiresAtMs, lastAttemptAtMs: nowMs, attemptCount }, nowMs);
   transaction.stageRecovery(state);
+  const order = { ...snapshot.order, data: recoveryOrderData(snapshot.order.data, state) };
   return {
-    snapshot: recoverySnapshotWithState(snapshot, state),
+    snapshot: { ...snapshot, state, order },
     lease: {
-      parentPath: snapshot.order.key.path,
-      generation: state.generation,
-      leaseId,
-      attemptCount,
-      lastAttemptAtMs: nowMs,
-      leaseExpiresAtMs,
-      previousAttemptCount: recovery.rawAttemptCount,
-      previousLastAttemptAt: recovery.rawLastAttemptAt,
-      previousAttemptCountJson: previousFields.get('attemptCount'),
-      previousLastAttemptAtJson: previousFields.get('lastAttemptAt'),
+      parentPath: snapshot.order.key.path, generation: state.generation, leaseId, attemptCount,
+      lastAttemptAtMs: nowMs, leaseExpiresAtMs,
+      previousAttemptCount: snapshot.state.attemptCount,
+      previousLastAttemptAtMs: snapshot.state.lastAttemptAtMs,
     },
   };
 }
@@ -338,7 +223,7 @@ export async function acquireDeliveryRecoveryLease(
       if (!base) {
         return { acquired: false, result: {
           dropId: '', deliveryId: Number(document.key.documentId) || 0,
-          statusBefore: parseDeliveryRecoveryState(document.data).status ?? 'unknown', outcome: 'failed',
+          statusBefore: parseDeliveryOrderStatus(document.data).status ?? 'unknown', outcome: 'failed',
           verification: 'delivery_pda', message: 'delivery order is missing recovery identifiers',
         } };
       }
@@ -349,13 +234,13 @@ export async function acquireDeliveryRecoveryLease(
           message: 'order belongs to a different wallet', errorCode: 'permission-denied',
         } };
       }
-      const eligibility = deliveryRecoveryEligibility(document.data, nowMs, force);
+      const eligibility = deliveryRecoveryEligibility(document.data, snapshot.state, nowMs, force);
       if (!eligibility.eligible) {
         return { acquired: false, result: {
           ...base, outcome: eligibility.outcome, verification: 'delivery_pda', message: eligibility.message,
         } };
       }
-      if ((parseDeliveryRecoveryState(document.data).leaseExpiresAtMs ?? 0) > nowMs) {
+      if ((snapshot.state.leaseExpiresAtMs ?? 0) > nowMs) {
         return { acquired: false, result: {
           ...base, outcome: 'lease_active', verification: 'delivery_pda',
           message: 'another client is already retrying this order',
@@ -387,7 +272,7 @@ export async function acquireVerifiedReceiptIssuanceLease(
       if (!orderResultBase(current.order)) {
         throw new DeliveryReceiptError('failed-precondition', 'Delivery order is missing recovery identifiers.');
       }
-      if ((parseDeliveryRecoveryState(current.order.data).leaseExpiresAtMs ?? 0) > nowMs) {
+      if ((current.state.leaseExpiresAtMs ?? 0) > nowMs) {
         throw new DeliveryReceiptError('aborted', 'Another client is already retrying this order.');
       }
       return stageRecoveryLease(transaction, current, nowMs);
@@ -408,15 +293,10 @@ export function cancelDeliveryRecoveryAttempt(
   return runCommerceTransaction(context, async (transaction) => {
     const snapshot = await readDeliveryRecovery(context, key, transaction);
     if (!snapshot || !ownsDeliveryRecoveryLease(snapshot, lease) || hasUnsettledReceiptSubmission(snapshot) ||
-      parseDeliveryRecoveryState(snapshot.order.data).leaseExpiresAtMs === null) return;
-    transaction.stageRecovery(updateDeliveryRecoveryRecord(snapshot.state, {
-      receiptRecoveryJson: patchRecoveryJson(snapshot.state.receiptRecoveryJson, {
-        leaseExpiresAt: commerceFieldValue.delete(),
-      }, context.nowMs, {
-        lastAttemptAt: lease.previousLastAttemptAtJson,
-        attemptCount: lease.previousAttemptCountJson,
-      }),
-      leaseId: null,
+      snapshot.state.leaseExpiresAtMs === null) return;
+    transaction.stageRecovery(advanceDeliveryRecovery(snapshot.state, {
+      leaseId: null, leaseExpiresAtMs: null,
+      lastAttemptAtMs: lease.previousLastAttemptAtMs, attemptCount: lease.previousAttemptCount,
     }, context.nowMs));
   });
 }
@@ -430,11 +310,10 @@ export async function finalizeDeliveryRecoveryAttempt(
   await runCommerceTransaction(context, async (transaction) => {
     const snapshot = await readDeliveryRecovery(context, key, transaction);
     if (!snapshot || !ownsDeliveryRecoveryLease(snapshot, lease) || hasUnsettledReceiptSubmission(snapshot)) return;
-    transaction.stageRecovery(patchDeliveryRecoveryRecord(snapshot.state, {
-      leaseExpiresAt: commerceFieldValue.delete(),
-      lastErrorCode: result.errorCode || commerceFieldValue.delete(),
-      lastErrorMessage: result.message || commerceFieldValue.delete(),
-    }, context.nowMs, null));
+    transaction.stageRecovery(advanceDeliveryRecovery(snapshot.state, {
+      leaseId: null, leaseExpiresAtMs: null,
+      journal: { lastErrorCode: result.errorCode || null, lastErrorMessage: result.message || null },
+    }, context.nowMs));
   }, { shouldRetry: () => false });
 }
 
@@ -443,17 +322,16 @@ export async function recordPreparedDeliveryRecoveryMiss(
   snapshot: RecoverySnapshot,
   nowMs: number,
 ): Promise<number | null> {
-  const recovery = parseDeliveryRecoveryState(snapshot.order.data);
-  const nextProbeCount = normalizeRecoveryCount(recovery.rawPreparedProbeCount) + 1;
+  const nextProbeCount = Math.min((snapshot.state.preparedProbeCount ?? 0) + 1, Number.MAX_SAFE_INTEGER);
   const nextDelayMs = nextPreparedDeliveryRecoveryDelayMs(nextProbeCount);
   await runCommerceTransaction(context, async (transaction) => {
     const current = await readDeliveryRecovery(context, snapshot.order.key, transaction);
     if (!current) throw new CommerceWriteConflict();
     requireSameDeliveryRecoverySnapshot(current, snapshot);
-    transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
+    transaction.stageRecovery(advanceDeliveryRecovery(current.state, {
       preparedProbeCount: nextProbeCount,
-      lastPreparedProbeAt: commerceTimestamp(nowMs),
-      nextPreparedProbeAt: nextDelayMs === null ? commerceFieldValue.delete() : commerceTimestamp(nowMs + nextDelayMs),
+      journal: { lastPreparedProbeAt: nowMs },
+      preparedExplicitAtMs: nextDelayMs === null ? null : nowMs + nextDelayMs,
     }, context.nowMs));
     if (nextDelayMs === null) {
       await updateDeliveryOrder(transaction, current.order.key, {
@@ -491,20 +369,19 @@ export async function handlePreparedRecoveryFailure(
     await recordPreparedDeliveryRecoveryMiss(context, snapshot, nowMs);
     return;
   }
-  const recovery = parseDeliveryRecoveryState(snapshot.order.data);
   await runCommerceTransaction(context, async (transaction) => {
     const current = await readDeliveryRecovery(context, key, transaction);
     if (!current) throw new CommerceWriteConflict();
     requireSameDeliveryRecoverySnapshot(current, snapshot);
     if (isRetryableRecoveryErrorCode(errorCode)) {
-      transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
-        nextPreparedProbeAt: commerceTimestamp(Math.max(nowMs + DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS, recovery.leaseExpiresAtMs ?? 0)),
+      transaction.stageRecovery(advanceDeliveryRecovery(current.state, {
+        preparedExplicitAtMs: Math.max(nowMs + DELIVERY_RECOVERY_PROCESSING_RETRY_DELAY_MS, current.state.leaseExpiresAtMs ?? 0),
       }, context.nowMs));
     } else {
-      transaction.stageRecovery(patchDeliveryRecoveryRecord(current.state, {
-        preparedProbeCount: Math.max(normalizeRecoveryCount(recovery.rawPreparedProbeCount), MAX_PREPARED_DELIVERY_RECOVERY_CHECKS),
-        lastPreparedProbeAt: commerceTimestamp(nowMs),
-        nextPreparedProbeAt: commerceFieldValue.delete(),
+      transaction.stageRecovery(advanceDeliveryRecovery(current.state, {
+        preparedProbeCount: Math.max(current.state.preparedProbeCount ?? 0, MAX_PREPARED_DELIVERY_RECOVERY_CHECKS),
+        journal: { lastPreparedProbeAt: nowMs },
+        preparedExplicitAtMs: null,
       }, context.nowMs));
       await updateDeliveryOrder(transaction, key, { status: 'prepared_abandoned', preparedRecoveryAbandonedAt: commerceTimestamp(nowMs) });
     }

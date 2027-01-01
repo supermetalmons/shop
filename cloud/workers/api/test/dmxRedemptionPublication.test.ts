@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dmxRedemptionReceiptTokenId } from '../../../../shared/ethereum/dmx.ts';
 import type { DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.ts';
 import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.ts';
-import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
+import { applyCommerceMigrationsFrom, createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { dmxRedemptionTokenIds, findDmxRedemption, insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan,
   type DmxRedemptionRow } from '../src/dmxRedemptionStore.ts';
@@ -204,6 +204,7 @@ test('DMX delivery lookup migration preserves existing rows and indexes the exac
   assert.deepEqual(await findDmxRedemption(f.db, f.row.chain_id, f.row.contract_address, f.row.order_id), f.row);
   assert.deepEqual(f.database.prepare('SELECT * FROM dmx_redemption_cards ORDER BY card_id').all(), cards);
   auditDmxRedemptions(sql => f.database.prepare(sql).all());
+  applyCommerceMigrationsFrom(f.database, 51);
   const create = (dropId: string, id: string, data: Record<string, unknown> = {}) => f.repository.run(3000, async unit => {
     await unit.create(commerceKeys.deliveryOrder(dropId, id), { owner: 'other', source: 'stripe_offchain', ...data });
   });

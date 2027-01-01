@@ -1,4 +1,4 @@
-import type { commerceFieldValue, CommerceJsonValue } from './commerceRepositoryTypes.js';
+import type { commerceFieldValue } from './commerceRepositoryTypes.js';
 import type { FulfillmentUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { ApiErrorCode } from './dataAccess.js';
 import type { DeliveryCloseUpdate, DeliveryProcessingUpdate, DeliveryReadyUpdate } from './deliveryReceiptTypes.js';
@@ -6,19 +6,6 @@ import type { DeliveryCloseUpdate, DeliveryProcessingUpdate, DeliveryReadyUpdate
 type DeleteField = ReturnType<typeof commerceFieldValue.delete>;
 type ServerTimestamp = ReturnType<typeof commerceFieldValue.serverTimestamp>;
 type Timestamp = ReturnType<typeof commerceFieldValue.timestamp>;
-
-export type DeliveryRecoveryPatch = {
-  'leaseExpiresAt'?: Timestamp | DeleteField;
-  'lastAttemptAt'?: CommerceJsonValue | Timestamp | DeleteField;
-  'attemptCount'?: CommerceJsonValue | DeleteField;
-  'lastErrorCode'?: string | DeleteField;
-  'lastErrorMessage'?: string | DeleteField;
-  'preparedProbeCount'?: number | DeleteField;
-  'lastPreparedProbeAt'?: Timestamp | DeleteField;
-  'nextPreparedProbeAt'?: Timestamp | DeleteField;
-  'pendingSubmission'?: CommerceJsonValue | DeleteField;
-  'status'?: DeleteField;
-};
 
 export type PreparedDeliveryRecoveryUpdate = {
   status: 'prepared_abandoned';

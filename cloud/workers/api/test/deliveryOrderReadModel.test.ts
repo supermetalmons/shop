@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fulfillmentOrderFromRecord } from '../../../../shared/fulfillmentReadModel.ts';
-import type { CommerceDocumentData, CommerceJsonValue } from '../src/commerceRepositoryTypes.ts';
+import type { CommerceDocumentData } from '../src/commerceRepositoryTypes.ts';
 import {
   parseDeliveryAddressSnapshot,
   parseDeliveryFulfillmentState,
   parseDeliveryOrderShipStation,
-  parseDeliveryRecoveryState,
+  parseDeliveryOrderStatus,
 } from '../src/deliveryOrderReadModel.ts';
 
 const JOB_ID = '123e4567-e89b-42d3-a456-426614174000';
@@ -46,59 +46,9 @@ test('address snapshots retain exact strings and ignore malformed optional field
   }
 });
 
-test('recovery timestamps require finite numbers while status and rollback values remain exact', () => {
-  const rollbackValues = { attemptCount: ' 03 ', lastAttemptAt: null, preparedProbeCount: ['legacy'] };
-  const parsed = parseDeliveryRecoveryState({
-    status: ' processing ',
-    createdAt: 0,
-    processingAt: 123,
-    receiptRecovery: { ...rollbackValues, leaseExpiresAt: 456 },
-  });
-  const { preparedNextCheckAt, processingNextCheckAt, ...fields } = parsed;
-  assert.equal(preparedNextCheckAt(1_000), 1_000);
-  assert.equal(processingNextCheckAt(1_000), null);
-  assert.deepEqual(fields, {
-    status: ' processing ',
-    createdAtMs: 0,
-    processingAtMs: 123,
-    lastAttemptAtMs: null,
-    leaseExpiresAtMs: 456,
-    rawAttemptCount: ' 03 ',
-    rawLastAttemptAt: null,
-    rawPreparedProbeCount: ['legacy'],
-  });
-  assert.equal(parsed.rawPreparedProbeCount, rollbackValues.preparedProbeCount);
-  assert.equal(parseDeliveryRecoveryState({ status: 'legacy-status' }).status, 'legacy-status');
-  for (const value of ['123', null, Number.NaN, Infinity, -Infinity]) {
-    const state = parseDeliveryRecoveryState({
-      createdAt: value,
-      processingAt: value,
-      receiptRecovery: { lastAttemptAt: value, leaseExpiresAt: value },
-    });
-    assert.deepEqual([state.createdAtMs, state.processingAtMs, state.lastAttemptAtMs, state.leaseExpiresAtMs], [null, null, null, null]);
-    assert.equal(state.rawLastAttemptAt, value);
-  }
-});
-
-test('recovery rollback distinguishes missing fields from explicit null and preserves legacy counters', () => {
-  for (const receiptRecovery of [null, [], 'legacy', 12]) {
-    const { preparedNextCheckAt, processingNextCheckAt, ...actual } = parseDeliveryRecoveryState({ receiptRecovery });
-    const { preparedNextCheckAt: emptyPrepared, processingNextCheckAt: emptyProcessing, ...empty } = parseDeliveryRecoveryState({});
-    assert.deepEqual(actual, empty);
-    assert.equal(preparedNextCheckAt(1_000), emptyPrepared(1_000));
-    assert.equal(processingNextCheckAt(1_000), emptyProcessing(1_000));
-  }
-  const empty = parseDeliveryRecoveryState({});
-  assert.equal(empty.rawAttemptCount, undefined);
-  assert.equal(empty.rawLastAttemptAt, undefined);
-  assert.equal(empty.rawPreparedProbeCount, undefined);
-  for (const value of [null, false, 0, '03', { legacy: true }] satisfies CommerceJsonValue[]) {
-    const state = parseDeliveryRecoveryState({
-      receiptRecovery: { attemptCount: value, lastAttemptAt: value, preparedProbeCount: value },
-    });
-    assert.equal(state.rawAttemptCount, value);
-    assert.equal(state.rawLastAttemptAt, value);
-    assert.equal(state.rawPreparedProbeCount, value);
+test('order status preserves whitespace and unrecognized legacy values', () => {
+  for (const status of [' processing ', 'legacy-status']) {
+    assert.equal(parseDeliveryOrderStatus({ status }).status, status);
   }
 });
 
@@ -302,7 +252,7 @@ test('unrelated reads do not evaluate malformed optional ShipStation numbers or 
   };
   assert.equal(parseDeliveryFulfillmentState(order).fulfillmentStatus, 'Preparing');
   assert.equal(parseDeliveryAddressSnapshot(order).label, 'Buyer');
-  assert.equal(parseDeliveryRecoveryState(order).rawAttemptCount, undefined);
+  assert.equal(parseDeliveryOrderStatus(order).status, undefined);
   const state = parseDeliveryOrderShipStation(order);
   assert.equal(state.shipmentId, 'shipment-1');
   assert.equal(state.labelPurchase.status, undefined);
@@ -330,7 +280,7 @@ test('parsers preserve source records and unknown fields, and fresh reads reflec
   const original = structuredClone(order);
   parseDeliveryFulfillmentState(order);
   parseDeliveryAddressSnapshot(order);
-  parseDeliveryRecoveryState(order);
+  parseDeliveryOrderStatus(order);
   const state = parseDeliveryOrderShipStation(order);
   void { ...state, rateRequest: { ...state.rateRequest } };
   assert.deepEqual(order, original);

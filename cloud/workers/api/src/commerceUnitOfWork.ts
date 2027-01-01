@@ -33,7 +33,7 @@ import {
   authorityStatement,
   deliveryOwner,
   isObject,
-  parseAuthorityControl,
+  requireCommerceAuthority,
   positiveQueryLimit,
   reportInefficientQuery,
   unavailableCommerce,
@@ -111,7 +111,6 @@ export class CommerceUnitOfWork {
   );
 
   private authorityChecked = false;
-  private checkoutStateChecked = false;
   private readonly recovery = new CommerceRecoveryStaging();
   private closed = false;
   private readonly deliveryOwnerExpectations = new Map<string, number>();
@@ -183,12 +182,11 @@ export class CommerceUnitOfWork {
   private async loadRecoverySnapshot(key: CommerceDocumentKey<'delivery_order'>): Promise<RecoverySnapshot | null> {
     if (!this.recovery.original.has(key.path)) {
       await this.readBatch([
-        this.db.prepare('SELECT storage_mode FROM commerce_delivery_recovery_control WHERE singleton = 1'),
         this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}, ${recoverySnapshotColumns('commerce_documents')}
           FROM commerce_documents WHERE document_path = ?`).bind(key.path),
         this.db.prepare('SELECT revision FROM commerce_document_path_revisions WHERE document_path = ?').bind(key.path),
-      ], ([control, documents, revisions]) => {
-        if (control.results.length !== 1 || control.results[0].storage_mode !== 'table' || documents.results.length > 1 || revisions.results.length > 1) throw unavailableCommerce();
+      ], ([documents, revisions]) => {
+        if (documents.results.length > 1 || revisions.results.length > 1) throw unavailableCommerce();
         const pathRevision = revisions.results[0]?.revision ?? 0;
         if (typeof pathRevision !== 'number' || !Number.isSafeInteger(pathRevision) || pathRevision < 0) throw unavailableCommerceData();
         const row = documents.results[0];
@@ -432,7 +430,9 @@ export class CommerceUnitOfWork {
       if (document?.checkoutState) statements.push(stripeCheckoutStateWriteStatement(this.db, document.checkoutState));
     }
     for (const state of this.recovery.pending.values()) {
-      statements.push(deliveryRecoveryWriteStatement(this.db, state, this.recovery.original.get(state.parentPath) === null));
+      const original = this.recovery.original.get(state.parentPath);
+      if (original === undefined) throw new CommerceWriteConflict();
+      statements.push(deliveryRecoveryWriteStatement(this.db, state, original));
     }
     for (const outbox of this.outboxes.pending.values()) {
       statements.push(notificationOutboxWriteStatement(this.db, outbox));
@@ -502,34 +502,24 @@ export class CommerceUnitOfWork {
               CAST(json_extract(expectation.value, '$.pathRevision') AS INTEGER)
           )
       ) AS conflict`).bind(expectations.documents),
-      ...(this.recovery.original.size ? [this.db.prepare(`SELECT
-        NOT EXISTS (SELECT 1 FROM commerce_delivery_recovery_control WHERE singleton = 1 AND storage_mode = 'table') OR EXISTS (
+      ...(this.recovery.original.size ? [this.db.prepare(`SELECT EXISTS (
           SELECT 1 FROM json_each(?) AS expected LEFT JOIN commerce_delivery_recovery AS state
             ON state.parent_path = json_extract(expected.value, '$.parentPath')
           WHERE COALESCE(state.revision, -1) <> json_extract(expected.value, '$.revision')
             OR state.generation IS NOT json_extract(expected.value, '$.generation')
         ) AS conflict`).bind(expectations.recovery)] : []),
-      ...(this.outboxes.original.size ? [this.db.prepare(`SELECT CASE WHEN ? = 0 THEN 0 ELSE
-        NOT EXISTS (SELECT 1 FROM commerce_notification_outbox_control WHERE storage_mode = 'table') OR EXISTS (
+      ...(this.outboxes.original.size ? [this.db.prepare(`SELECT EXISTS (
           SELECT 1 FROM json_each(?) AS expectation
           LEFT JOIN commerce_notification_outbox AS outbox
             ON outbox.parent_path = json_extract(expectation.value, '$.parentPath')
             AND outbox.family = json_extract(expectation.value, '$.family')
           WHERE COALESCE(outbox.revision, -1) <> json_extract(expectation.value, '$.revision')
             OR outbox.generation IS NOT json_extract(expectation.value, '$.generation')
-        ) END AS conflict`).bind(this.outboxes.original.size, expectations.notifications)] : []),
+        ) AS conflict`).bind(expectations.notifications)] : []),
     ], { invalidResult: unavailableCommerce, requireMeta: true, mapBatchError: unavailableCommerce });
     const [authorityResult, ...conflicts] = results;
-    if (
-      authorityResult.success !== true ||
-      authorityResult.results.length !== 1 ||
-      !isObject(authorityResult.meta)
-    ) throw unavailableCommerce();
-    const control = parseAuthorityControl(authorityResult.results[0]);
-    if (control.state !== 'd1') throw unavailableCommerce();
-    if (
-      conflicts.some(parseConflictResult)
-    ) {
+    requireCommerceAuthority(authorityResult);
+    if (conflicts.some(parseConflictResult)) {
       throw new CommerceWriteConflict();
     }
   }
@@ -570,11 +560,7 @@ export class CommerceUnitOfWork {
         requireMeta: true,
         mapBatchError: (error) => needsAuthority ? unavailableCommerce(error) : error,
       });
-    if (needsAuthority) {
-      const authorityResult = results[0];
-      if (authorityResult.results.length !== 1) throw unavailableCommerceData();
-      if (parseAuthorityControl(authorityResult.results[0]).state !== 'd1') throw unavailableCommerce();
-    }
+    if (needsAuthority) requireCommerceAuthority(results[0]);
     const value = read(needsAuthority ? results.slice(1) : results);
     this.authorityChecked = true;
     return value;
@@ -584,21 +570,12 @@ export class CommerceUnitOfWork {
     const keysByPath = new Map(keys.map((key) => [key.path, key]));
     const paths = Array.from(keysByPath.keys());
     const placeholders = paths.map(() => '?').join(', ');
-    const checkCheckoutState = !this.checkoutStateChecked && keys.some((key) => key.kind === 'stripe_checkout');
     await this.readBatch([
       this.db.prepare(`SELECT document_path, revision FROM commerce_document_path_revisions
         WHERE document_path IN (${placeholders})`).bind(...paths),
       this.db.prepare(`SELECT ${DOCUMENT_COLUMNS} FROM commerce_documents
         WHERE document_path IN (${placeholders})`).bind(...paths),
-      ...(checkCheckoutState ? [this.db.prepare('SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1')] : []),
-    ], (results) => {
-      const [revisionResult, documentResult, checkoutStateResult] = results;
-      if (checkCheckoutState) {
-        if (checkoutStateResult.results.length !== 1 || checkoutStateResult.results[0].storage_mode !== 'table') {
-          throw unavailableCommerce();
-        }
-        this.checkoutStateChecked = true;
-      }
+    ], ([revisionResult, documentResult]) => {
       const revisions = new Map<string, number>();
       for (const row of revisionResult.results) {
         if (

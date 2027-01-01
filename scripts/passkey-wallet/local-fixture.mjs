@@ -1,3 +1,4 @@
+import { initializeLocalCommerce } from '../shared/localCommerce.ts';
 import { readApiHarnessConfig } from '../shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -172,13 +173,7 @@ export async function localFixture({chainId = sepolia.id} = {}) {
       const sql = await readFile(resolve('cloud/workers/api/ops-migrations', file), 'utf8');
       await ops.batch(unstable_splitSqlQuery(sql).map((statement) => ops.prepare(statement)));
     }
-    const commerce = await worker.getD1Database('COMMERCE_DB', name);
-    await commerce
-      .prepare(
-        'CREATE TABLE commerce_authority_control(singleton INTEGER PRIMARY KEY, authority_state TEXT, revision INTEGER, documents_revision INTEGER)'
-      )
-      .run();
-    await commerce.prepare("INSERT INTO commerce_authority_control VALUES(1,'d1',1,0)").run();
+    await initializeLocalCommerce(await worker.getD1Database('COMMERCE_DB', name));
     const batchId = randomUUID();
     if (!testnet) {
       const now = Date.now();

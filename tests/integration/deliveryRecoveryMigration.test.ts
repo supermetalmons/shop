@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { D1CommerceRepository, commerceKeys } from '../../cloud/workers/api/src/commerceRepository.ts';
-import { d1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
+import { applyCommerceMigrationsFrom, d1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
 import { activateRecoveryFixture } from '../helpers/deliveryRecoveryFixture.ts';
 import { queryRemoteCommerceDocuments } from '../../scripts/shared/commerceD1Maintenance.ts';
 import { readCommerceMigrations, replayCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
-import { updateDeliveryRecoveryRecord } from '../../shared/deliveryRecoveryState.ts';
 
 const migrations = readCommerceMigrations();
 const cleanup = migrations.find(({ name }) => name === '0033_delivery_recovery_metadata_cleanup.sql')!;
@@ -75,10 +74,14 @@ async function populatedDatabase(context: test.TestContext): Promise<DatabaseSyn
   payloads.forEach((payload, index) => seed(db, String(index + 1), payload));
   pause(db);
   activateRecoveryFixture(db);
-  withLease(db, () => db.exec(`UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'preparing',
-    source_documents_revision = (SELECT documents_revision FROM commerce_authority_control);
-    UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'ready', prepared_at_ms = ${sqlNow};
-    UPDATE commerce_stripe_checkout_state_control SET storage_mode = 'table'`));
+  withLease(db, () => {
+    for (const table of ['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control', 'commerce_pack_status_outbox_control']) {
+      db.exec(`UPDATE ${table} SET preparation_state = 'preparing',
+        source_documents_revision = (SELECT documents_revision FROM commerce_authority_control);
+        UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = ${sqlNow};
+        UPDATE ${table} SET storage_mode = 'table'`);
+    }
+  });
   return db;
 }
 
@@ -110,20 +113,20 @@ test('cleanup fixture resumes fresh and drained Commerce across clock seconds', 
 test('delivery recovery cleanup removes only frozen metadata and preserves current recovery bytes and revisions', async (context) => {
   const db = await populatedDatabase(context);
   resume(db);
-  const repository = new D1CommerceRepository(d1Database(db));
   const key = commerceKeys.deliveryOrder('drop', '6');
-  await repository.run(Date.now(), async (unit) => {
-    const current = await unit.getRecoverySnapshot(key);
-    assert.ok(current);
-    unit.stageRecovery(updateDeliveryRecoveryRecord(current.state, {
-      leaseId, receiptRecoveryJson: '{"pendingTransactions":[{"serializedTransaction":"new signed journal"}],"current":9007199254740993}',
-    }, Date.now()));
-  });
+  const journal = '{"pendingTransactions":[{"serializedTransaction":"new signed journal"}],"current":9007199254740993}';
+  db.prepare(`INSERT INTO commerce_commit_guards (guard_id, expectations_json, created_at_ms, delivery_recovery_expectations_json)
+    SELECT 'update-recovery', '[]', 0, json_array(json_object('parentPath', parent_path, 'generation', generation, 'revision', revision))
+    FROM commerce_delivery_recovery WHERE parent_path = ?`).run(key.path);
+  db.prepare(`UPDATE commerce_delivery_recovery SET lease_id = ?, receipt_recovery_json = ?, prepared_delay_ms = 30000,
+    revision = revision + 1, updated_at_ms = updated_at_ms + 1 WHERE parent_path = ?`).run(leaseId, journal, key.path);
+  db.exec("DELETE FROM commerce_commit_guards WHERE guard_id = 'update-recovery'");
   pause(db);
   const before = snapshot(db);
   const expectedDocuments = query(db)(`SELECT document_path, json_remove(document_json, '$.receiptRecovery') AS document_json
     FROM commerce_documents ORDER BY document_path`);
-  const hydratedBefore = queryRemoteCommerceDocuments('SELECT * FROM commerce_documents ORDER BY document_path', query(db));
+  const expectedRecovery = query(db)('SELECT receipt_recovery_json FROM commerce_delivery_recovery ORDER BY parent_path')
+    .map(row => row.receipt_recovery_json === null ? undefined : JSON.parse(String(row.receipt_recovery_json)));
   migrate(db);
   const after = snapshot(db);
   assert.deepEqual(after.tables, {
@@ -134,14 +137,17 @@ test('delivery recovery cleanup removes only frozen metadata and preserves curre
   });
   const replaced = new Set(['commerce_delivery_recovery_parent_insert_guard', 'commerce_delivery_recovery_parent_update_guard']);
   assert.deepEqual(after.schema.filter(({ name }) => !replaced.has(String(name))), before.schema.filter(({ name }) => !replaced.has(String(name))));
-  assert.deepEqual(queryRemoteCommerceDocuments('SELECT * FROM commerce_documents ORDER BY document_path', query(db)), hydratedBefore);
+  applyCommerceMigrationsFrom(db, 34);
+  const hydrated = queryRemoteCommerceDocuments('SELECT * FROM commerce_documents ORDER BY document_path', query(db));
+  assert.deepEqual(hydrated.map(document => document.data.receiptRecovery), expectedRecovery);
   assert.equal(query(db)("SELECT COUNT(*) AS count FROM commerce_documents WHERE json_type(document_json, '$.receiptRecovery') IS NOT NULL")[0].count, 0);
   resume(db);
+  const repository = new D1CommerceRepository(d1Database(db));
   assert.equal((await repository.get(key))?.data.receiptRecovery, undefined);
   const state = (await repository.getRecoverySnapshot(key))!.state;
   assert.equal(state.revision, 2);
   assert.equal(state.leaseId, leaseId);
-  assert.equal(state.receiptRecoveryJson, '{"pendingTransactions":[{"serializedTransaction":"new signed journal"}],"current":9007199254740993}');
+  assert.equal(state.receiptRecoveryJson, journal);
 });
 
 test('delivery recovery cleanup rolls back data and every fence after a late failure', async (context) => {
@@ -182,14 +188,11 @@ for (const condition of ['active', 'not-drained', 'legacy-populated', 'missing-r
   });
 }
 
-test('fresh migration replay keeps bootstrap controls and supports native initial recovery state', async (context) => {
+test('fresh migration replay supports native recovery without a storage cutover', async (context) => {
   const db = database(context, true);
-  assert.deepEqual(query(db)('SELECT storage_mode, preparation_state FROM commerce_delivery_recovery_control'), [{ storage_mode: 'legacy', preparation_state: 'idle' }]);
+  assert.deepEqual(query(db)('SELECT storage_mode, preparation_state FROM commerce_delivery_recovery_control'), [{ storage_mode: 'table', preparation_state: 'ready' }]);
   resume(db);
   assert.throws(() => seed(db, '1', '{}'), /legacy delivery recovery writes are disabled/);
-  pause(db);
-  activateRecoveryFixture(db);
-  resume(db);
   const repository = new D1CommerceRepository(d1Database(db));
   const key = commerceKeys.deliveryOrder('drop', '1');
   await repository.run(1_000, (unit) => unit.create(key, { status: 'prepared', receiptRecovery: null }));

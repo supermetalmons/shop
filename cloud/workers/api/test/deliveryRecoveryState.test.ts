@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  advanceDeliveryRecovery,
   createDeliveryRecoveryRecord,
+  deliveryRecoveryPayload,
   deliveryRecoveryRow,
   parseDeliveryRecoveryRecord,
   parseDeliveryRecoveryRow,
@@ -85,4 +87,19 @@ test('delivery recovery parsing rejects corrupt projections, identities and revi
   }
   assert.throws(() => updateDeliveryRecoveryRecord({ ...record, revision: Number.MAX_SAFE_INTEGER }, {}, 2_000));
   assert.throws(() => updateDeliveryRecoveryRecord(record, {}, Number.NaN));
+});
+
+test('legacy counters normalize independently of the exact rollback and submission payload', () => {
+  for (const value of [undefined, null, false, 0, ' 03 ', { legacy: true }, { toString: 0 }, ['legacy']]) {
+    const raw = JSON.stringify({ attemptCount: value, lastAttemptAt: value, preparedProbeCount: value, pendingSubmission: { extra: 1 } });
+    const imported = createDeliveryRecoveryRecord({ parentPath, generation, receiptRecoveryJson: raw, nowMs: 1 });
+    const promoted = advanceDeliveryRecovery(imported, { leaseId, leaseExpiresAtMs: 500 }, 2);
+    const expected = value === undefined ? null : value === ' 03 ' ? 3 : 0;
+    assert.equal(promoted.attemptCount, expected);
+    assert.equal(promoted.preparedProbeCount, expected);
+    assert.equal(promoted.lastAttemptAtMs, value === 0 ? 0 : null);
+    const released = advanceDeliveryRecovery(promoted, { leaseId: null, leaseExpiresAtMs: null }, 3);
+    assert.deepEqual(deliveryRecoveryPayload(parseDeliveryRecoveryRow(deliveryRecoveryRow(released))), JSON.parse(raw));
+    assert.equal(released.receiptRecoveryJson, raw);
+  }
 });

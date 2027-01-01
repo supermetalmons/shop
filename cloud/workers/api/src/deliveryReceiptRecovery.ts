@@ -1,4 +1,4 @@
-import { parseDeliveryOrderOwnership, parseDeliveryRecoveryState } from './deliveryOrderReadModel.js';
+import { parseDeliveryOrderOwnership } from './deliveryOrderReadModel.js';
 import { runtimeForDrop, type ProviderContext } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError, summarizeDeliveryReceiptError as summarizeError } from './deliveryReceiptErrors.js';
 import { dropDeliveryOrderPath } from './dropPaths.js';
@@ -123,13 +123,12 @@ export async function recoverReceiptsRequest(
     const ownership = parseDeliveryOrderOwnership(document.data);
     let preflightResult: RecoverDeliveryOrdersItemResult | undefined;
     if (paginated && base && base.statusBefore !== 'ready_to_ship') {
-      const eligibility = deliveryRecoveryEligibility(document.data, nowMs, force);
-      const recovery = parseDeliveryRecoveryState(document.data);
+      const eligibility = deliveryRecoveryEligibility(document.data, snapshot.state, nowMs, force);
       if (!eligibility.eligible) {
         preflightResult = {
           ...base, verification: 'delivery_pda', outcome: eligibility.outcome, message: eligibility.message,
         };
-      } else if ((recovery.leaseExpiresAtMs ?? 0) > nowMs) {
+      } else if ((snapshot.state.leaseExpiresAtMs ?? 0) > nowMs) {
         preflightResult = {
           ...base, verification: 'delivery_pda', outcome: 'lease_active',
           message: 'another client is already retrying this order',

@@ -232,22 +232,34 @@ test('multiple staged changes to one outbox commit one revision', async (context
   assert.equal(stored?.state, 'cancelled');
 });
 
+function historicalDeliveryUpdate({ database }: ReturnType<typeof createCommerceD1Harness>) {
+  database.prepare(`INSERT INTO commerce_commit_guards
+    (guard_id, expectations_json, created_at_ms, delivery_recovery_paths_json)
+    VALUES ('test', '[]', 0, ?)`).run(JSON.stringify([key.path]));
+  return database.prepare(`UPDATE commerce_documents SET document_json = json_set(document_json, ?, ?), version = version + 1
+    WHERE document_path = ?`);
+}
+
 test('historical legacy mode stays writable by old code but fails closed for table publishers', async (context) => {
-  const { repository } = fixture(context, { notificationOutboxMode: 'legacy', frozenCommerceMetadataCleanupMigration: false });
-  await repository.run(100, (unit) => unit.update(key, { buyerOrderShippedEmailState: 'pending' }));
+  const { harness, repository } = fixture(context, { notificationOutboxMode: 'legacy', frozenCommerceMetadataCleanupMigration: false });
+  const written = historicalDeliveryUpdate(harness).run('$.buyerOrderShippedEmailState', 'pending', key.path);
+  assert.equal(written.changes, 1);
+  harness.database.exec("DELETE FROM commerce_commit_guards WHERE guard_id = 'test'");
   await assert.rejects(repository.notificationOutbox.get(key.path, 'shipped'), /unavailable/);
   await assert.rejects(repository.notificationOutbox.getMany([key.path], 'shipped'), isUnavailable);
   await assert.rejects(repository.run(100, (unit) => unit.enqueueNotificationOutbox(input())), /unavailable/);
 });
 
-test('historical activated fences preserve frozen fields but reject changed or new legacy markers', async (context) => {
-  const { harness, repository } = fixture(context, { frozenCommerceMetadataCleanupMigration: false });
+test('historical activated fences preserve frozen fields but reject changed or new legacy markers', context => {
+  const { harness } = fixture(context, { frozenCommerceMetadataCleanupMigration: false });
   seedCommerceDocument(harness, { key, version: 2, data: { buyerOrderShippedEmailState: 'pending', status: 'ready_to_ship' } });
-  await repository.run(100, (unit) => unit.update(key, { fulfillmentTrackingCode: 'tracking' }));
-  await assert.rejects(repository.run(200, (unit) => unit.update(key, { buyerOrderShippedEmailState: 'queued' })), /legacy notification writes/);
-  await assert.rejects(repository.run(200, (unit) => unit.create(commerceKeys.deliveryOrder('card_nft_2', '2'), {
-    buyerOrderShippedEmailState: 'pending',
-  })), /legacy notification writes/);
+  const update = historicalDeliveryUpdate(harness);
+  update.run('$.fulfillmentTrackingCode', 'tracking', key.path);
+  assert.throws(() => update.run('$.buyerOrderShippedEmailState', 'queued', key.path), /legacy notification writes/);
+  assert.throws(() => harness.database.prepare(`INSERT INTO commerce_documents (
+    document_path, document_kind, drop_id, document_id, document_json, version, create_time, update_time
+  ) VALUES (?, 'delivery_order', 'card_nft_2', '2', '{"buyerOrderShippedEmailState":"pending"}', 1, 'created', 'updated')`)
+    .run(commerceKeys.deliveryOrder('card_nft_2', '2').path), /legacy notification writes/);
 });
 
 test('paused authority blocks publishers; a leased maintenance parent delete cascades outbox rows', async (context) => {
@@ -320,7 +332,7 @@ for (const count of [50, 51, 101, 1000]) {
     assert.equal(calls[0].method, 'batch');
     if (calls[0].method !== 'batch') assert.fail('Expected one D1 batch call.');
     assert.equal(calls[0].statements.length, Math.ceil(count / 50) + 1);
-    assert.match(calls[0].statements[0].sql, /FROM commerce_authority_control/);
+    assert.match(calls[0].statements[0].sql, /FROM commerce_runtime_authority/);
     for (const [index, statement] of calls[0].statements.slice(1).entries()) {
       assert.equal((statement.sql.match(/\?/g) || []).length, Math.min(50, count - index * 50) + 1);
     }

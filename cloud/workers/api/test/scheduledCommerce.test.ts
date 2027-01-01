@@ -33,7 +33,8 @@ test('one indexed Commerce read checks Stripe and the outboxes without scanning 
   assert.equal(calls.length, 1);
   const [call] = calls;
   assert.equal(call.method, 'first');
-  assert.doesNotMatch(call.sql, /receipt_claim/);
+  assert.match(call.sql, /commerce_runtime_authority/);
+  assert.doesNotMatch(call.sql, /receipt_claim|storage_mode/);
   const plan = database.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all().map(row => row.detail).join('\n');
   assert.doesNotMatch(plan, /USE TEMP B-TREE|SCAN /);
   for (const index of ['commerce_stripe_checkout_state_reconciliation_due', 'commerce_notification_outbox_family_due',
@@ -117,9 +118,10 @@ for (const probeFails of [false, true]) test(`due Stripe checkout reaches the qu
   assert.deepEqual(errors, probeFails ? [{ event: 'commerce_scheduler_probe_failed', error: { name: 'Error' } }] : []);
 });
 
-test('a legacy storage control or an aborted read cannot masquerade as idle', async t => {
-  const { db, idle } = fixture(t, { notificationOutboxMode: 'legacy' });
-  assert.deepEqual(await idle(now), new Set());
+test('an older schema or an aborted read cannot masquerade as idle', async t => {
+  const { idle } = fixture(t, { commerceStorageRetirementMigration: false });
+  await assert.rejects(idle(now), { code: 'unavailable' });
+  const { db } = fixture(t);
   const controller = new AbortController();
   const interrupted = idleCommerceJobs(db, controller.signal, now);
   controller.abort(new Error('cancelled'));

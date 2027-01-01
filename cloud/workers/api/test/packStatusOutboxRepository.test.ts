@@ -39,7 +39,9 @@ test('pack projection enqueue commits with the ready order and never resets an e
 });
 
 test('a rejected outbox insert rolls back the entire ready transition', async (t) => {
-  const { harness, repository } = setup({ packStatusOutboxMode: 'legacy' });
+  const { harness, repository } = setup();
+  harness.database.exec(`CREATE TRIGGER reject_pack_insert BEFORE INSERT ON commerce_pack_status_outbox
+    BEGIN SELECT RAISE(ABORT, 'pack-status outbox is unavailable'); END`);
   t.after(() => harness.database.close());
   const before = await repository.get(key);
   const revision = harness.database.prepare('SELECT documents_revision FROM commerce_authority_control').get();

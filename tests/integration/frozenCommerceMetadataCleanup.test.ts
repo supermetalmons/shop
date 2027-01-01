@@ -3,7 +3,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import test from 'node:test';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { D1CommerceRepository, commerceKeys } from '../../cloud/workers/api/src/commerceRepository.ts';
-import { createCommerceD1Harness, seedCommerceDocuments, seedPackStatusOutbox } from '../../cloud/workers/api/test/commerceD1Harness.ts';
+import { applyCommerceMigrationsFrom, createCommerceD1Harness, seedCommerceDocuments, seedPackStatusOutbox } from '../../cloud/workers/api/test/commerceD1Harness.ts';
 import { readCommerceMigrations, replayCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
 import { LEGACY_PACK_STATUS_PROJECTION_FIELDS } from '../../scripts/shared/packStatusProjectionFields.ts';
 import { sqlSchemaFingerprint } from '../../scripts/shared/sqlSchemaFingerprint.ts';
@@ -64,6 +64,11 @@ function pause(database: DatabaseSync, drained = true) {
 function resume(database: DatabaseSync) {
   commerceTestLease(database, () => database.exec(`UPDATE commerce_authority_control SET authority_state = 'd1',
     revision = revision + 1, paused_at_ms = NULL, updated_at_ms = ${commerceTestNow}`));
+}
+
+function upgradeAfterCleanup(database: DatabaseSync) {
+  database.exec('DELETE FROM ethereum_delivery_quotes WHERE order_id = 800');
+  applyCommerceMigrationsFrom(database, 47);
 }
 
 function migrate(database: DatabaseSync, sql = cleanup.sql, split = false) {
@@ -200,6 +205,7 @@ for (const pending of [false, true]) {
     const retainedSchema = (value: typeof before) => value.schema.filter(({ name }) => !changedTriggers.has(String(name)))
       .map(({ sql, ...object }) => ({ ...object, fingerprint: sqlSchemaFingerprint(String(sql)) }));
     assert.deepEqual(retainedSchema(after), retainedSchema(before));
+    upgradeAfterCleanup(database);
     resume(database);
     const repository = new D1CommerceRepository(harness.db);
     const current = (await repository.get(checkout))!;
@@ -314,6 +320,7 @@ test('cleanup rejects legacy writes including null and preserves ordinary guarde
       assert.deepEqual(snapshot(database), before);
     }
   }
+  upgradeAfterCleanup(database);
   await repository.run(500, (unit) => unit.update(delivery, { retained: { changed: true } }));
   assert.deepEqual((await repository.get(delivery))?.data.retained, { changed: true });
   assert.throws(() => database.prepare('UPDATE commerce_documents SET version = version + 1 WHERE document_path = ?').run(delivery.path), /guarded write/);
@@ -346,6 +353,7 @@ test('previous checkout metadata persistence remains compatible after cleanup', 
     database.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').run(id);
     database.exec('COMMIT');
   } catch (error) { database.exec('ROLLBACK'); throw error; }
+  upgradeAfterCleanup(database);
   const current = (await new D1CommerceRepository(harness.db).get(checkout))!;
   assert.deepEqual(current.data, { ...hydrated, retained: 'previous-worker' });
   assert.equal(current.version, state.documentVersion + 1);

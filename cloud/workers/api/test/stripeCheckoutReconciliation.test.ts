@@ -260,7 +260,6 @@ test('Stripe reconciliation candidates retain document and complete checkout-sta
     { update_time: null },
     { processed_at_seconds: 1, processed_at_nanos: null },
     { document_json: 'not-json' },
-    { checkout_state_mode: 'legacy' },
     { checkout_state_json: null },
     { checkout_state_json: JSON.stringify({ ...state, document_version: 2 }) },
     { checkout_state_json: JSON.stringify({ ...state, processing_attempt_count: -1 }) },

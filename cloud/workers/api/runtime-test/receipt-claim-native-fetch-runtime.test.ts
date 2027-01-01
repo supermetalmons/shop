@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import bs58 from 'bs58';
 import { PublicKey } from '@solana/web3.js';
+import { COMMERCE_STORAGE_CONTROLS } from '../../../../scripts/shared/commerceStateControl.ts';
 import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_DISCRIMINATOR } from '../../../../shared/boxMinterConfigCodec.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import { commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
@@ -68,10 +69,11 @@ test('receipt claims use native Workerd fetch for DAS, web3 reads, and completed
   if (reserved.status !== 'pending') throw new Error('Missing local receipt operation');
   const operationId = reserved.snapshot.operation.operationId;
   const tables = ['commerce_authority_control', 'commerce_documents', 'commerce_document_path_revisions',
-    'commerce_delivery_owner_revisions', 'commerce_stripe_checkout_state', 'commerce_stripe_checkout_state_control'];
-  const definitions = tables.map((name) => String(harness.database.prepare('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?').get('table', name)?.sql));
-  definitions.push(String(harness.database.prepare('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?')
-    .get('index', 'commerce_receipt_claim_workflow_operation')?.sql));
+    'commerce_delivery_owner_revisions', 'commerce_stripe_checkout_state', ...COMMERCE_STORAGE_CONTROLS];
+  const schema = harness.database.prepare('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?');
+  const definitions = tables.map(name => String(schema.get('table', name)!.sql));
+  definitions.push(String(schema.get('view', 'commerce_runtime_authority')!.sql),
+    String(schema.get('index', 'commerce_receipt_claim_workflow_operation')!.sql));
   const seededTables = tables.map((name) => ({ name, rows: harness.database.prepare(`SELECT * FROM ${name}`).all() }));
   harness.database.close();
 

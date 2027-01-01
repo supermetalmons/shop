@@ -159,7 +159,7 @@ test('duplicate counts use the whole authorized drop and follow status changes w
   assert.deepEqual(await counts(), { dropId, figures: [{ ...group, count: 2 }] });
   assert.deepEqual(lookups, []);
   assert.equal(queries.length, 2);
-  assert.match(queries[0], /commerce_authority_control/);
+  assert.match(queries[0], /commerce_runtime_authority/);
   assert.match(queries[1], /commerce_delivery_orders_visibility_cursor/);
   const ship = (id: string) => repository.run(NOW_MS, unit =>
     unit.update(commerceKeys.deliveryOrder(dropId, id), { fulfillmentStatus: 'Shipped' }));

@@ -10,7 +10,7 @@ export type CommerceAuthorityControl = {
 };
 
 const COMMERCE_AUTHORITY_SELECT = `SELECT authority_state, revision, documents_revision
-  FROM commerce_authority_control WHERE singleton = 1`;
+  FROM commerce_runtime_authority WHERE singleton = 1`;
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -79,10 +79,14 @@ export function deliveryOwner(value: string): string {
   return value;
 }
 
-export function authorityStatement(db: D1Database, includeCheckoutState = false): D1PreparedStatement {
-  return db.prepare(includeCheckoutState ? `SELECT authority_state, revision, documents_revision,
-    (SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1) AS checkout_state_mode
-    FROM commerce_authority_control WHERE singleton = 1` : COMMERCE_AUTHORITY_SELECT);
+export function authorityStatement(db: D1Database): D1PreparedStatement {
+  return db.prepare(COMMERCE_AUTHORITY_SELECT);
+}
+
+export function requireCommerceAuthority(result: D1Result<Record<string, unknown>>, allowPaused = false): void {
+  if (result.results.length !== 1) throw unavailableCommerce();
+  const control = parseAuthorityControl(result.results[0]);
+  if (!allowPaused && control.state !== 'd1') throw unavailableCommerce();
 }
 
 export function parseAuthorityControl(row: unknown): CommerceAuthorityControl {

@@ -484,7 +484,7 @@ test('commerce transaction rolls back failed attempts before committing a retry'
   for (const call of calls.slice(0, 2)) {
     if (call.method !== 'batch') assert.fail('Expected a fresh startup batch per attempt.');
     assert.equal(call.statements.length, 3);
-    assert.match(call.statements[0].sql, /FROM commerce_authority_control WHERE singleton = 1/);
+    assert.match(call.statements[0].sql, /FROM commerce_runtime_authority WHERE singleton = 1/);
   }
   assert.deepEqual((await repository.get(key))?.data, { attempt: 2 });
 });

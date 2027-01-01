@@ -722,13 +722,13 @@ test('profile reconciliation merges multiple session-validated batches and is id
       const normalized = sql.replace(/\s+/g, ' ').trim();
       if (
         method === 'first' &&
-        normalized.includes('FROM commerce_authority_control')
+        normalized.includes('FROM commerce_runtime_authority')
       ) authorityReads += 1;
     },
     observeBatchAfterCommit: ({ statements }) => {
       if (!statements.some(({ sql }) => sql.includes('commerce_documents_delivery_owner_path'))) return;
       assert.equal(statements.length, 3);
-      assert.match(statements[0].sql, /FROM commerce_authority_control WHERE singleton = 1/);
+      assert.match(statements[0].sql, /FROM commerce_runtime_authority WHERE singleton = 1/);
       assert.match(statements[1].sql, /commerce_delivery_owner_revisions/);
       assert.match(statements[2].sql, /commerce_documents_delivery_owner_path/);
       ownerQueryBatches += 1;

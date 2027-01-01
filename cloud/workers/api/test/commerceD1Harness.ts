@@ -118,7 +118,7 @@ export type CommerceD1Harness = {
   db: D1Database;
 };
 
-function resumeFreshCommerce(database: DatabaseSync, notificationOutboxMode: 'legacy' | 'table', checkoutStateMode: 'legacy' | 'table', packStatusOutboxMode: 'legacy' | 'table', recoveryMode: 'legacy' | 'table'): void {
+function resumeFreshCommerce(database: DatabaseSync, historical?: CommerceD1Options): void {
   database.exec('BEGIN IMMEDIATE');
   try {
     database.exec(`INSERT INTO commerce_authority_control_lease (
@@ -132,21 +132,21 @@ function resumeFreshCommerce(database: DatabaseSync, notificationOutboxMode: 'le
     SET paused_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
       updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
     WHERE singleton = 1 AND authority_state = 'paused' AND paused_at_ms IS NULL;
-    ${notificationOutboxMode === 'table' ? `UPDATE commerce_notification_outbox_control
+    ${historical && historical.notificationOutboxMode !== 'legacy' ? `UPDATE commerce_notification_outbox_control
       SET preparation_state = 'preparing' WHERE singleton = 1;
     UPDATE commerce_notification_outbox_control SET preparation_state = 'ready', source_documents_revision = 0,
       prepared_at_ms = 0 WHERE singleton = 1;
     UPDATE commerce_notification_outbox_control SET storage_mode = 'table' WHERE singleton = 1;` : ''}
-    ${checkoutStateMode === 'table' ? `UPDATE commerce_stripe_checkout_state_control
+    ${historical && historical.stripeCheckoutStateMode !== 'legacy' ? `UPDATE commerce_stripe_checkout_state_control
       SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1;
     UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'ready',
       prepared_at_ms = 0 WHERE singleton = 1;
     UPDATE commerce_stripe_checkout_state_control SET storage_mode = 'table' WHERE singleton = 1;` : ''}
-    ${packStatusOutboxMode === 'table' ? `UPDATE commerce_pack_status_outbox_control
+    ${historical && historical.packStatusOutboxMode !== 'legacy' ? `UPDATE commerce_pack_status_outbox_control
       SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1;
     UPDATE commerce_pack_status_outbox_control SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1;
     UPDATE commerce_pack_status_outbox_control SET storage_mode = 'table' WHERE singleton = 1;` : ''}
-    ${recoveryMode === 'table' ? `UPDATE commerce_delivery_recovery_control
+    ${historical && historical.deliveryRecoveryMode !== 'legacy' ? `UPDATE commerce_delivery_recovery_control
       SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1;
     UPDATE commerce_delivery_recovery_control SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1;
     UPDATE commerce_delivery_recovery_control SET storage_mode = 'table' WHERE singleton = 1;` : ''}
@@ -229,6 +229,8 @@ type CommerceD1Options = Readonly<{
   dmxRedemptionStateLookupMigration?: boolean;
   documentPartialIndexesMigration?: boolean;
   ethereumCheckoutExpiryMigration?: boolean;
+  commerceStorageRetirementMigration?: boolean;
+  typedRecoveryMigration?: boolean;
 }>;
 
 const migrationCutoffs = [
@@ -250,13 +252,31 @@ const migrationCutoffs = [
   ['dmxRedemptionStateLookupMigration', 51],
   ['documentPartialIndexesMigration', 54],
   ['ethereumCheckoutExpiryMigration', 56],
+  ['commerceStorageRetirementMigration', 63],
+  ['typedRecoveryMigration', 64],
 ] as const;
 const schemas = new Map<number, Uint8Array>();
+
+export function applyCommerceMigrationsFrom(database: DatabaseSync, start: number): void {
+  const active = database.prepare('SELECT authority_state FROM commerce_authority_control WHERE singleton = 1')
+    .get()?.authority_state === 'd1';
+  const now = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
+  if (active) database.exec(`INSERT INTO commerce_authority_control_lease VALUES
+    (1, '00000000-0000-4000-8000-000000000107', ${now}, ${now} + 60000);
+    UPDATE commerce_authority_control SET authority_state = 'paused', revision = revision + 1,
+      paused_at_ms = NULL, updated_at_ms = ${now} WHERE singleton = 1;
+    UPDATE commerce_authority_control SET paused_at_ms = ${now}, updated_at_ms = ${now} WHERE singleton = 1;
+    DELETE FROM commerce_authority_control_lease WHERE singleton = 1;`);
+  for (const migration of readCommerceMigrations().slice(start - 1)) database.exec(migration.sql);
+  if (active) resumeFreshCommerce(database);
+}
 
 export function createCommerceD1Harness(options: CommerceD1Options = {}): CommerceD1Harness {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
-  const cutoff = migrationCutoffs.find(([option]) => options[option] === false)?.[1] ?? Infinity;
+  const historical = [options.notificationOutboxMode, options.stripeCheckoutStateMode, options.packStatusOutboxMode,
+    options.deliveryRecoveryMode].includes('legacy');
+  const cutoff = Math.min(migrationCutoffs.find(([option]) => options[option] === false)?.[1] ?? Infinity, historical ? 63 : Infinity);
   const schema = schemas.get(cutoff);
   if (schema) {
     database.deserialize(schema);
@@ -270,7 +290,7 @@ export function createCommerceD1Harness(options: CommerceD1Options = {}): Commer
     }
     schemas.set(cutoff, database.serialize());
   }
-  resumeFreshCommerce(database, options.notificationOutboxMode ?? 'table', options.stripeCheckoutStateMode ?? 'table', options.packStatusOutboxMode ?? 'table', options.deliveryRecoveryMode ?? 'table');
+  resumeFreshCommerce(database, cutoff <= 63 ? options : undefined);
   return {
     database,
     db: d1Database(

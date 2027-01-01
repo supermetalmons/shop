@@ -37,6 +37,11 @@ test('typed prepared creation preserves address metadata and native timestamps',
   t.after(() => harness.database.close());
   const repository = new D1CommerceRepository(harness.db);
   await createPreparedDeliveryOrder({ repository, nowMs: 1_000, signal: new AbortController().signal }, input);
+  const state = harness.database.prepare('SELECT * FROM commerce_delivery_recovery').get();
+  assert.equal(state?.typed_revision, 1);
+  assert.equal(state?.receipt_recovery_json, null);
+  assert.equal(state?.prepared_probe_count, 0);
+  assert.equal(state?.prepared_explicit_at_ms, input.nextPreparedProbeAtMs);
   assert.deepEqual((await repository.getRecoverySnapshot(key))?.order.data, {
     dropId: 'card_nft_2', status: 'prepared', owner: 'owner', addressId: 'address',
     addressSnapshot: { encrypted: 'cipher', futureAddressField: 'preserved', id: 'address', countryCode: 'US' },

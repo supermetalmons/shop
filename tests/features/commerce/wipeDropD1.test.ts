@@ -15,7 +15,6 @@ import {
   withCommerceWipeAuthorityLease,
 } from '../../../scripts/ops/wipeDrop.ts';
 import { acquireCommerceAuthorityLease } from '../../../scripts/shared/commerceD1Maintenance.ts';
-import type { CommerceStorageControl } from '../../../scripts/shared/commerceStateControl.ts';
 import { createDeliveryRecoveryRecord, deliveryRecoveryRow, parseDeliveryRecoveryRow } from '../../../shared/deliveryRecoveryState.ts';
 import { stripeCheckoutStateFromDocument, stripeCheckoutStateRow } from '../../../shared/stripeCheckoutState.ts';
 import type {
@@ -72,24 +71,29 @@ function document(
   };
 }
 
-function plan() {
+function planInput() {
   const assignment = document('box_assignment', 'target', 'box-a', { irlClaimCode: '1111111111' });
   const delivery = document('delivery_order', 'target', '7', {
+    owner: 'target-owner',
     irlClaims: [{ code: '2222222222' }, { code: '3333333333' }],
   });
   const firstClaim = document('claim_code', null, '1111111111', { dropId: 'target' });
   const secondClaim = document('claim_code', null, '2222222222', { dropId: 'target' });
-  return buildCommerceD1PlanFromDocuments({
+  return {
     authority,
     dropId: 'target',
     inventory: emptyInventory,
     targetDocuments: [assignment, delivery],
     assignmentDocuments: [assignment],
     claimDocuments: [firstClaim, secondClaim],
-  });
+  };
 }
 
-function database(t: TestContext, control?: CommerceStorageControl): DatabaseSync {
+function plan() {
+  return buildCommerceD1PlanFromDocuments(planInput());
+}
+
+function database(t: TestContext): DatabaseSync {
   const db = createCurrentCommerceDatabase(t, false);
   const clock = { seconds: 1 };
   databaseClocks.set(db, clock);
@@ -99,10 +103,6 @@ function database(t: TestContext, control?: CommerceStorageControl): DatabaseSyn
     paused_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
     updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
     WHERE singleton = 1`);
-  if (control) db.exec(`
-    UPDATE ${control} SET preparation_state = 'preparing', source_documents_revision = 0;
-    UPDATE ${control} SET preparation_state = 'ready', prepared_at_ms = 1000;
-    UPDATE ${control} SET storage_mode = 'table'`);
   db.exec(`UPDATE commerce_authority_control SET
     authority_state = 'd1', revision = revision + 1, paused_at_ms = NULL,
     updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
@@ -178,10 +178,27 @@ function insertDocument(db: DatabaseSync, value: CommerceD1Document): void {
   );
 }
 
-function insertDocumentEpoch(db: DatabaseSync, values: readonly CommerceD1Document[]): void {
+function insertDocumentEpoch(db: DatabaseSync, values: readonly CommerceD1Document[], leasedPath?: string): void {
+  const deliveries = values.filter(value => value.kind === 'delivery_order');
+  const paths = deliveries.map(delivery => delivery.path);
   db.exec('BEGIN IMMEDIATE');
   try {
+    if (paths.length) db.prepare(`INSERT INTO commerce_commit_guards
+      (guard_id, expectations_json, created_at_ms, delivery_recovery_paths_json, delivery_recovery_expectations_json)
+      VALUES ('delivery-seed', '[]', 0, ?, ?)`).run(JSON.stringify(paths),
+      JSON.stringify(paths.map(parentPath => ({ parentPath, generation: null, revision: -1 }))));
     for (const value of values) insertDocument(db, value);
+    for (const parent of deliveries) {
+      const row = deliveryRecoveryRow(createDeliveryRecoveryRecord({
+        parentPath: parent.path,
+        receiptRecoveryJson: parent.path === leasedPath ? JSON.stringify({ leaseExpiresAt: 90000 }) : null,
+        generation: crypto.randomUUID(),
+        nowMs: Date.parse(parent.updateTime),
+      }));
+      db.prepare(`INSERT INTO commerce_delivery_recovery (${Object.keys(row).join(', ')})
+        VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+    }
+    if (paths.length) db.exec("DELETE FROM commerce_commit_guards WHERE guard_id = 'delivery-seed'");
     db.exec(`UPDATE commerce_authority_control SET
       documents_revision = documents_revision + 1,
       updated_at_ms = updated_at_ms + 1
@@ -191,6 +208,11 @@ function insertDocumentEpoch(db: DatabaseSync, values: readonly CommerceD1Docume
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+function targetRecoveryRecords(db: DatabaseSync) {
+  return commerceTestQuery(db)("SELECT * FROM commerce_delivery_recovery WHERE parent_path LIKE 'drops/target/deliveryOrders/%'")
+    .map(parseDeliveryRecoveryRow);
 }
 
 function executeTransaction(db: DatabaseSync, sql: string): void {
@@ -373,26 +395,15 @@ test('wipe-drop blocks immutable DATA_DB and OPS_DB history', () => {
 });
 
 test('Commerce D1 wipe SQL deletes exact documents and advances revision once', (t) => {
-  const initialPlan = plan();
-  const wipePlan = {
-    ...initialPlan,
-    authority: { ...initialPlan.authority, documentsRevision: 1 },
-  };
   const db = database(t);
-  const documents = wipePlan.documentsToDelete.map((entry) => {
-    const [claim] = entry.path.startsWith('claimCodes/')
-      ? [document('claim_code', null, entry.path.split('/').at(-1)!, { dropId: 'target' })]
-      : [entry.path.includes('/boxAssignments/')
-          ? document('box_assignment', 'target', 'box-a', { irlClaimCode: '1111111111' })
-          : document('delivery_order', 'target', '7', {
-              irlClaims: [{ code: '2222222222' }],
-              owner: 'target-owner',
-            })];
-    return claim;
-  });
+  const input = planInput();
+  const documents = [...input.targetDocuments, ...input.claimDocuments];
   insertDocumentEpoch(db, [...documents, document('delivery_order', 'other', '9', {})]);
   pauseCommerce(db);
   insertAuthorityLease(db);
+  const wipePlan = buildCommerceD1PlanFromDocuments({
+    ...input, authority: { ...authority, documentsRevision: 1 }, deliveryRecoveryRecords: targetRecoveryRecords(db),
+  });
   executeTransaction(db, buildCommerceD1WipeSql(wipePlan, 'guard', 100_000));
   const deletedPaths = wipePlan.documentsToDelete.map((entry) => entry.path).sort();
   assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM commerce_documents WHERE drop_id = 'target'`).get()!.count, 0);
@@ -622,9 +633,6 @@ test('Commerce D1 wipe snapshots notification rows and cascades them with their 
   const target = document('delivery_order', 'target', '7', { owner: 'target-owner' });
   const other = document('delivery_order', 'other', '8', { owner: 'other-owner' });
   insertDocumentEpoch(db, [target, other]);
-  pauseCommerce(db);
-  insertAuthorityLease(db);
-  db.exec(`UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing', source_documents_revision = 1`);
   const insert = db.prepare(`INSERT INTO commerce_notification_outbox (
     parent_path, family, drop_id, generation, outcome, state, entries_json, revision, attempt_count,
     next_attempt_at_ms, claim_id, claim_expires_at_ms, retry_until_ms, created_at_ms, updated_at_ms, last_error_code
@@ -633,9 +641,12 @@ test('Commerce D1 wipe snapshots notification rows and cascades them with their 
     kind: 'buyer_order_shipped', jobId: '00000000-0000-4000-8000-000000000502',
     idempotencyKey: `${parent.dropId}:${parent.documentId}:order_shipped`, state: 'pending',
   }]));
+  pauseCommerce(db);
+  insertAuthorityLease(db);
   const wipePlan = buildCommerceD1PlanFromDocuments({
     authority: { ...authority, documentsRevision: 1 }, dropId: 'target', inventory: emptyInventory,
     targetDocuments: [target], assignmentDocuments: [], claimDocuments: [], notificationOutboxCount: 1,
+    deliveryRecoveryRecords: targetRecoveryRecords(db),
   });
   assert.equal(wipePlan.notificationOutboxCount, 1);
   assert.equal(sameCommerceD1Plan(wipePlan, { ...wipePlan, notificationOutboxCount: 2 }), false);
@@ -650,7 +661,7 @@ test('Commerce D1 wipe snapshots notification rows and cascades them with their 
 });
 
 test('Commerce D1 wipe guards checkout state counts and verifies parent cascades preserve other drops', (context) => {
-  const db = database(context, 'commerce_stripe_checkout_state_control');
+  const db = database(context);
   const target = document('stripe_checkout', 'target', 'cs_target', {});
   const other = document('stripe_checkout', 'other', 'cs_other', {});
   db.prepare(`INSERT INTO commerce_commit_guards
@@ -688,7 +699,7 @@ test('persisted wipe plans retain absent pack-status counts without changing the
 });
 
 test('Commerce D1 wipe snapshots pack-status rows and verifies exact parent cascades', (context) => {
-  const db = database(context, 'commerce_pack_status_outbox_control');
+  const db = database(context);
   const query = commerceTestQuery(db);
   const target = document('delivery_order', 'target', '7', {});
   const other = document('delivery_order', 'other', '8', {});
@@ -704,6 +715,7 @@ test('Commerce D1 wipe snapshots pack-status rows and verifies exact parent casc
   const input = {
     authority: { ...authority, documentsRevision: 1 }, dropId: 'target', inventory: emptyInventory,
     targetDocuments: [target], assignmentDocuments: [], claimDocuments: [], packStatusOutboxCount: 1,
+    deliveryRecoveryRecords: targetRecoveryRecords(db),
   };
   for (const packStatusOutboxCount of [-1, 0.5, Number.NaN]) {
     assert.throws(() => buildCommerceD1PlanFromDocuments({ ...input, packStatusOutboxCount }), /Pack-status outbox count/);
@@ -735,31 +747,14 @@ test('Commerce D1 wipe snapshots pack-status rows and verifies exact parent casc
 });
 
 test('Commerce D1 wipe validates recovery generations and revisions and verifies parent cascades', (context) => {
-  const db = database(context, 'commerce_delivery_recovery_control');
+  const db = database(context);
   const target = document('delivery_order', 'target', '7', {});
   const other = document('delivery_order', 'other', '8', {});
-  const paths = [target.path, other.path];
-  db.prepare(`INSERT INTO commerce_commit_guards
-    (guard_id, expectations_json, created_at_ms, delivery_recovery_paths_json, delivery_recovery_expectations_json)
-    VALUES ('seed', '[]', 0, ?, ?)`).run(JSON.stringify(paths),
-    JSON.stringify(paths.map(parentPath => ({ parentPath, generation: null, revision: -1 }))));
-  insertDocumentEpoch(db, [target, other]);
-  for (const parent of [target, other]) {
-    const row = deliveryRecoveryRow(createDeliveryRecoveryRecord({
-      parentPath: parent.path,
-      receiptRecoveryJson: parent === target ? JSON.stringify({ leaseExpiresAt: 90000 }) : null,
-      generation: crypto.randomUUID(),
-      nowMs: Date.parse(parent.updateTime),
-    }));
-    db.prepare(`INSERT INTO commerce_delivery_recovery (${Object.keys(row).join(', ')})
-      VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
-  }
-  db.exec("DELETE FROM commerce_commit_guards WHERE guard_id = 'seed'");
+  insertDocumentEpoch(db, [target, other], target.path);
   pauseCommerce(db);
   const query = commerceTestQuery(db);
   insertAuthorityLease(db);
-  const recoveryRecords = query("SELECT * FROM commerce_delivery_recovery WHERE parent_path = 'drops/target/deliveryOrders/7'")
-    .map(parseDeliveryRecoveryRow);
+  const recoveryRecords = targetRecoveryRecords(db);
   const input = {
     authority: { ...authority, documentsRevision: 1 }, dropId: 'target', inventory: emptyInventory,
     targetDocuments: [target], assignmentDocuments: [], claimDocuments: [], deliveryRecoveryRecords: recoveryRecords,

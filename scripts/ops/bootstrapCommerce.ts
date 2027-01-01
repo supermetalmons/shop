@@ -3,7 +3,7 @@ import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
 import {
   COMMERCE_D1_NOW_MS_SQL, queryRemoteCommerceD1, safeInteger, sqlString, withCommerceMaintenanceLease,
 } from '../shared/commerceD1Maintenance.ts';
-import { COMMERCE_STORAGE_CONTROLS, type CommerceStorageControl } from '../shared/commerceStateControl.ts';
+import { COMMERCE_STORAGE_CONTROLS } from '../shared/commerceStateControl.ts';
 import {
   initializeInventoryDrop, inventoryDropConfigs, readInventoryDrop, requireInitialInventory, requireInventoryConfig,
   type InventoryDropConfig,
@@ -36,10 +36,12 @@ export function parseBootstrapCommerceArgs(argv: string[]): Options {
 }
 
 function requireEmptyPaused(query: Dependencies['query'], expectedRevision: number) {
-  const rows = query(`SELECT authority_state, paused_at_ms, revision, documents_revision, dude_inventory_mode
-    FROM commerce_authority_control WHERE singleton = 1`);
+  const rows = query(`SELECT authority.authority_state, authority.paused_at_ms, authority.revision,
+      authority.documents_revision, authority.dude_inventory_mode
+    FROM commerce_authority_control AS authority JOIN commerce_runtime_authority USING (singleton)`);
   const row = rows[0];
-  if (rows.length !== 1 || row.authority_state !== 'paused' || row.paused_at_ms === null || row.revision !== expectedRevision) {
+  if (rows.length !== 1) throw new Error('Bootstrap requires ready Commerce storage.');
+  if (row.authority_state !== 'paused' || row.paused_at_ms === null || row.revision !== expectedRevision) {
     throw new Error('Bootstrap requires the expected authority revision and a completed Commerce pause/drain.');
   }
   if (row.documents_revision !== 0 || !['legacy', 'rows'].includes(String(row.dude_inventory_mode))) {
@@ -48,21 +50,6 @@ function requireEmptyPaused(query: Dependencies['query'], expectedRevision: numb
   const counts = query(EMPTY_TABLES.map((table) => `SELECT '${table}' AS table_name, COUNT(*) AS count FROM ${table}`).join(' UNION ALL '));
   if (counts.length !== EMPTY_TABLES.length || counts.some((item) => item.count !== 0)) {
     throw new Error('Bootstrap refuses business data, revision tombstones, unfinished maintenance, or state rows.');
-  }
-  return row;
-}
-
-function readControl(query: Dependencies['query'], table: CommerceStorageControl) {
-  const rows = query(`SELECT * FROM ${table} WHERE singleton = 1`);
-  const row = rows[0];
-  if (rows.length !== 1 || !['legacy', 'table'].includes(String(row.storage_mode)) ||
-    !['idle', 'preparing', 'ready'].includes(String(row.preparation_state)) ||
-    (row.preparation_state === 'idle' && (row.source_documents_revision !== null || row.prepared_at_ms !== null)) ||
-    (row.preparation_state !== 'idle' && row.source_documents_revision !== 0) ||
-    (row.preparation_state === 'preparing' && row.prepared_at_ms !== null) ||
-    (row.preparation_state === 'ready' && (typeof row.prepared_at_ms !== 'number' || !Number.isSafeInteger(row.prepared_at_ms) || row.prepared_at_ms < 0)) ||
-    (row.storage_mode === 'table' && row.preparation_state !== 'ready')) {
-    throw new Error(`Unexpected bootstrap state in ${table}.`);
   }
   return row;
 }
@@ -88,7 +75,6 @@ export async function runBootstrapCommerce(argv: string[], overrides: Partial<De
       requireInventoryConfig(row, config);
       await requireInitialInventory(query, config, row.ready === 1);
     }
-    for (const table of COMMERCE_STORAGE_CONTROLS) readControl(query, table);
     const guard = `EXISTS (SELECT 1 FROM commerce_authority_control AS authority
       JOIN commerce_authority_control_lease AS lease ON lease.singleton = authority.singleton
       WHERE authority.singleton = 1 AND authority.authority_state = 'paused' AND authority.paused_at_ms IS NOT NULL
@@ -107,25 +93,6 @@ export async function runBootstrapCommerce(argv: string[], overrides: Partial<De
         if (requireEmptyPaused(query, options.expectedRevision).dude_inventory_mode !== 'rows') throw error;
       }
     }
-    for (const table of COMMERCE_STORAGE_CONTROLS) {
-      for (;;) {
-        await renew();
-        const current = readControl(query, table);
-        if (current.storage_mode === 'table') break;
-        const next = current.preparation_state === 'idle' ? 'preparing' : current.preparation_state === 'preparing' ? 'ready' : 'table';
-        const update = next === 'preparing'
-          ? "preparation_state = 'preparing', source_documents_revision = 0, prepared_at_ms = NULL"
-          : next === 'ready' ? `preparation_state = 'ready', prepared_at_ms = ${COMMERCE_D1_NOW_MS_SQL}` : "storage_mode = 'table'";
-        try {
-          const rows = query(`UPDATE ${table} SET ${update} WHERE singleton = 1 AND storage_mode = 'legacy'
-            AND preparation_state = ${sqlString(String(current.preparation_state))} AND ${guard} RETURNING singleton`);
-          if (rows.length !== 1) throw new Error(`${table} initialization was not confirmed.`);
-        } catch (error) {
-          const observed = readControl(query, table);
-          if (next === 'table' ? observed.storage_mode !== 'table' : observed.preparation_state !== next) throw error;
-        }
-      }
-    }
     const finalAuthority = requireEmptyPaused(query, options.expectedRevision);
     for (const config of configs) {
       const row = await readInventoryDrop(query, config.dropId);
@@ -135,7 +102,7 @@ export async function runBootstrapCommerce(argv: string[], overrides: Partial<De
     }
     return { authorityState: finalAuthority.authority_state, authorityRevision: finalAuthority.revision,
       inventoryMode: finalAuthority.dude_inventory_mode, inventoryDrops: configs.length,
-      controls: Object.fromEntries(COMMERCE_STORAGE_CONTROLS.map((table) => [table, readControl(query, table).storage_mode])),
+      controls: Object.fromEntries(COMMERCE_STORAGE_CONTROLS.map(table => [table, 'table'])),
     };
   });
 }

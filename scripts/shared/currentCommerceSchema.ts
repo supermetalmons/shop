@@ -21,7 +21,7 @@ const SCHEMA_QUERIES = {
     ORDER BY name`,
   tables: `SELECT name, strict
     FROM pragma_table_list
-    WHERE schema = 'main' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+    WHERE schema = 'main' AND type <> 'view' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
       AND name <> 'd1_migrations'
     ORDER BY name`,
 };
@@ -113,9 +113,19 @@ export function checkCommerceDeploymentSchema(queryBatch: D1MaintenanceQueryBatc
     const cards = checkpoint.preorderCardIds;
     const queries: Record<string, string> = { migrations };
     if (cards) queries.preorderCards = commercePreorderCardsSql(cards);
+    if (applied === '0062_delivery_recovery_inputs.sql') {
+      queries.wipe = 'SELECT EXISTS (SELECT 1 FROM commerce_wipe_guards) AS pending';
+    }
     const confirmed = queryBatch(queries);
     if (!isDeepStrictEqual(confirmed.migrations, rows.migrations)) fail('Commerce migration history changed during preflight.');
     if (cards) validateCommercePreorderCards(confirmed.preorderCards, cards);
+    if (queries.wipe) {
+      const pending = confirmed.wipe?.length === 1 ? confirmed.wipe[0].pending : undefined;
+      if (pending === 1) {
+        fail('Keep Commerce paused. Resume wipe-drop with the original 0062 tooling before applying 0063. See scripts/docs/commerce_operations.md#resume-a-wipe-before-0063.');
+      }
+      if (pending !== 0) fail('Could not verify Commerce wipe state.');
+    }
     return null;
   }
   return auditTarget(manifest, rows.migrations);

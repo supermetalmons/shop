@@ -69,13 +69,13 @@ test('notification validation stops at its captured final key during concurrent 
   assert.equal(result.groups[0].count, 27);
 });
 
-test('uninitialized status reports readiness without importing any historical data', async (t) => {
+test('fresh notification storage is ready and empty before inventory bootstrap', async (t) => {
   const database = createCurrentCommerceDatabase(t);
   const query = commerceTestQuery(database);
   const result = await runNotificationOutboxControl(['status'], { query: (sql) => { assert.match(sql, /^SELECT/); return query(sql); } });
-  assert.equal(result.mode, 'legacy');
-  assert.equal(result.preparation, 'idle');
-  assert.match(result.validationError || '', /not initialized/);
+  assert.equal(result.mode, 'table');
+  assert.equal(result.preparation, 'ready');
+  assert.equal(result.validationError, null);
   assert.deepEqual(result.groups, []);
 });
 

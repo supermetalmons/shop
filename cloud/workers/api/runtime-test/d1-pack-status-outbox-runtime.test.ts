@@ -1,4 +1,4 @@
-import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
+import { activateHistoricalStorage, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -60,12 +60,7 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
     assert.equal((await db.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first<{ name: string }>())!.name,
       '0028_preorder_card_range_1413.sql');
     await db.batch([lease(db), drained(db),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing' WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET preparation_state = 'ready', source_documents_revision = 0, prepared_at_ms = 0 WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_notification_outbox_control SET storage_mode = 'table' WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_stripe_checkout_state_control SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1"),
-      db.prepare("UPDATE commerce_stripe_checkout_state_control SET storage_mode = 'table' WHERE singleton = 1"),
+      ...activateHistoricalStorage(db, ['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control']),
       ...resume(db),
     ]);
     const key = commerceKeys.deliveryOrder('runtime', 'legacy');
@@ -93,22 +88,11 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
         source_documents_revision = (SELECT documents_revision FROM commerce_authority_control WHERE singleton = 1)`),
       deliveryRecoveryWriteStatement(db, createDeliveryRecoveryRecord({
         parentPath: key.path, receiptRecoveryJson: null, nowMs: 0, generation: crypto.randomUUID(),
-      }), true),
+      }), null),
       db.prepare("UPDATE commerce_delivery_recovery_control SET preparation_state = 'ready', prepared_at_ms = 0"),
       db.prepare("UPDATE commerce_delivery_recovery_control SET storage_mode = 'table'"),
       ...resume(db),
     ]);
-
-    const rollbackKey = commerceKeys.deliveryOrder('runtime', 'rollback');
-    const beforeRollback = await db.prepare('SELECT documents_revision FROM commerce_authority_control').first();
-    await assert.rejects(repository.run(100, async (unit) => {
-      await unit.create(rollbackKey, { status: 'ready_to_ship' });
-      unit.enqueuePackStatusProjection({ parentPath: rollbackKey.path, dropId: 'runtime' });
-    }), { code: 'unavailable' });
-    assert.equal(await repository.get(rollbackKey), null);
-    assert.equal(await db.prepare('SELECT parent_path FROM commerce_pack_status_outbox WHERE parent_path = ?').bind(rollbackKey.path).first(), null);
-    assert.deepEqual(await db.prepare('SELECT documents_revision FROM commerce_authority_control').first(), beforeRollback);
-    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM commerce_commit_guards').first<{ count: number }>())!.count, 0);
 
     await db.batch([...pause(db), db.prepare(`UPDATE commerce_pack_status_outbox_control SET preparation_state = 'preparing',
       source_documents_revision = (SELECT documents_revision FROM commerce_authority_control WHERE singleton = 1)`)]);
@@ -121,10 +105,36 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
     await packStatusOutboxInsertStatement(db, imported).run();
     await db.prepare("UPDATE commerce_pack_status_outbox_control SET preparation_state = 'ready', prepared_at_ms = 0").run();
     await db.prepare("UPDATE commerce_pack_status_outbox_control SET storage_mode = 'table'").run();
-    await db.batch(resume(db));
+    await db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1').run();
+    migrations.stageThrough();
+    await worker.applyD1Migrations('COMMERCE_DB');
+    await db.batch([lease(db), ...resume(db)]);
     assert.deepEqual(await repository.packStatusOutbox.get(key.path), imported);
     await assert.rejects(repository.run(50, (unit) => unit.update(key, { packStatusProjectionFailureCount: 1 })),
       /legacy pack-status projection writes are disabled/);
+
+    const rollbackKey = commerceKeys.deliveryOrder('runtime', 'rollback');
+    const beforeRollback = await db.prepare('SELECT documents_revision FROM commerce_authority_control').first();
+    await db.prepare(`CREATE TRIGGER reject_pack_enqueue AFTER INSERT ON commerce_pack_status_outbox
+      WHEN EXISTS (SELECT 1 FROM commerce_documents AS document
+        JOIN commerce_delivery_recovery AS recovery ON recovery.parent_path = document.document_path
+        WHERE document.document_path = NEW.parent_path AND document.status = 'ready_to_ship')
+      BEGIN SELECT RAISE(ABORT, 'injected failure after pack enqueue'); END`).run();
+    try {
+      await assert.rejects(repository.run(100, async unit => {
+        await unit.create(rollbackKey, { owner: 'rollback-owner', status: 'ready_to_ship' });
+        unit.enqueuePackStatusProjection({ parentPath: rollbackKey.path, dropId: 'runtime' });
+      }), /injected failure after pack enqueue/);
+    } finally {
+      await db.prepare('DROP TRIGGER reject_pack_enqueue').run();
+    }
+    assert.equal(await repository.get(rollbackKey), null);
+    assert.equal(await repository.packStatusOutbox.get(rollbackKey.path), null);
+    assert.equal(await db.prepare('SELECT 1 FROM commerce_delivery_recovery WHERE parent_path = ?').bind(rollbackKey.path).first(), null);
+    assert.equal(await db.prepare('SELECT 1 FROM commerce_document_path_revisions WHERE document_path = ?').bind(rollbackKey.path).first(), null);
+    assert.equal(await db.prepare("SELECT 1 FROM commerce_delivery_owner_revisions WHERE owner = 'rollback-owner'").first(), null);
+    assert.deepEqual(await db.prepare('SELECT documents_revision FROM commerce_authority_control').first(), beforeRollback);
+    assert.equal(await db.prepare('SELECT 1 FROM commerce_commit_guards').first(), null);
 
     const parentBeforeRetry = await db.prepare('SELECT document_json, version, update_time FROM commerce_documents WHERE document_path = ?').bind(key.path).first();
     const revisionBeforeRetry = await db.prepare('SELECT documents_revision FROM commerce_authority_control').first();

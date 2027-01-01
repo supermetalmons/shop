@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { deliveryOrderOwnersQuery, fulfillmentFigureInputsQuery } from '../src/commerceQueries.ts';
 import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.ts';
@@ -21,6 +20,7 @@ import { d1RetryCount } from '../src/commerceRepositorySupport.ts';
 import {
   type CommerceD1BatchObservation,
   type CommerceD1CallObservation,
+  applyCommerceMigrationsFrom,
   createCommerceD1Harness,
   seedCommerceDocument,
   seedCommerceDocuments,
@@ -84,18 +84,16 @@ function assertAuthoritativeReadBatch(observation: CommerceD1BatchObservation): 
   const dataSql = observation.statements[1].sql.replace(/\s+/g, ' ');
   assert.match(
     authoritySql,
-    /FROM commerce_authority_control WHERE singleton = 1/,
+    /FROM commerce_runtime_authority WHERE singleton = 1/,
   );
-  if (/FROM commerce_pack_status_outbox /.test(dataSql)) {
-    assert.match(authoritySql, /SELECT storage_mode FROM commerce_pack_status_outbox_control/);
-    return;
-  }
+  assert.doesNotMatch(authoritySql + dataSql, /storage_mode/);
+  if (/FROM commerce_pack_status_outbox /.test(dataSql)) return;
   assert.match(dataSql, /(?:FROM|JOIN) commerce_documents/);
   if (/INDEXED BY commerce_(?:documents_drop_processed|delivery_orders_visibility)_cursor/.test(dataSql)) {
     assert.match(dataSql, /LIMIT CASE WHEN EXISTS \(SELECT 1 FROM commerce_authority_control WHERE singleton = 1 AND authority_state = 'd1'\) THEN \? ELSE 0 END/);
   } else if (/INDEXED BY commerce_(?:stripe_checkouts_manual_review|delivery_orders_shipment)_cursor/.test(dataSql)) {
     assert.match(dataSql, /EXISTS \(SELECT 1 FROM commerce_authority_control WHERE singleton = 1 AND authority_state = 'd1'\)/);
-  } else if (dataSql.includes('recovery_state_json')) {
+  } else if (dataSql.includes('recovery_state_json') || dataSql.includes('FROM commerce_notification_outbox')) {
     assert.match(dataSql, /EXISTS \(SELECT 1 FROM commerce_authority_control AS authority/);
   } else {
     assert.match(dataSql, /FROM commerce_authority_control AS authority CROSS JOIN/);
@@ -107,7 +105,7 @@ function assertAuthoritativeReadBatch(observation: CommerceD1BatchObservation): 
 function transactionalReadStatements(observation: CommerceD1BatchObservation, withAuthority: boolean) {
   assert.equal(observation.statements.length, withAuthority ? 3 : 2);
   if (withAuthority) {
-    assert.match(observation.statements[0].sql, /FROM commerce_authority_control WHERE singleton = 1/);
+    assert.match(observation.statements[0].sql, /FROM commerce_runtime_authority WHERE singleton = 1/);
   }
   return observation.statements.slice(withAuthority ? 1 : 0);
 }
@@ -142,7 +140,7 @@ function assertReadOnlyRevalidationBatch(observation: CommerceD1BatchObservation
   assert.equal(observation.statements.length, 3);
   assert.match(
     observation.statements[0].sql.replace(/\s+/g, ' '),
-    /FROM commerce_authority_control WHERE singleton = 1/,
+    /FROM commerce_runtime_authority WHERE singleton = 1/,
   );
   assert.match(observation.statements[1].sql, /json_each\(\?\)/);
   assert.match(observation.statements[1].sql, /commerce_delivery_owner_revisions/);
@@ -562,20 +560,21 @@ test('shipment pages filter owner, kind, source, and status across drops', async
 
 test('Stripe operation lookups use the full index as a drop grows after migration 0054', async (context) => {
   const statements: string[] = [];
-  const { database, db } = createCommerceD1Harness({
+  const harness = createCommerceD1Harness({
     documentPartialIndexesMigration: false,
     observeStatement: ({ sql }) => statements.push(sql),
   });
+  const { database, db } = harness;
   context.after(() => database.close());
-  const repository = new D1CommerceRepository(db);
-  await repository.run(100, async (unit) => {
-    for (let i = 0; i < 2; i++) await unit.create(commerceKeys.claimCode(`CODE${i}`), { status: 'unused' });
-    for (let i = 0; i < 8; i++) {
-      await unit.create(commerceKeys.stripeCheckout('drop', `cs_test_old_${i}`), { status: 'created', owner: 'legacy' });
-    }
-  });
+  seedCommerceDocuments(harness, [
+    ...Array.from({ length: 2 }, (_, i) => ({ key: commerceKeys.claimCode(`CODE${i}`), data: { status: 'unused' } })),
+    ...Array.from({ length: 8 }, (_, i) => ({
+      key: commerceKeys.stripeCheckout('drop', `cs_test_old_${i}`), data: { status: 'created', owner: 'legacy' },
+    })),
+  ]);
   database.exec('ANALYZE commerce_documents');
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0054_commerce_document_partial_indexes.sql', 'utf8'));
+  applyCommerceMigrationsFrom(database, 54);
+  const repository = new D1CommerceRepository(db);
   const operations = Array.from({ length: 20 }, () => crypto.randomUUID());
   await repository.run(200, async (unit) => {
     for (const [i, operationId] of operations.entries()) {
@@ -2510,55 +2509,61 @@ test('standalone read preparation and batch failures log once and preserve the D
   }
 });
 
-test('guarded read policies reject missing store modes before returning results', async (context) => {
-  const cases: Array<{
-    name: string;
-    read: (repository: D1CommerceRepository) => Promise<unknown>;
-    guardIndex: number;
-    column: string;
-    message: string;
-  }> = [
-    { name: 'Stripe checkout', read: (repository) => repository.get(commerceKeys.stripeCheckout('drop', 'session')),
-      guardIndex: 0, column: 'checkout_state_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
-    { name: 'mixed batch with Stripe checkout', read: (repository) => repository.getMany([
-      commerceKeys.deliveryOrder('drop', '1'), commerceKeys.stripeCheckout('drop', 'session'),
-    ]), guardIndex: 0, column: 'checkout_state_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
-    { name: 'delivery recovery', read: (repository) => repository.getRecoverySnapshot(commerceKeys.deliveryOrder('drop', '1')),
-      guardIndex: 0, column: 'recovery_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
-    { name: 'ready recovery state', read: (repository) => repository.queryDeliveryRecoveryPage({ owner: 'owner', phase: 'ready', limit: 1 }),
-      guardIndex: 0, column: 'recovery_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
-    { name: 'ready recovery notifications', read: (repository) => repository.queryDeliveryRecoveryPage({ owner: 'owner', phase: 'ready', limit: 1 }),
-      guardIndex: 2, column: 'storage_mode', message: 'Notification outbox is unavailable.' },
-    { name: 'ready notifications', read: (repository) => repository.queryDueReadyNotifications({ dueAtMs: 1, limit: 1 }),
-      guardIndex: 0, column: 'storage_mode', message: 'Notification outbox is unavailable.' },
-    { name: 'Stripe notification checkout', read: (repository) => repository.queryDueStripeTerminalNotifications(1),
-      guardIndex: 0, column: 'checkout_state_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
-    { name: 'Stripe notification outbox', read: (repository) => repository.queryDueStripeTerminalNotifications(1),
-      guardIndex: 0, column: 'storage_mode', message: 'Notification outbox is unavailable.' },
+test('every store requires a valid runtime authority before returning results', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const log = context.mock.method(console, 'error', () => {});
+  const repository = new D1CommerceRepository(harness.db);
+  const key = commerceKeys.deliveryOrder('drop', '1');
+  const checkout = commerceKeys.stripeCheckout('drop', 'session');
+  const reads = [
+    () => repository.get(checkout),
+    () => repository.getMany([key, checkout]),
+    () => repository.getRecoverySnapshot(key),
+    () => repository.queryDeliveryRecoveryPage({ owner: 'owner', phase: 'ready', limit: 1 }),
+    () => repository.queryDueReadyNotifications({ dueAtMs: 1, limit: 1 }),
+    () => repository.queryDueStripeTerminalNotifications(1),
+    () => repository.packStatusOutbox.get(key.path),
+    () => repository.notificationOutbox.get(key.path, 'shipped'),
+    () => repository.run(1, unit => unit.get(checkout)),
   ];
-  for (const entry of cases) {
-    for (const mode of [undefined, 'legacy']) {
-      await context.test(`${entry.name}: ${String(mode)}`, async (context) => {
-        const log = context.mock.method(console, 'error', () => {});
-        const harness = createCommerceD1Harness();
-        context.after(() => harness.database.close());
-        const batch = harness.db.batch.bind(harness.db);
-        context.mock.method(harness.db, 'batch', async (statements: D1PreparedStatement[]) => {
-          const results = await batch<Record<string, unknown>>(statements);
-          results[entry.guardIndex].results[0][entry.column] = mode;
-          return results;
-        });
-        await assert.rejects(entry.read(new D1CommerceRepository(harness.db)), (error: unknown) => {
-          assert.ok(error instanceof CommerceRepositoryError);
-          assert.equal(error.code, 'unavailable');
-          assert.equal(error.message, entry.message);
-          assert.equal(error.cause, undefined);
-          return true;
-        });
-        assert.equal(log.mock.callCount(), 0);
-      });
-    }
+  const batch = harness.db.batch.bind(harness.db);
+  let invalid: string | undefined;
+  context.mock.method(harness.db, 'batch', async (statements: D1PreparedStatement[]) => {
+    const results = await batch<Record<string, unknown>>(statements);
+    results[0].results[0].authority_state = invalid;
+    return results;
+  });
+  for (invalid of [undefined, 'invalid', 'paused']) {
+    for (const read of reads) await assert.rejects(read(), isUnavailableCommerceError);
   }
+  assert.equal(log.mock.callCount(), 0);
+});
+
+test('a missing storage control blocks both outbox updates before they commit', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const key = commerceKeys.deliveryOrder('card_nft_2', '1');
+  await repository.run(1, async unit => {
+    await unit.create(key, { status: 'ready_to_ship' });
+    unit.enqueuePackStatusProjection({ parentPath: key.path, dropId: key.dropId! });
+  });
+  seedQueryNotification(harness, key);
+  const pack = await repository.packStatusOutbox.get(key.path);
+  const notification = await repository.notificationOutbox.get(key.path, 'ready');
+  assert.ok(pack && notification);
+  harness.database.exec('DROP TRIGGER commerce_stripe_checkout_control_delete_guard; DELETE FROM commerce_stripe_checkout_state_control');
+  await assert.rejects(repository.packStatusOutbox.compareAndSet({
+    expected: pack, nowMs: 2,
+    changes: { state: 'pending', failureCount: 1, nextAttemptAtMs: 10,
+      completedAtMs: null, failedAtMs: null, lastErrorCode: 'd1-write-failed' },
+  }), isUnavailableCommerceError);
+  await assert.rejects(repository.notificationOutbox.compareAndSet({
+    expected: notification, changes: { nextAttemptAtMs: 10 }, nowMs: 2,
+  }), isUnavailableCommerceError);
+  assert.equal(harness.database.prepare('SELECT revision FROM commerce_pack_status_outbox').get()?.revision, pack.revision);
+  assert.equal(harness.database.prepare('SELECT revision FROM commerce_notification_outbox').get()?.revision, notification.revision);
 });
 
 test('guarded reads preserve authority metadata policies and do not classify malformed results as execution failures', async (context) => {

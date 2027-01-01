@@ -173,10 +173,6 @@ export function readPackStatusCommerceSnapshot(
     deliveryOrders: loadCommerceDocuments(dropId, 'delivery_order', query),
     packStatusOutboxes: [],
   };
-  const controls = query('SELECT storage_mode FROM commerce_pack_status_outbox_control WHERE singleton = 1');
-  if (controls.length !== 1 || controls[0].storage_mode !== 'table') {
-    fail('Pack-status outbox control requires active table storage.');
-  }
   snapshot.packStatusOutboxes = query(`SELECT * FROM commerce_pack_status_outbox
     WHERE drop_id = ${sqlString(dropId)} ORDER BY parent_path`).map(parsePackStatusOutboxRow);
   requirePackStatusOutboxParents(snapshot);

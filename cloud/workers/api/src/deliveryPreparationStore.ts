@@ -125,7 +125,10 @@ async function reconcilePreparedDeliveryOrder(
   if (key.path !== input.path) return null;
   const snapshot = await commerceRepository(context).getRecoverySnapshot(key);
   if (!snapshot || snapshot.state.revision !== 1 || snapshot.state.leaseId !== null ||
-    snapshot.state.receiptRecoveryJson !== JSON.stringify({ preparedProbeCount: 0, nextPreparedProbeAt: input.nextPreparedProbeAtMs })) return null;
+    snapshot.state.preparedProbeCount !== 0 || snapshot.state.preparedExplicitAtMs !== input.nextPreparedProbeAtMs ||
+    snapshot.state.leaseExpiresAtMs !== null || snapshot.state.attemptCount !== null || snapshot.state.lastAttemptAtMs !== null ||
+    snapshot.state.journalPatchJson !== null || (snapshot.state.receiptRecoveryJson !== null &&
+      snapshot.state.receiptRecoveryJson !== JSON.stringify({ preparedProbeCount: 0, nextPreparedProbeAt: input.nextPreparedProbeAtMs }))) return null;
   const decoded = snapshot.order.data;
   if (
     !decoded ||

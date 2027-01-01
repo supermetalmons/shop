@@ -52,7 +52,7 @@ test('checkout summary counts source records without fetching state pages or ass
   assert.deepEqual(validated, await runStripeCheckoutStateControl(['status'], { query }));
 });
 
-test('checkout status reports uninitialized storage without migrating it', async (context) => {
+test('fresh checkout status reports ready storage before inventory bootstrap', async (context) => {
   const database = createCurrentCommerceDatabase(context);
   const query = commerceTestQuery(database);
   const before = query('SELECT * FROM commerce_stripe_checkout_state_control');
@@ -60,9 +60,9 @@ test('checkout status reports uninitialized storage without migrating it', async
     assert.match(sql, /^SELECT/);
     return query(sql);
   } });
-  assert.equal(status.mode, 'legacy');
-  assert.equal(status.preparation, 'idle');
-  assert.match(status.validationError!, /not initialized/);
+  assert.equal(status.mode, 'table');
+  assert.equal(status.preparation, 'ready');
+  assert.equal(status.validationError, null);
   assert.deepEqual(query('SELECT * FROM commerce_stripe_checkout_state_control'), before);
 });
 
@@ -180,9 +180,9 @@ test('maintenance hydration retains source filtering, ordering, limits, and nonc
     { status: 'unused' });
 });
 
-test('maintenance reads require current tables and active modes even when their result is empty', (context) => {
+test('maintenance reads require current tables and valid runtime authority even when their result is empty', (context) => {
   const initial = createCurrentCommerceDatabase(context);
-  assert.throws(() => queryRemoteCommerceDocuments(sourceSql, commerceTestQuery(initial)), /requires active checkout/);
+  assert.deepEqual(queryRemoteCommerceDocuments(sourceSql, commerceTestQuery(initial)), []);
   for (const table of ['commerce_stripe_checkout_state_control', 'commerce_stripe_checkout_state']) {
     const harness = currentHarness(context);
     const query = commerceTestQuery(harness.database);
@@ -192,8 +192,8 @@ test('maintenance reads require current tables and active modes even when their 
   }
   const harness = currentHarness(context);
   const query = commerceTestQuery(harness.database);
-  for (const changes of [{ checkout_state_mode: 'legacy' }, { recovery_state_mode: null }]) {
-    assert.throws(() => queryRemoteCommerceDocuments(sourceSql, (sql) => query(sql).map((row) => ({ ...row, ...changes }))),
-      /requires active checkout/);
+  for (const invalid of [[], [{ authority_state: 'invalid' }], [{ authority_state: 'paused' }, { authority_state: 'd1' }]]) {
+    assert.throws(() => queryRemoteCommerceDocuments(sourceSql, sql =>
+      sql.includes('FROM commerce_runtime_authority') ? invalid : query(sql)), /requires a valid runtime authority/);
   }
 });

@@ -19,7 +19,9 @@ import {
   commerceKeys,
 } from '../src/commerceRepository.js';
 import {
+  applyCommerceMigrationsFrom,
   availableCommerceDudeIds,
+  seedCommerceDocuments,
   createCommerceD1Harness,
   initializeCommerceInventory,
 } from './commerceD1Harness.js';
@@ -73,11 +75,15 @@ test('partial indexes keep figures out of unrelated indexes and preserve box cla
       dudeIds: [dudeId], ...(boxAssetId === args.boxAssetId && { irlClaimCode: 'CLAIM' }),
     });
   });
-  await writeBox(args.boxAssetId, 1);
+  seedCommerceDocuments(harness, [
+    { key: commerceKeys.dudeAssignment(args.dropId, '1'), data: { boxAssetId: args.boxAssetId, dudeId: 1, inventoryGeneration } },
+    { key: box, data: { dudeIds: [1], irlClaimCode: 'CLAIM' } },
+  ]);
   const rows = () => database.prepare('SELECT * FROM commerce_documents ORDER BY document_path').all();
   const before = rows();
   database.exec(readFileSync('cloud/workers/api/commerce-migrations/0054_commerce_document_partial_indexes.sql', 'utf8'));
   assert.deepEqual(rows(), before);
+  applyCommerceMigrationsFrom(database, 55);
   await writeBox('second-box', 2);
   database.exec('ANALYZE commerce_documents');
   const indexes = database.prepare(`SELECT idx, CAST(stat AS INTEGER) AS entries FROM sqlite_stat1

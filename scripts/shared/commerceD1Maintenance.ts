@@ -1,4 +1,4 @@
-import { DELIVERY_RECOVERY_FIELD_COLUMNS, parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
+import { DELIVERY_RECOVERY_FIELD_COLUMNS, deliveryRecoveryPayload, parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
 import { createD1MaintenanceRunner, type D1MaintenanceQueryBatch } from './d1MaintenanceRunner.ts';
 import { parseCommerceDocumentPath, type CommerceDocumentIdentity } from '../../shared/commerceDocumentPath.ts';
 import { hydrateStripeCheckoutState, parseStripeCheckoutStateRow, STRIPE_CHECKOUT_STATE_FIELD_COLUMNS } from '../../shared/stripeCheckoutState.ts';
@@ -228,18 +228,14 @@ export function queryRemoteCommerceDocuments(
   sql: string,
   query: typeof queryRemoteCommerceD1 = queryRemoteCommerceD1,
 ): CommerceD1Document[] {
-  const controls = query(`SELECT
-    (SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1) AS checkout_state_mode,
-    (SELECT storage_mode FROM commerce_delivery_recovery_control WHERE singleton = 1) AS recovery_state_mode`);
-  if (controls.length !== 1 || controls[0].checkout_state_mode !== 'table' || controls[0].recovery_state_mode !== 'table') {
-    return fail('Commerce maintenance requires active checkout and delivery recovery table storage.');
+  const authority = query('SELECT authority_state FROM commerce_runtime_authority WHERE singleton = 1');
+  if (authority.length !== 1 || (authority[0].authority_state !== 'd1' && authority[0].authority_state !== 'paused')) {
+    return fail('Commerce maintenance requires a valid runtime authority.');
   }
   const checkoutColumns = ['document_path', 'document_version', ...Object.values(STRIPE_CHECKOUT_STATE_FIELD_COLUMNS)];
   const recoveryColumns = Object.values(DELIVERY_RECOVERY_FIELD_COLUMNS).filter((column) => column !== 'receipt_recovery_json');
   const snapshot = query(`SELECT snapshot.document_path, snapshot.document_kind, snapshot.drop_id, snapshot.document_id,
       snapshot.version, snapshot.create_time, snapshot.update_time, snapshot.document_json,
-      (SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1) AS checkout_state_mode,
-      (SELECT storage_mode FROM commerce_delivery_recovery_control WHERE singleton = 1) AS recovery_state_mode,
       CASE WHEN snapshot.document_kind = 'stripe_checkout' THEN (
         SELECT json_object(${checkoutColumns.map((column) => `'${column}', checkout.${column}`).join(', ')})
         FROM commerce_stripe_checkout_state AS checkout WHERE checkout.document_path = snapshot.document_path
@@ -255,19 +251,18 @@ export function queryRemoteCommerceDocuments(
   return snapshot.map((row) => {
     const document = parseCommerceD1DocumentRow(row);
     if (document.kind === 'delivery_order') {
-      if (row.recovery_state_mode !== 'table') return fail('Delivery recovery state control is invalid.');
       if (typeof row.recovery_state_json !== 'string') return fail(`Delivery recovery state is missing: ${document.path}.`);
       const state = parseDeliveryRecoveryRow({
         ...JSON.parse(row.recovery_state_json), receipt_recovery_json: row.recovery_payload_json,
       });
       if (state.parentPath !== document.path) return fail(`Delivery recovery state parent is invalid: ${document.path}.`);
       const data = { ...document.data };
-      delete data.receiptRecovery;
-      if (state.receiptRecoveryJson !== null) data.receiptRecovery = JSON.parse(state.receiptRecoveryJson);
+      const recovery = deliveryRecoveryPayload(state);
+      if (recovery === undefined) delete data.receiptRecovery;
+      else data.receiptRecovery = recovery;
       return { ...document, data };
     }
     if (document.kind !== 'stripe_checkout') return document;
-    if (row.checkout_state_mode !== 'table') return fail('Stripe checkout state control is invalid.');
     if (typeof row.checkout_state_json !== 'string') return fail(`Stripe checkout state is missing or stale: ${document.path}.`);
     const state = parseStripeCheckoutStateRow(JSON.parse(row.checkout_state_json));
     if (state.documentPath !== document.path || state.documentVersion !== document.version) {

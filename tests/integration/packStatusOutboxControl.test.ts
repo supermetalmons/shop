@@ -45,13 +45,13 @@ test('pack-status summary skips row validation while explicit validation preserv
   assert.deepEqual(validated, await runPackStatusOutboxControl(['status'], { query }));
 });
 
-test('uninitialized pack-status reports readiness and never imports markers', async (t) => {
+test('fresh pack-status storage is ready and empty before inventory bootstrap', async (t) => {
   const database = createCurrentCommerceDatabase(t);
   const query = commerceTestQuery(database);
   const result = await runPackStatusOutboxControl(['status'], { query: (sql) => { assert.match(sql, /^SELECT/); return query(sql); } });
-  assert.equal(result.mode, 'legacy');
-  assert.equal(result.preparation, 'idle');
-  assert.match(result.validationError || '', /not initialized/);
+  assert.equal(result.mode, 'table');
+  assert.equal(result.preparation, 'ready');
+  assert.equal(result.validationError, null);
   assert.deepEqual(result.groups, []);
 });
 

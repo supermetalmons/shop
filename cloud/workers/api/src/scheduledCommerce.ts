@@ -27,11 +27,8 @@ export async function idleCommerceJobs(
   let row: Record<string, unknown> | null;
   try {
     row = await db.prepare(`SELECT authority_state, revision, documents_revision,
-      (SELECT storage_mode FROM commerce_stripe_checkout_state_control WHERE singleton = 1) AS checkout_mode,
-      (SELECT storage_mode FROM commerce_notification_outbox_control WHERE singleton = 1) AS notification_mode,
-      (SELECT storage_mode FROM commerce_pack_status_outbox_control WHERE singleton = 1) AS pack_mode,
       ${flags.join(',\n      ')}
-      FROM commerce_authority_control WHERE singleton = 1`)
+      FROM commerce_runtime_authority WHERE singleton = 1`)
       .bind(...probes.flatMap(([, ...queries]) => queries.flatMap(query => query.bindings)))
       .first<Record<string, unknown>>();
   } catch (error) {
@@ -46,9 +43,8 @@ export async function idleCommerceJobs(
   signal.throwIfAborted();
   if (parseAuthorityControl(row).state === 'paused') return 'paused';
   const idle = new Set<ScheduledJob>();
-  if (row?.checkout_mode !== 'table' || row.notification_mode !== 'table' || row.pack_mode !== 'table') return idle;
   for (const [job] of probes) {
-    if (row[job] === 0) idle.add(job);
+    if (row?.[job] === 0) idle.add(job);
   }
   return idle;
 }

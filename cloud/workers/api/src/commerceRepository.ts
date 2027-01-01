@@ -8,7 +8,6 @@ import { loadCommerceInventoryDraw, loadCommerceInventorySnapshot, type Commerce
 import { executeGuardedCommerceRead } from './commerceGuardedRead.js';
 import type { ReconciliationPage } from './reconciliationPass.js';
 import {
-  deliveryRecoveryAuthorityStatement, requireDeliveryRecoveryAuthority,
   recoverySnapshotColumns, parseRecoverySnapshot, type RecoverySnapshot,
 } from './deliveryRecoveryPersistence.js';
 import {
@@ -60,10 +59,8 @@ import {
   type ShipmentPresenceResponse,
 } from '../../../../shared/shipmentHistory.js';
 import {
-  authorityStatement,
   deliveryOwner,
   isObject,
-  parseAuthorityControl,
   positiveQueryLimit,
   reportInefficientQuery,
   unavailableCommerce,
@@ -72,9 +69,7 @@ import {
 import { StripeCheckoutRepository } from './stripeCheckout/repository.js';
 import { CommerceUnitOfWork } from './commerceUnitOfWork.js';
 import { PackStatusOutboxRepository } from './packStatusOutboxRepository.js';
-import {
-  NotificationOutboxRepository, notificationOutboxAuthorityStatement, requireNotificationOutboxAuthority,
-} from './notificationOutboxRepository.js';
+import { NotificationOutboxRepository } from './notificationOutboxRepository.js';
 import {
   isFulfillmentManualReviewCursor,
   MAX_MANUAL_REVIEW_LIMIT,
@@ -99,7 +94,7 @@ function validFulfillmentDrops(dropIds: readonly string[]) {
 export class D1CommerceRepository {
   readonly stripeCheckouts = new StripeCheckoutRepository(
     key => this.readDocument(key),
-    query => this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true),
+    query => executeGuardedCommerceRead(this.db, query),
   );
   readonly notificationOutbox: NotificationOutboxRepository;
   readonly packStatusOutbox: PackStatusOutboxRepository;
@@ -124,10 +119,7 @@ export class D1CommerceRepository {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid Admin IRL redeem Workflow operation id.');
     }
     const query = adminIrlRedeemWorkflowStatusQuery(operationId);
-    const result = await this.readBatchWithAuthority(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-      true,
-    );
+    const result = await executeGuardedCommerceRead(this.db, query, { allowPaused: true });
     if (result.results.length > 1) {
       throw new CommerceRepositoryError('internal', 'Duplicate Admin IRL redeem Workflow operation id.');
     }
@@ -136,19 +128,19 @@ export class D1CommerceRepository {
   }
 
   async getReceiptClaimWorkflowOperation(operationId: string): Promise<CommerceDocumentRecord | null> {
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
+    const result = await executeGuardedCommerceRead(this.db, () => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
       FROM commerce_documents INDEXED BY commerce_receipt_claim_workflow_operation
       WHERE document_kind = 'claim_code'
-        AND json_extract(document_json, '$.receiptClaimWorkflowV1.operationId') = ? LIMIT 2`).bind(operationId), true);
+        AND json_extract(document_json, '$.receiptClaimWorkflowV1.operationId') = ? LIMIT 2`).bind(operationId), { allowPaused: true });
     if (result.results.length > 1) throw unavailableCommerceData();
     return result.results[0] ? publicRecord(parseRow(result.results[0])) : null;
   }
 
   private async readDocument(key: CommerceDocumentKey) {
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
+    const result = await executeGuardedCommerceRead(this.db, () => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
       FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
       WHERE authority.singleton = 1 AND authority.authority_state = 'd1' AND document_path = ?
-      LIMIT 1`).bind(key.path), false, key.kind === 'stripe_checkout');
+      LIMIT 1`).bind(key.path));
     if (result.results.length > 1) throw unavailableCommerce();
     const document = result.results[0] ? parseRow(result.results[0]) : null;
     if (document && (
@@ -167,11 +159,10 @@ export class D1CommerceRepository {
   async getMany(keys: readonly CommerceDocumentKey[]): Promise<Array<CommerceDocumentRecord | null>> {
     if (!keys.length) return [];
     const keysByPath = documentKeysByPath(keys);
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
+    const result = await executeGuardedCommerceRead(this.db, () => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
       FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
       WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
-        AND document_path IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...keysByPath.keys()])),
-      false, keys.some(key => key.kind === 'stripe_checkout'));
+        AND document_path IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...keysByPath.keys()])));
     const documents = parseDocumentBatch(result.results, keysByPath);
     return keys.map(key => {
       const document = documents.get(key.path);
@@ -182,7 +173,7 @@ export class D1CommerceRepository {
   async queryShipmentHistoryPage(args: ShipmentHistoryQueryArgs): Promise<ShipmentHistoryPage> {
     validateShipmentPage(args);
     const query = shipmentHistoryPageQuery({ ...args, limit: args.limit + 1 });
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), args.allowPaused);
+    const result = await executeGuardedCommerceRead(this.db, query, { allowPaused: args.allowPaused });
     reportInefficientQuery('shipment-history-page', 'delivery_order', result, result.results.length);
     return parseShipmentPage(result.results, args);
   }
@@ -190,7 +181,7 @@ export class D1CommerceRepository {
   async queryDmxShipmentHistoryPage(args: DmxHistoryArgs) {
     validateShipmentPage(args);
     const query = dmxShipmentHistoryPageQuery(args);
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
+    const result = await executeGuardedCommerceRead(this.db, query);
     reportInefficientQuery('dmx-shipment-history-page', 'delivery_order', result, result.results.length);
     return parseDmxHistory(result.results, args);
   }
@@ -242,7 +233,7 @@ export class D1CommerceRepository {
 
   async queryFulfillmentDuplicateFigures() {
     const query = fulfillmentFigureInputsQuery(LITTLE_SWAG_BOXES_DROP_ID);
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings));
+    const result = await executeGuardedCommerceRead(this.db, query);
     const summary = createDuplicateFigureSummary();
     for (const row of result.results) {
       if (typeof row.document_id !== 'string') throw unavailableCommerceData();
@@ -263,7 +254,7 @@ export class D1CommerceRepository {
   async countManualReviewCheckouts(dropIds: readonly string[]): Promise<number> {
     if (!validFulfillmentDrops(dropIds)) throw new CommerceRepositoryError('invalid-argument', 'Invalid manual-review drops.');
     const query = manualReviewCountQuery(dropIds);
-    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings), false, true);
+    const result = await executeGuardedCommerceRead(this.db, query);
     const total = result.results[0]?.total;
     if (result.results.length !== 1 || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) throw unavailableCommerceData();
     return total;
@@ -293,9 +284,7 @@ export class D1CommerceRepository {
       ? undefined
       : deliveryOwner(args.startAfterOwner);
     const query = deliveryOrderOwnersQuery({ limit, startAfterOwner });
-    const result = await this.readBatchWithAuthority(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-    );
+    const result = await executeGuardedCommerceRead(this.db, query);
     if (result.results.length > limit) throw unavailableCommerceData();
     const owners = result.results.map((row) => {
       if (!isObject(row) || typeof row.owner !== 'string') throw unavailableCommerceData();
@@ -306,8 +295,8 @@ export class D1CommerceRepository {
   }
 
   async getRecoverySnapshot(key: CommerceDocumentKey<'delivery_order'>): Promise<RecoverySnapshot | null> {
-    const result = await this.readRecoveryBatch(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS},
-      ${recoverySnapshotColumns('commerce_documents')} FROM commerce_documents WHERE document_path = ?`).bind(key.path));
+    const result = await executeGuardedCommerceRead(this.db, () => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS},
+      ${recoverySnapshotColumns('commerce_documents')} FROM commerce_documents WHERE document_path = ?`).bind(key.path), { requireMeta: false });
     if (result.results.length > 1) throw unavailableCommerceData();
     const snapshot = result.results[0] ? parseRecoverySnapshot(result.results[0]) : null;
     if (snapshot && (snapshot.order.key.kind !== key.kind || snapshot.order.key.dropId !== key.dropId ||
@@ -324,7 +313,7 @@ export class D1CommerceRepository {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid recovery summary clock.');
     }
     const query = deliveryRecoveryStateQuery(deliveryOwner(args.owner), args.nowMs, args.preparedNowMs ?? Date.now());
-    const result = await this.readRecoveryBatch(() => this.db.prepare(query.sql).bind(...query.bindings));
+    const result = await executeGuardedCommerceRead(this.db, query, { requireMeta: false });
     const row = result.results[0];
     if (result.results.length !== 1 || !row || row.invalid_count !== 0 ||
       typeof row.remaining_processing !== 'number' || !Number.isSafeInteger(row.remaining_processing) || row.remaining_processing < 0 ||
@@ -344,7 +333,7 @@ export class D1CommerceRepository {
     }
     const query = deliveryRecoveryPageQuery({ ...args, owner, limit });
     const statement = () => this.db.prepare(`SELECT page.*, ${recoverySnapshotColumns('page')} FROM (${query.sql}) AS page`).bind(...query.bindings);
-    const result = await this.readRecoveryBatch(statement, args.phase === 'ready');
+    const result = await executeGuardedCommerceRead(this.db, statement, { requireMeta: false });
     if (result.results.length > limit) throw unavailableCommerceData();
     reportInefficientQuery('delivery-recovery-page', 'delivery_order', result, result.results.length);
     return result.results.map(parseRecoverySnapshot);
@@ -358,9 +347,7 @@ export class D1CommerceRepository {
   }): Promise<CommerceDocumentRecord[]> {
     const limit = positiveQueryLimit(args.limit);
     const query = pendingReadyNotificationsQuery({ ...args, limit });
-    const result = await this.readNotificationBatch(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-    );
+    const result = await executeGuardedCommerceRead(this.db, query, { requireMeta: false });
     reportInefficientQuery('pending-ready-notifications', 'delivery_order', result, result.results.length);
     return result.results.map(parseRow).map((document) => publicRecord(document));
   }
@@ -376,9 +363,7 @@ export class D1CommerceRepository {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid ready-notification cutoff.');
     }
     const query = dueReadyNotificationsQuery({ ...args, limit });
-    const result = await this.readNotificationBatch(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-    );
+    const result = await executeGuardedCommerceRead(this.db, query, { requireMeta: false });
     reportInefficientQuery('due-ready-notifications', 'delivery_order', result, result.results.length);
     return result.results.map(parseReadyNotificationCandidate);
   }
@@ -395,11 +380,7 @@ export class D1CommerceRepository {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid Stripe reconciliation cutoff.');
     }
     const query = staleStripeFulfillmentsQuery(cutoffMs, limit + 1, startAfter);
-    const result = await this.readBatchWithAuthority(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-      false,
-      true,
-    );
+    const result = await executeGuardedCommerceRead(this.db, query);
     reportInefficientQuery('stale-stripe-fulfillments', 'stripe_checkout', result, result.results.length);
     return {
       candidates: result.results.slice(0, limit).map((row) => {
@@ -422,10 +403,7 @@ export class D1CommerceRepository {
       throw new CommerceRepositoryError('invalid-argument', 'Invalid Stripe notification cutoff.');
     }
     const query = dueStripeTerminalNotificationsQuery({ dueAtMs, limit: limit + 1, startAfter });
-    const result = await this.readNotificationBatch(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-      true,
-    );
+    const result = await executeGuardedCommerceRead(this.db, query, { requireMeta: false });
     reportInefficientQuery('due-stripe-terminal-notifications', 'stripe_checkout', result, result.results.length);
     return {
       candidates: result.results.slice(0, limit).map(parseStripeTerminalNotificationCandidate),
@@ -457,59 +435,9 @@ export class D1CommerceRepository {
     operation: string,
     kind: CommerceDocumentKind,
   ): Promise<CommerceDocumentRecord[]> {
-    const result = await this.readBatchWithAuthority(
-      () => this.db.prepare(query.sql).bind(...query.bindings),
-      false,
-      kind === 'stripe_checkout',
-    );
+    const result = await executeGuardedCommerceRead(this.db, query);
     const documents = result.results.map(parseRow);
     reportInefficientQuery(operation, kind, result, documents.length);
     return documents.map((document) => publicRecord(document));
-  }
-
-  private readRecoveryBatch(statement: () => D1PreparedStatement, requireNotifications = false): Promise<D1Result<Record<string, unknown>>> {
-    return executeGuardedCommerceRead(this.db, statement, {
-      guards: [{
-        createStatement: () => deliveryRecoveryAuthorityStatement(this.db),
-        validate: requireDeliveryRecoveryAuthority,
-      }, ...(requireNotifications ? [{
-        createStatement: () => notificationOutboxAuthorityStatement(this.db),
-        validate: requireNotificationOutboxAuthority,
-      }] : [])],
-      invalidResult: unavailableCommerceData,
-    });
-  }
-
-  private readBatchWithAuthority(
-    statement: () => D1PreparedStatement,
-    allowPaused = false,
-    requireCheckoutState = false,
-  ): Promise<D1Result<Record<string, unknown>>> {
-    return executeGuardedCommerceRead(this.db, statement, {
-      guards: [{
-        createStatement: () => authorityStatement(this.db, requireCheckoutState),
-        validate: (result) => {
-          if (result.results.length !== 1) throw unavailableCommerce();
-          const control = parseAuthorityControl(result.results[0]);
-          if (control.state !== 'd1' && !(allowPaused && control.state === 'paused')) throw unavailableCommerce();
-          if (requireCheckoutState && result.results[0].checkout_state_mode !== 'table') throw unavailableCommerce();
-        },
-      }],
-      invalidResult: unavailableCommerce,
-      requireMeta: true,
-    });
-  }
-
-  private readNotificationBatch(statement: () => D1PreparedStatement, requireCheckoutState = false): Promise<D1Result<Record<string, unknown>>> {
-    return executeGuardedCommerceRead(this.db, statement, {
-      guards: [{
-        createStatement: () => notificationOutboxAuthorityStatement(this.db, requireCheckoutState),
-        validate: (result) => {
-          requireNotificationOutboxAuthority(result);
-          if (requireCheckoutState && result.results[0].checkout_state_mode !== 'table') throw unavailableCommerce();
-        },
-      }],
-      invalidResult: unavailableCommerceData,
-    });
   }
 }

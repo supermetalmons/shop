@@ -8,6 +8,7 @@ import {
 } from '../../../../shared/packStatusOutbox.js';
 import { CommerceRepositoryError } from './commerceRepositoryTypes.js';
 import { packStatusOutboxDueQuery } from './commerceQueries.js';
+import { authorityStatement, requireCommerceAuthority } from './commerceRepositorySupport.js';
 import { executeCommerceD1Batch } from './commerceD1Batch.js';
 
 const COLUMNS = Object.values(PACK_STATUS_OUTBOX_FIELD_COLUMNS);
@@ -50,6 +51,7 @@ export class PackStatusOutboxRepository {
       revision = ?, failure_count = ?, next_attempt_at_ms = ?, completed_at_ms = ?, failed_at_ms = ?,
       last_error_code = ?, updated_at_ms = ?
       WHERE parent_path = ? AND generation = ? AND revision = ? AND state = 'pending'
+        AND EXISTS (SELECT 1 FROM commerce_runtime_authority WHERE singleton = 1 AND authority_state = 'd1')
         ${args.parentVersion === undefined ? '' : `AND EXISTS (
           SELECT 1 FROM commerce_documents
           WHERE document_path = commerce_pack_status_outbox.parent_path AND version = ?
@@ -63,9 +65,7 @@ export class PackStatusOutboxRepository {
 
   private async read(statement: D1PreparedStatement): Promise<PackStatusOutboxRecord[]> {
     const results = await executeCommerceD1Batch(this.db, () => [
-      this.db.prepare(`SELECT authority_state,
-        (SELECT storage_mode FROM commerce_pack_status_outbox_control WHERE singleton = 1) AS storage_mode
-        FROM commerce_authority_control WHERE singleton = 1`), statement,
+      authorityStatement(this.db), statement,
     ], {
       invalidResult: () => new CommerceRepositoryError('unavailable', 'Pack-status outbox is unavailable.'),
       mapBatchError: (cause) => {
@@ -74,10 +74,7 @@ export class PackStatusOutboxRepository {
         return error;
       },
     });
-    if (results[0].results.length !== 1 || results[0].results[0]?.authority_state !== 'd1' ||
-      results[0].results[0]?.storage_mode !== 'table') {
-      throw new CommerceRepositoryError('unavailable', 'Pack-status outbox is unavailable.');
-    }
+    requireCommerceAuthority(results[0]);
     try { return results[1].results.map(parsePackStatusOutboxRow); }
     catch { throw new CommerceRepositoryError('unavailable', 'Pack-status outbox data is invalid.'); }
   }

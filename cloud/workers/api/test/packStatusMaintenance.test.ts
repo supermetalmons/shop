@@ -151,24 +151,21 @@ test('pack-status snapshot reads table authority and rejects invalid controls or
     nowMs: 1, generation: '00000000-0000-4000-8000-000000000030' });
   const { receipt_recovery_json: recoveryPayload, ...recoveryMetadata } = deliveryRecoveryRow(recovery);
   const rows = (sql: string): Record<string, unknown>[] => {
-    if (sql.startsWith('SELECT\n    (SELECT storage_mode')) {
-      return [{ checkout_state_mode: 'table', recovery_state_mode: 'table' }];
-    }
-    if (sql.startsWith('SELECT storage_mode')) return [{ storage_mode: 'table' }];
+    if (sql.includes('FROM commerce_runtime_authority')) return [{ authority_state: 'paused' }];
     if (sql.startsWith('SELECT * FROM commerce_pack_status_outbox')) return [packStatusOutboxRow(projectionOutbox('completed'))];
     if (sql.includes("document_kind = 'box_assignment'")) return [];
     return [{ document_path: parent.path, document_kind: parent.kind, drop_id: parent.dropId,
       document_id: parent.documentId, document_json: JSON.stringify(parent.data), version: parent.version,
       create_time: parent.createTime, update_time: parent.updateTime,
       ...(sql.startsWith('SELECT snapshot.document_path,') ? {
-        recovery_state_mode: 'table', recovery_state_json: JSON.stringify(recoveryMetadata), recovery_payload_json: recoveryPayload,
+        recovery_state_json: JSON.stringify(recoveryMetadata), recovery_payload_json: recoveryPayload,
       } : {}) }];
   };
   const snapshot = readPackStatusCommerceSnapshot('card_nft_2', rows);
   assert.equal(snapshot.packStatusOutboxes[0].state, 'completed');
   assert.equal(snapshot.deliveryOrders[0].data.packStatusProjectionState, undefined);
-  assert.throws(() => readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.startsWith('SELECT storage_mode')
-    ? [{ storage_mode: 'unknown' }] : rows(sql)), /requires active table storage/);
+  assert.throws(() => readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.includes('FROM commerce_runtime_authority')
+    ? [{ authority_state: 'unknown' }] : rows(sql)), /requires a valid runtime authority/);
   assert.throws(() => readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.includes("document_kind = 'delivery_order'")
     ? [] : rows(sql)), /parent is invalid/);
   assert.deepEqual(readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.startsWith('SELECT * FROM commerce_pack_status_outbox')
@@ -176,8 +173,8 @@ test('pack-status snapshot reads table authority and rejects invalid controls or
   assert.throws(() => rebuildPackStatusCounters({ dropId: 'card_nft_2', cluster: 'mainnet-beta', itemsPerBox: 3, maxSupply: 100 },
     { assignments: [], deliveryOrders: [{ ...parent, data: { ...parent.data, packStatusProjectionState: 'pending' } }],
       packStatusOutboxes: [] }), /Frozen pack-status metadata remains/);
-  assert.throws(() => readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.startsWith('SELECT storage_mode')
-    ? [{ storage_mode: 'legacy' }] : rows(sql)), /requires active table storage/);
+  assert.throws(() => readPackStatusCommerceSnapshot('card_nft_2', (sql) => sql.includes('FROM commerce_runtime_authority')
+    ? [] : rows(sql)), /requires a valid runtime authority/);
 });
 
 test('pack-status snapshots require current state tables even when no orders exist', async (context) => {

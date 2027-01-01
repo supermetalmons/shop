@@ -1,3 +1,4 @@
+import { activateLocalCommerce } from './shared/localCommerce.ts';
 import { readApiHarnessConfig } from './shared/workerConfig.ts';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -170,27 +171,7 @@ try {
     ETHEREUM_111K_RPC_URL: config.vars.ETHEREUM_111K_RPC_URL,
     OPS_DB: env.OPS_DB, ETHEREUM_REVEAL: env.ETHEREUM_REVEAL,
   }, { contractAddress, metadataBaseUri: deployment.metadataBaseURI, deploymentBlock: deployment.deploymentBlock });
-  const existing = await env.COMMERCE_DB.prepare('SELECT COUNT(*) AS count FROM commerce_documents').first() as { count: number } | null;
-  const authority = await env.COMMERCE_DB.prepare('SELECT authority_state FROM commerce_authority_control WHERE singleton = 1')
-    .first() as { authority_state: string } | null;
-  if (existing?.count !== 0 || authority?.authority_state !== 'paused') throw new Error('Local API initialization requires an empty, freshly migrated in-memory database.');
-  const leaseToken = crypto.randomUUID();
-  const statements = [
-    env.COMMERCE_DB.prepare(`INSERT INTO commerce_authority_control_lease (singleton, lease_token, acquired_at_ms, expires_at_ms)
-      VALUES (1, ?, CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000 + 60000)`).bind(leaseToken),
-    env.COMMERCE_DB.prepare(`UPDATE commerce_authority_control SET paused_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
-      updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE singleton = 1 AND authority_state = 'paused' AND paused_at_ms IS NULL`),
-  ];
-  for (const table of ['commerce_notification_outbox_control', 'commerce_stripe_checkout_state_control',
-    'commerce_pack_status_outbox_control', 'commerce_delivery_recovery_control']) {
-    statements.push(env.COMMERCE_DB.prepare(`UPDATE ${table} SET preparation_state = 'preparing', source_documents_revision = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 0 WHERE singleton = 1`),
-      env.COMMERCE_DB.prepare(`UPDATE ${table} SET storage_mode = 'table' WHERE singleton = 1`));
-  }
-  statements.push(env.COMMERCE_DB.prepare(`UPDATE commerce_authority_control SET authority_state = 'd1', revision = revision + 1,
-    paused_at_ms = NULL, updated_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE singleton = 1 AND authority_state = 'paused'`),
-  env.COMMERCE_DB.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1 AND lease_token = ?').bind(leaseToken));
-  await env.COMMERCE_DB.batch(statements);
+  await activateLocalCommerce(env.COMMERCE_DB);
   await env.COMMERCE_DB.prepare(`UPDATE ethereum_111k_control SET paused = 0, revision = revision + 1,
     paused_at_ms = NULL, chain_id = ?, contract_address = ?, updated_at_ms = ? WHERE singleton = 1`)
     .bind(deployment.chainId, contractAddress, Date.now()).run();

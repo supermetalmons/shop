@@ -1,5 +1,6 @@
 import {
   createDeliveryRecoveryRecord,
+  deliveryRecoveryPayload,
   parseDeliveryRecoveryRecord,
   updateDeliveryRecoveryRecord,
   type DeliveryRecoveryRecord,
@@ -43,9 +44,14 @@ export class CommerceRecoveryStaging {
   create(parentPath: string, receiptRecoveryJson: string | null, nowMs: number): void {
     const previous = this.originalRecords.get(parentPath);
     if (!this.originalRecords.has(parentPath)) this.originalRecords.set(parentPath, null);
-    this.pendingRecords.set(parentPath, previous
+    const record = previous
       ? updateDeliveryRecoveryRecord(previous, { receiptRecoveryJson, leaseId: null }, nowMs)
-      : createDeliveryRecoveryRecord({ parentPath, receiptRecoveryJson, nowMs, generation: crypto.randomUUID() }));
+      : createDeliveryRecoveryRecord({ parentPath, receiptRecoveryJson, nowMs, generation: crypto.randomUUID() });
+    const state: DeliveryRecoveryRecord = { ...record, typed: true, receiptRecoveryJson: null };
+    if (receiptRecoveryJson !== null && JSON.stringify(deliveryRecoveryPayload(state)) !== receiptRecoveryJson) {
+      state.receiptRecoveryJson = receiptRecoveryJson;
+    }
+    this.pendingRecords.set(parentPath, state);
   }
 
   deletePending(parentPath: string): void {

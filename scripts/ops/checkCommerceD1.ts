@@ -6,6 +6,7 @@ import { STRIPE_CHECKOUT_STATE_FIELDS } from '../../shared/stripeCheckoutState.t
 import { assertCanonicalCommerceIdentity } from '../shared/commerceIdentityValidation.ts';
 import {
   commerceD1DocumentIdentity,
+  type CommerceD1Row,
   queryRemoteCommerceD1 as defaultQueryRemoteCommerceD1,
   queryRemoteCommerceD1Batch,
   safeInteger,
@@ -53,6 +54,17 @@ const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 
 function fail(message: string): never {
   throw new Error(message);
+}
+
+function readyStorageControl(rows: CommerceD1Row[], label: string, documentsRevision: number) {
+  const row = rows[0];
+  if (rows.length !== 1 || row.singleton !== 1 || row.storage_mode !== 'table' || row.preparation_state !== 'ready' ||
+    typeof row.source_documents_revision !== 'number' || !Number.isSafeInteger(row.source_documents_revision) ||
+    row.source_documents_revision < 0 || row.source_documents_revision > documentsRevision ||
+    typeof row.prepared_at_ms !== 'number' || !Number.isSafeInteger(row.prepared_at_ms) || row.prepared_at_ms < 0) {
+    fail(`${label} control is invalid.`);
+  }
+  return row;
 }
 
 function normalizedSql(value: unknown): string {
@@ -277,9 +289,11 @@ export function checkCommerceD1(
   }
   if (authorityRows.length !== 1) fail('Commerce D1 authority singleton is invalid.');
   const authority = authorityRows[0];
-  const stripeCheckoutControl = stripeCheckoutControls[0];
-  if (stripeCheckoutControls.length !== 1 || stripeCheckoutControl.storage_mode !== 'table' ||
-    stripeCheckoutControl.preparation_state !== 'ready') fail('Stripe checkout state control is invalid.');
+  const documentsRevision = safeInteger(authority.documents_revision, 'Commerce document revision');
+  const stripeCheckoutControl = readyStorageControl(stripeCheckoutControls, 'Stripe checkout state', documentsRevision);
+  const notificationControl = readyStorageControl(notificationControls, 'Notification outbox', documentsRevision);
+  const recoveryControl = readyStorageControl(recoveryControls, 'Delivery recovery state', documentsRevision);
+  const packStatusControl = readyStorageControl(packStatusControls, 'Pack-status outbox', documentsRevision);
   if (!['paused', 'd1'].includes(String(authority.authority_state))) {
     fail('Commerce D1 authority state is invalid.');
   }
@@ -290,7 +304,6 @@ export function checkCommerceD1(
     fail('Commerce requires initialized figure inventory (rows mode). See scripts/docs/commerce_operations.md.');
   }
   safeInteger(authority.revision, 'Commerce authority revision');
-  safeInteger(authority.documents_revision, 'Commerce document revision');
 
   if (leaseRows.length > 1 || leaseRows.some((row) => {
     const acquiredAtMs = safeInteger(row.acquired_at_ms, 'Commerce authority lease acquisition');
@@ -586,9 +599,6 @@ export function checkCommerceD1(
     safeInteger(invalidProcessedTimeRows[0].count, 'Commerce processed-time invalid count') !== 0
   ) fail('Commerce D1 processed-time projections are invalid.');
 
-  const notificationControl = notificationControls[0];
-  if (notificationControls.length !== 1 || notificationControl.storage_mode !== 'table' ||
-    notificationControl.preparation_state !== 'ready') fail('Notification outbox control is invalid.');
   let notificationRows = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, NOTIFICATION_OUTBOX_SCAN)) {
     validateNotificationOutboxRow(row);
@@ -612,14 +622,6 @@ export function checkCommerceD1(
     }
     receiptClaimFailureRows += 1;
   }
-  const recoveryControl = recoveryControls[0];
-  if (recoveryControls.length !== 1 || recoveryControl.singleton !== 1 ||
-    recoveryControl.storage_mode !== 'table' || recoveryControl.preparation_state !== 'ready' ||
-    recoveryControl.source_documents_revision === null || recoveryControl.prepared_at_ms === null) {
-    fail('Delivery recovery state control is invalid.');
-  }
-  safeInteger(recoveryControl.source_documents_revision, 'Delivery recovery source revision');
-  safeInteger(recoveryControl.prepared_at_ms, 'Delivery recovery preparation timestamp');
   if (missingRecovery.length > 0) fail(`Delivery recovery state is missing: ${String(missingRecovery[0].document_path)}.`);
   let recoveryRows = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
@@ -632,14 +634,6 @@ export function checkCommerceD1(
     recoveryRows += 1;
   }
 
-  const packStatusControl = packStatusControls[0];
-  if (packStatusControls.length !== 1 || packStatusControl.singleton !== 1 ||
-    packStatusControl.storage_mode !== 'table' || packStatusControl.preparation_state !== 'ready' ||
-    packStatusControl.source_documents_revision === null || packStatusControl.prepared_at_ms === null) {
-    fail('Pack-status outbox control is invalid.');
-  }
-  safeInteger(packStatusControl.source_documents_revision, 'Pack-status outbox source revision');
-  safeInteger(packStatusControl.prepared_at_ms, 'Pack-status outbox preparation timestamp');
   let packStatusRows = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, PACK_STATUS_OUTBOX_SCAN)) {
     validatePackStatusOutboxRow(row);

@@ -78,7 +78,7 @@ test('recovery summary never fetches order or recovery payloads and retains expl
   assert.deepEqual(validated, await runDeliveryRecoveryStateControl(['status'], { query: normal }));
 });
 
-test('uninitialized recovery status reports the bootstrap path without preparing storage', async (context) => {
+test('fresh recovery status reports ready storage before inventory bootstrap', async (context) => {
   const database = createCurrentCommerceDatabase(context);
   const normal = query(database);
   const before = normal('SELECT * FROM commerce_delivery_recovery_control');
@@ -86,13 +86,13 @@ test('uninitialized recovery status reports the bootstrap path without preparing
     assert.match(sql, /^SELECT\b/);
     return normal(sql);
   } });
-  assert.equal(result.mode, 'legacy');
-  assert.equal(result.preparation, 'idle');
+  assert.equal(result.mode, 'table');
+  assert.equal(result.preparation, 'ready');
   assert.equal(result.deliveryCount, 0);
-  assert.match(result.validationError!, /Storage is not initialized.*commerce_operations\.md/);
+  assert.equal(result.validationError, null);
   assert.deepEqual(result.groups, []);
   assert.deepEqual(normal('SELECT * FROM commerce_delivery_recovery_control'), before);
-  assert.throws(() => queryRemoteCommerceDocuments(`${ORDERS_SQL} LIMIT 0`, normal), /requires active checkout and delivery recovery table storage/);
+  assert.deepEqual(queryRemoteCommerceDocuments(`${ORDERS_SQL} LIMIT 0`, normal), []);
 });
 
 test('status and hydration preserve absent, null, scalar, future and signed recovery payloads without writes', async (context) => {
@@ -253,11 +253,11 @@ test('maintenance snapshots preserve filtering, ordering and limits while hydrat
   ]);
 });
 
-test('maintenance reads reject inactive or missing state tables even for empty delivery results', (context) => {
+test('maintenance reads reject historical schemas and missing state tables even for empty delivery results', (context) => {
   for (const options of [{ deliveryRecoveryMode: 'legacy' }, { stripeCheckoutStateMode: 'legacy' }] as const) {
     const fixture = createCommerceD1Harness(options);
     context.after(() => fixture.database.close());
-    assert.throws(() => queryRemoteCommerceDocuments(`${ORDERS_SQL} LIMIT 0`, query(fixture.database)), /requires active checkout and delivery recovery table storage/);
+    assert.throws(() => queryRemoteCommerceDocuments(`${ORDERS_SQL} LIMIT 0`, query(fixture.database)), /no such table: commerce_runtime_authority/);
   }
   for (const table of ['commerce_delivery_recovery_control', 'commerce_delivery_recovery', 'commerce_stripe_checkout_state']) {
     const fixture = harness(context);

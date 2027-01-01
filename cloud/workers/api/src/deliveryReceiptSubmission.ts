@@ -32,10 +32,10 @@ import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddres
 import { isSignalCancellationError, sleepWithSignal } from './boundedRequest.js';
 import { probeTransactionSubmission, type TransactionSubmissionOutcome } from './transactionSubmissionRecovery.js';
 import { deliveryOrderKey } from './deliveryOrderStore.js';
+import type { PendingReceiptSubmission } from '../../../../shared/pendingReceiptSubmission.js';
 import {
   persistPendingReceiptSubmission,
   settlePendingReceiptSubmission,
-  type PendingReceiptSubmission,
 } from './deliveryReceiptStore.js';
 import type { DeliveryRecoveryLease } from './deliveryRecoveryStore.js';
 import { deliveryRecoveryCleanupContext as cleanupContext } from './deliveryRecoveryAttempt.js';

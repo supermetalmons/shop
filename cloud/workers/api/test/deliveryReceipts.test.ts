@@ -33,7 +33,7 @@ import {
 } from '../src/deliveryReceiptStore.ts';
 import { deliveryOrderKey, readDeliveryRecovery } from '../src/deliveryOrderStore.ts';
 import { claimRecoveryLease, readRecoveryDocument } from './deliveryRecoveryTestSupport.ts';
-import { patchDeliveryRecoveryRecord } from '../src/deliveryRecoveryStore.ts';
+import { advanceDeliveryRecovery } from '../../../../shared/deliveryRecoveryState.ts';
 import { assignDudesForBoxes } from '../src/deliveryDudeAssignments.ts';
 import { secureRandomInt } from '../src/deliveryRandom.ts';
 import {
@@ -706,7 +706,7 @@ test('read-only commerce rollback is best effort', async () => {
   let authorityReads = 0;
   const harness = createCommerceD1Harness({
     observeStatement: ({ method, sql }) => {
-      if (method === 'first' && sql.includes('FROM commerce_authority_control')) authorityReads += 1;
+      if (method === 'first' && sql.includes('FROM commerce_runtime_authority')) authorityReads += 1;
     },
   });
   const context = {
@@ -729,7 +729,7 @@ test('existing assignment revalidates paused authority before returning', async 
       if (
         armed &&
         statements.length === 3 &&
-        statements[0].sql.includes('FROM commerce_authority_control') &&
+        statements[0].sql.includes('FROM commerce_runtime_authority') &&
         statements.some(({ sql }) => sql.includes('commerce_document_path_revisions')) &&
         statements.some(({ sql }) => sql.includes('FROM commerce_documents'))
       ) {
@@ -1956,7 +1956,7 @@ test('legacy direct issuance verifies before claiming and rejects stale verifica
           const snapshot = await unit.getRecoverySnapshot(key);
           assert.ok(snapshot);
           if (mutation === 'parent') await unit.update(key, { deliveryLamports: 11 });
-          else unit.stageRecovery(patchDeliveryRecoveryRecord(snapshot.state, { lastErrorMessage: 'changed while verifying' }, h.context.nowMs));
+          else unit.stageRecovery(advanceDeliveryRecovery(snapshot.state, { journal: { lastErrorMessage: 'changed while verifying' } }, h.context.nowMs));
         });
         return 'valid';
       });

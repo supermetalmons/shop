@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { unstable_splitSqlQuery } from 'wrangler';
 import { parseBootstrapCommerceArgs, runBootstrapCommerce } from '../../../scripts/ops/bootstrapCommerce.ts';
 import { checkCommerceD1 } from '../../../scripts/ops/checkCommerceD1.ts';
+import { buildCommerceD1PlanFromDocuments, buildCommerceD1WipeSql, verifyCommerceD1Wipe } from '../../../scripts/ops/wipeDrop.ts';
+import { sequentialD1QueryBatch } from '../../../scripts/shared/commerceD1Audit.ts';
+import { readCommerceMigrations, replayCommerceMigrations } from '../../../scripts/shared/commerceMigrationReplay.ts';
 import { COMMERCE_STORAGE_CONTROLS } from '../../../scripts/shared/commerceStateControl.ts';
+import { commerceReleaseAction } from '../../../scripts/shared/currentCommerceSchema.ts';
 import { DEPLOYMENT_DROPS } from '../../../shared/deploymentRegistry.ts';
 import { bootstrapTestCommerce, commerceTestConfig, commerceTestLease, commerceTestNow,
   commerceTestQuery, createCurrentCommerceDatabase } from '../../helpers/commerceDatabase.ts';
@@ -29,7 +35,9 @@ test('fresh replay bootstraps ordinary registry inventory and passes deployment 
   const database = createCurrentCommerceDatabase(t);
   const query = commerceTestQuery(database);
   const before = query('SELECT * FROM commerce_authority_control');
+  const controls = COMMERCE_STORAGE_CONTROLS.map(table => query(`SELECT * FROM ${table}`));
   const result = await runBootstrapCommerce(args, { query });
+  assert.deepEqual(COMMERCE_STORAGE_CONTROLS.map(table => query(`SELECT * FROM ${table}`)), controls);
   assert.equal(result.authorityState, 'paused');
   assert.equal(result.inventoryMode, 'rows');
   assert.equal(query('SELECT COUNT(*) AS count FROM commerce_documents')[0].count, 0);
@@ -112,13 +120,13 @@ test('all committed initialization mutations reconcile lost acknowledgements wit
   const config = { ...commerceTestConfig, maxDudeId: 3006 };
   const result = await runBootstrapCommerce(args, { configs: [config], query: (sql) => {
     const rows = normal(sql);
-    if (/^(?:INSERT INTO commerce_inventory_drops|INSERT INTO commerce_available_dudes|UPDATE commerce_inventory_drops|UPDATE commerce_authority_control SET dude_inventory_mode|UPDATE commerce_(?:notification_outbox|stripe_checkout_state|pack_status_outbox|delivery_recovery)_control)/.test(sql)) {
+    if (/^(?:INSERT INTO commerce_inventory_drops|INSERT INTO commerce_available_dudes|UPDATE commerce_inventory_drops|UPDATE commerce_authority_control SET dude_inventory_mode)/.test(sql)) {
       uncertain += 1;
       throw new Error('lost acknowledgement');
     }
     return rows;
   } });
-  assert.equal(uncertain, 19);
+  assert.equal(uncertain, 7);
   assert.equal(result.inventoryMode, 'rows');
   assert.equal(normal('SELECT COUNT(*) AS count FROM commerce_available_dudes')[0].count, 3006);
   const before = snapshot(normal);
@@ -187,12 +195,194 @@ test('overlapping or expired lease ownership cannot authorize bootstrap writes',
   assert.equal(query('SELECT dude_inventory_mode FROM commerce_authority_control')[0].dude_inventory_mode, 'legacy');
 });
 
-test('unconfirmed zero-row control writes fail closed and leave initialization resumable', async (t) => {
+test('unconfirmed inventory activation leaves initialization resumable', async (t) => {
   const database = createCurrentCommerceDatabase(t);
   const normal = commerceTestQuery(database);
   await assert.rejects(runBootstrapCommerce(args, { configs: [commerceTestConfig], query: (sql) =>
-    sql.startsWith('UPDATE commerce_notification_outbox_control') ? [] : normal(sql) }), /not confirmed/);
-  assert.equal(normal('SELECT preparation_state FROM commerce_notification_outbox_control')[0].preparation_state, 'idle');
+    sql.startsWith('UPDATE commerce_authority_control SET dude_inventory_mode') ? [] : normal(sql) }), /not confirmed/);
+  assert.equal(normal('SELECT dude_inventory_mode FROM commerce_authority_control')[0].dude_inventory_mode, 'legacy');
   assert.equal(normal('SELECT authority_state FROM commerce_authority_control')[0].authority_state, 'paused');
   await bootstrapTestCommerce(database);
+});
+
+const migrations = readCommerceMigrations();
+const cutover = migrations.find(({ name }) => name === '0063_retire_storage_cutovers.sql')!;
+
+function beforeCutover(t: test.TestContext) {
+  const database = replayCommerceMigrations(migrations.slice(0, migrations.indexOf(cutover)));
+  t.after(() => database.close());
+  return database;
+}
+
+function retireCutovers(database: DatabaseSync) {
+  database.exec('BEGIN');
+  try {
+    for (const statement of unstable_splitSqlQuery(cutover.sql)) database.prepare(statement).run();
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function drain(database: DatabaseSync) {
+  commerceTestLease(database, () => database.exec(`UPDATE commerce_authority_control
+    SET paused_at_ms = ${commerceTestNow}, updated_at_ms = ${commerceTestNow}`));
+}
+
+function prepareStorage(database: DatabaseSync, steps: number, populated = false) {
+  drain(database);
+  commerceTestLease(database, () => {
+    database.exec("UPDATE commerce_authority_control SET dude_inventory_mode = 'rows'");
+    for (const [index, table] of COMMERCE_STORAGE_CONTROLS.entries()) {
+      const revision = populated ? index + 1 : 0;
+      if (steps-- === 0) break;
+      database.exec(`UPDATE commerce_authority_control SET documents_revision = ${revision};
+        UPDATE ${table} SET preparation_state = 'preparing', source_documents_revision = ${revision}`);
+      if (steps-- === 0) break;
+      database.exec(`UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = ${index + 10}`);
+      if (steps-- === 0) break;
+      database.exec(`UPDATE ${table} SET storage_mode = 'table'`);
+    }
+  });
+}
+
+test('release preflight directs interrupted wipes to 0062 tooling and waits for verified cleanup', t => {
+  const database = beforeCutover(t);
+  database.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)');
+  const insert = database.prepare('INSERT INTO d1_migrations (name) VALUES (?)');
+  for (const migration of migrations.slice(0, migrations.indexOf(cutover))) insert.run(migration.name);
+  let seconds = 1;
+  database.function('strftime', { varargs: true }, () => String(seconds));
+  prepareStorage(database, 12);
+  seconds = 67;
+  const query = commerceTestQuery(database);
+  const plan = buildCommerceD1PlanFromDocuments({
+    authority: { state: 'paused', revision: 2, documentsRevision: 0, pausedAtMs: 1_000, databaseNowMs: 67_000 },
+    dropId: 'target', inventory: { mode: 'rows', metadata: null, availableCount: 0 },
+    assignmentDocuments: [], claimDocuments: [], targetDocuments: [], deliveryRecoveryRecords: [],
+    notificationOutboxCount: 0, packStatusOutboxCount: 0, stripeCheckoutStateCount: 0,
+  });
+  const guard = 'wipe:target:00000000-0000-4000-8000-000000000062';
+  commerceTestLease(database, () => database.exec(buildCommerceD1WipeSql(plan, guard, 67_000)));
+  const before = snapshot(query);
+  const readOnly = sequentialD1QueryBatch(sql => {
+    assert.match(sql, /^SELECT\b/);
+    assert.doesNotMatch(sql, /FROM commerce_documents\b/);
+    return query(sql);
+  });
+  for (const full of [false, true]) {
+    assert.throws(() => commerceReleaseAction(full, readOnly), /wipe-drop.*0062.*commerce_operations\.md/);
+  }
+  assert.throws(() => retireCutovers(database), /commerce_requires_ready_storage_or_empty_bootstrap/);
+  assert.deepEqual(snapshot(query), before);
+  commerceTestLease(database, () => verifyCommerceD1Wipe('target', plan, `${guard}:`, query));
+  assert.equal(commerceReleaseAction(true, readOnly), 'migrate');
+  retireCutovers(database);
+  assert.equal(query('SELECT authority_state FROM commerce_runtime_authority')[0].authority_state, 'paused');
+});
+
+test('0063 preserves active and paused stores and freezes all four activation records', t => {
+  for (const active of [true, false]) {
+    const database = beforeCutover(t);
+    prepareStorage(database, 12, true);
+    database.exec(`INSERT INTO commerce_document_path_revisions VALUES ('old', 4);
+      UPDATE commerce_authority_control SET documents_revision = 5`);
+    if (active) commerceTestLease(database, () => database.exec(`UPDATE commerce_authority_control
+      SET authority_state = 'd1', revision = revision + 1, paused_at_ms = NULL, updated_at_ms = ${commerceTestNow}`));
+    const query = commerceTestQuery(database);
+    const before = snapshot(query);
+    retireCutovers(database);
+    assert.deepEqual(snapshot(query), before);
+    assert.deepEqual(query('SELECT * FROM commerce_runtime_authority'), query(`SELECT singleton, authority_state, revision,
+      documents_revision, dude_inventory_mode FROM commerce_authority_control`));
+    commerceTestLease(database, () => {
+      for (const table of COMMERCE_STORAGE_CONTROLS) {
+        assert.throws(() => database.exec(`UPDATE ${table} SET prepared_at_ms = 0`), /read-only/);
+        assert.throws(() => database.exec(`DELETE FROM ${table}`), /cannot be deleted/);
+        assert.throws(() => database.exec(`INSERT OR REPLACE INTO ${table} (singleton) VALUES (1)`), /cannot be inserted/);
+      }
+    });
+    assert.deepEqual(snapshot(query), before);
+  }
+});
+
+test('0063 completes every interrupted empty activation step without replacing preparation timestamps', t => {
+  for (let steps = 0; steps < COMMERCE_STORAGE_CONTROLS.length * 3; steps++) {
+    const database = beforeCutover(t);
+    prepareStorage(database, steps);
+    const query = commerceTestQuery(database);
+    const before = snapshot(query);
+    retireCutovers(database);
+    assert.deepEqual(query('SELECT * FROM commerce_authority_control'), before.commerce_authority_control);
+    for (const table of COMMERCE_STORAGE_CONTROLS) {
+      const [row] = query(`SELECT * FROM ${table}`);
+      assert.equal(row.storage_mode, 'table');
+      assert.equal(row.preparation_state, 'ready');
+      assert.equal(row.source_documents_revision, 0);
+      assert.ok(Number.isSafeInteger(row.prepared_at_ms));
+      if (before[table][0].prepared_at_ms !== null) assert.equal(row.prepared_at_ms, before[table][0].prepared_at_ms);
+    }
+  }
+});
+
+test('0063 leaves interrupted, unspent inventory intact and keeps the inventory resume fence', t => {
+  const database = beforeCutover(t);
+  drain(database);
+  commerceTestLease(database, () => database.exec(`INSERT INTO commerce_inventory_drops VALUES
+    ('drop', '00000000-0000-4000-8000-000000000001', 0, 'poncho_drifella', 1, 3, ${commerceTestNow});
+    INSERT INTO commerce_available_dudes VALUES ('drop', 1, 0)`));
+  const query = commerceTestQuery(database);
+  const inventory = query('SELECT * FROM commerce_available_dudes');
+  retireCutovers(database);
+  assert.deepEqual(query('SELECT * FROM commerce_available_dudes'), inventory);
+  assert.equal(query('SELECT dude_inventory_mode FROM commerce_runtime_authority')[0].dude_inventory_mode, 'legacy');
+  commerceTestLease(database, () => assert.throws(() => database.exec(`UPDATE commerce_authority_control
+    SET authority_state = 'd1', revision = revision + 1, paused_at_ms = NULL, updated_at_ms = ${commerceTestNow}`),
+  /inventory initialization is incomplete/));
+});
+
+test('0063 rejects missing or invalid controls, history, incomplete populated cutovers and active maintenance atomically', t => {
+  for (const condition of ['missing', 'invalid', 'future', 'history', 'mixed', 'lease', 'restarted', 'out-of-order']) {
+    const database = beforeCutover(t);
+    if (condition === 'missing') database.exec('DROP TRIGGER commerce_pack_status_control_delete_guard; DELETE FROM commerce_pack_status_outbox_control');
+    if (condition === 'invalid') {
+      prepareStorage(database, 1);
+      commerceTestLease(database, () => database.exec("UPDATE commerce_notification_outbox_control SET prepared_at_ms = 1"));
+    }
+    if (condition === 'future') {
+      prepareStorage(database, 12, true);
+      database.exec('UPDATE commerce_authority_control SET documents_revision = 3');
+    }
+    if (condition === 'history') database.exec("INSERT INTO commerce_document_path_revisions VALUES ('old', 1)");
+    if (condition === 'mixed') prepareStorage(database, 5, true);
+    if (condition === 'lease') {
+      prepareStorage(database, 12, true);
+      database.exec(`INSERT INTO commerce_authority_control_lease VALUES
+        (1, '00000000-0000-4000-8000-000000000099', ${commerceTestNow}, ${commerceTestNow} + 60000)`);
+    }
+    if (condition === 'restarted') database.exec('UPDATE commerce_authority_control SET revision = 4');
+    if (condition === 'out-of-order') {
+      prepareStorage(database, 0);
+      commerceTestLease(database, () => database.exec(`UPDATE commerce_delivery_recovery_control
+        SET preparation_state = 'preparing', source_documents_revision = 0`));
+    }
+    const query = commerceTestQuery(database);
+    const before = snapshot(query);
+    assert.throws(() => retireCutovers(database), /commerce_requires_ready_storage_or_empty_bootstrap/, condition);
+    assert.deepEqual(snapshot(query), before);
+    assert.deepEqual(query("SELECT name FROM sqlite_schema WHERE name = 'commerce_runtime_authority'"), []);
+  }
+});
+
+test('runtime and bootstrap refuse a missing compatibility record before writing', async t => {
+  const database = createCurrentCommerceDatabase(t);
+  const query = commerceTestQuery(database);
+  const [trigger] = query("SELECT sql FROM sqlite_schema WHERE name = 'commerce_notification_outbox_control_delete_guard'");
+  database.exec(`DROP TRIGGER commerce_notification_outbox_control_delete_guard; DELETE FROM commerce_notification_outbox_control; ${trigger.sql}`);
+  assert.deepEqual(query('SELECT * FROM commerce_runtime_authority'), []);
+  await assert.rejects(runBootstrapCommerce(args, { configs: [commerceTestConfig], query: sql => {
+    assert.match(sql, /^(SELECT|PRAGMA)/);
+    return query(sql);
+  } }), /requires ready Commerce storage/);
 });
