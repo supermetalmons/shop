@@ -1,31 +1,11 @@
-import {
-  usesClearCard3dRevealFlow,
-  usesInteractiveCardPackRevealFlow,
-  usesMiNotePack3dRevealFlow,
-  type DropRevealRenderer,
-} from '../../config/dropsExtraContent';
-import type { DrifCardConfig } from '../../drifCards';
-import { clearCardModelUrl } from '../../lib/clearCardModels';
-import { getInteractiveCardPackCardByFigureId } from '../../lib/interactiveCardPackReveal';
+import type { DropRevealRenderer } from '../../config/dropsExtraContent';
 import type { InventoryItem } from '../../types';
-
-export type CardViewer =
-  | { mode: 'clear-pack'; dropId: string }
-  | { mode: 'clear-card'; dropId: string; figureId: number }
-  | { mode: 'poncho-card'; dropId: string; figureId: number; card: DrifCardConfig };
+import { revealRenderers } from './renderers/registry';
 
 export function resolveItemViewer(
-  { kind, dropId, dudeId }: Pick<InventoryItem, 'kind' | 'dropId' | 'dudeId'>,
+  item: InventoryItem,
   renderer: DropRevealRenderer,
-): CardViewer | null {
-  if (kind === 'box') return usesClearCard3dRevealFlow(renderer) ? { mode: 'clear-pack', dropId } : null;
-  if (kind !== 'dude' || typeof dudeId !== 'number') return null;
-  if (usesClearCard3dRevealFlow(renderer) && clearCardModelUrl(dudeId)) {
-    return { mode: 'clear-card', dropId, figureId: dudeId };
-  }
-  if (usesInteractiveCardPackRevealFlow(renderer) || usesMiNotePack3dRevealFlow(renderer)) {
-    const card = getInteractiveCardPackCardByFigureId(dropId, dudeId);
-    if (card) return { mode: 'poncho-card', dropId, figureId: dudeId, card };
-  }
-  return null;
+  source: 'selection' | 'inventory' | 'shipment' = 'selection',
+) {
+  return revealRenderers[renderer].itemViewer?.(item, source) ?? null;
 }

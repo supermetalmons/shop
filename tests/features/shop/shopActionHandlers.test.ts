@@ -40,7 +40,7 @@ type RigProps = {
 type RigRuntime = {
   openBox?: () => Promise<void>;
   reveal?: () => Promise<void> | void;
-  ponchoReveal?: () => Promise<'resolved' | 'retry'> | 'resolved' | 'retry';
+  requestReveal?: () => Promise<'resolved' | 'retry'> | 'resolved' | 'retry';
   run?: (request: Parameters<HandlerOptions['continuation']['run']>[0]) => Promise<unknown>;
 };
 
@@ -120,7 +120,7 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
         getCurrentOverlay: () => props.overlay,
         openSelectedBox: async (item: InventoryItem) => { record('open-box', item); await runtime.openBox?.(); },
         handleRevealOverlayClick: () => { record('reveal'); return runtime.reveal?.(); },
-        handlePonchoOverlayRequestReveal: () => { record('poncho-reveal'); return runtime.ponchoReveal?.() ?? 'resolved'; },
+        requestReveal: () => { record('request-reveal'); return runtime.requestReveal?.() ?? 'resolved'; },
         openPendingReveal: async (item: InventoryItem, rect: DOMRect) => { record('pending-reveal', { item, rect }); },
       },
     } as unknown as HandlerOptions;
@@ -270,7 +270,7 @@ test('a retained reveal handler cannot start sign-in or advance a reopened pack 
   context.rerender({ ...context.initial, generation: 2, overlay: { ...context.initial.overlay!, hasRevealAttempted: true } });
   await act(async () => {
     await old.handleRevealOverlayClick();
-    assert.equal(await old.handlePonchoOverlayRequestReveal(), 'retry');
+    assert.equal(await old.requestReveal(), 'retry');
   });
   assert.deepEqual(context.signInRequests, []);
   assert.equal(context.calls.length, 0);
@@ -320,7 +320,7 @@ test('an early reveal for the opening pack waits for confirmation once and stays
   let revealApiCalls = 0;
   const context = rig({ connectedWallet: owner }, {
     openBox: () => confirmation.promise,
-    ponchoReveal: async () => {
+    requestReveal: async () => {
       await confirmation.promise;
       revealApiCalls += 1;
       return reveal.promise;
@@ -337,22 +337,22 @@ test('an early reveal for the opening pack waits for confirmation once and stays
     { id: pack.id, dropId: 'other-drop' },
   ]) {
     context.rerender({ ...context.initial, overlay });
-    await act(async () => { assert.equal(await context.result.current.handlers.handlePonchoOverlayRequestReveal(), 'retry'); });
+    await act(async () => { assert.equal(await context.result.current.handlers.requestReveal(), 'retry'); });
     assert.equal(context.calls.length, 1);
   }
   context.rerender({ ...context.initial, overlay: { id: pack.id, dropId: pack.dropId }, revealClosing: true });
-  await act(async () => { assert.equal(await context.result.current.handlers.handlePonchoOverlayRequestReveal(), 'retry'); });
+  await act(async () => { assert.equal(await context.result.current.handlers.requestReveal(), 'retry'); });
   assert.equal(context.calls.length, 1);
   context.rerender({ ...context.initial, overlay: { id: pack.id, dropId: pack.dropId } });
-  let first!: ReturnType<typeof context.result.current.handlers.handlePonchoOverlayRequestReveal>;
-  let second!: ReturnType<typeof context.result.current.handlers.handlePonchoOverlayRequestReveal>;
+  let first!: ReturnType<typeof context.result.current.handlers.requestReveal>;
+  let second!: ReturnType<typeof context.result.current.handlers.requestReveal>;
   act(() => {
-    first = context.result.current.handlers.handlePonchoOverlayRequestReveal();
-    second = context.result.current.handlers.handlePonchoOverlayRequestReveal();
+    first = context.result.current.handlers.requestReveal();
+    second = context.result.current.handlers.requestReveal();
   });
   assert.equal(first, second);
   assert.equal(context.calls.length, 2);
-  assert.equal(context.calls[1].action, 'poncho-reveal');
+  assert.equal(context.calls[1].action, 'request-reveal');
   assert.equal(context.signInRequests.length, 1);
   assert.equal(revealApiCalls, 0);
   await act(async () => { confirmation.resolve(); });

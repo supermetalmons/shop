@@ -1,24 +1,21 @@
-import type { DropRevealMode } from '../../config/dropsExtraContent';
 import { runDeferredOverlayActions, type DeferredOverlayAction, type DeferredOverlayActionKind } from '../../lib/deferredOverlayActions';
-import type { PonchoRevealDismissReadySource } from '../../components/PonchoRevealOverlay';
 import type { RevealRequestStatus } from '../reveal';
 import type { ShopRevealOptions } from './contracts';
 import { transitionOverlay, type Presentation, type OverlayEvent, type RevealResult } from './overlayState';
 import { closeModeForOverlay } from './layout';
-import { PONCHO_OUTSIDE_TAP_DISMISS_LOCK_MS, REVEAL_OUTSIDE_TAP_DISMISS_LOCK_MS } from './sounds';
+import { REVEAL_OUTSIDE_TAP_DISMISS_LOCK_MS } from './sounds';
 import type { RevealOverlayState } from './types';
-import type { RevealAssets } from './useRevealAssets';
+import { planReveal } from './renderers/registry';
+import type { PackIdentity, RevealPlan } from './renderers/types';
+
+export type PresentationOptions = { inventorySnapshot?: Presentation['inventory']; plan?: RevealPlan };
 
 export type RevealSessionOptions = Pick<ShopRevealOptions,
   'connectedWallet' | 'owner' | 'localAccountWallet' | 'suspended' |
-  'walletModalVisible' | 'receiptTransferOpen' | 'inventory' | 'pendingOpenBoxes'
+  'walletModalVisible' | 'receiptTransferOpen' | 'inventory' | 'pendingOpenBoxes' | 'getDropContent'
 > & {
-  assets: Pick<RevealAssets,
-    'usesClearCard3dRevealForDropId' | 'usesAssetGatedRevealForDropId' |
-    'dropRevealIsAnimated' | 'revealFrameCountForDropId' | 'revealMediaStartForDropId' |
-    'revealClickMaxForDropId' | 'revealAutoplayStartForDropId' |
-    'revealRendererForDropId' | 'boxAspectRatioForDropId' | 'clearRevealVideos' | 'resetRevealAssets'
-  >;
+  releasePresentation: (plan: RevealPlan) => void;
+  resetRevealAssets: () => void;
 };
 
 type Opening = {
@@ -84,33 +81,41 @@ export function createRevealSession(initial: RevealSessionOptions) {
     lockedUntil = 0;
   }
 
+  function releaseActivePresentation() {
+    if (state.view && !isClosing()) options.releasePresentation(state.view.plan);
+  }
+
   function transition(key: number, event: OverlayEvent) {
     if (!state.view || state.view.generation !== key) return;
     const view = transitionOverlay(state.view, event);
     if (view === state.view) return;
     if (view && view.stage !== 'closing') {
+      if (view.plan !== state.view.plan) releaseActivePresentation();
       const frameOnly = event.type === 'tick' && view.overlay.phase === state.view.overlay.phase &&
         view.overlay.autoOpening === state.view.overlay.autoOpening;
       return publish({ view }, frameOnly);
     }
     state.request?.controller.abort();
     pendingOpening?.settle(false);
+    releaseActivePresentation();
     if (!view) {
       generation++;
       resetDismissal();
-      options.assets.clearRevealVideos();
     }
     publish({ view, startOpenLoading: null, request: null });
     flush();
   }
 
-  function present(overlay: RevealOverlayState, inventory = options.inventory) {
+  function present(overlay: RevealOverlayState, overrides?: PresentationOptions) {
     if (!mounted || options.suspended) return false;
+    const plan = overrides?.plan ?? planReveal(options.getDropContent(overlay.dropId), overlay.viewerMode);
+    const inventory = overrides?.inventorySnapshot ?? options.inventory;
+    releaseActivePresentation();
     resetDismissal();
     state.request?.controller.abort();
     pendingOpening?.settle(false);
     const view: Presentation = {
-      stage: 'entering', generation: ++generation, overlay, inventory, pendingOpenBoxes: options.pendingOpenBoxes,
+      stage: 'entering', generation: ++generation, overlay, plan, inventory, pendingOpenBoxes: options.pendingOpenBoxes,
     };
     publish({ view, request: null });
     return true;
@@ -134,7 +139,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
     cancelOperations();
     deferred = [];
     resetDismissal();
-    options.assets.clearRevealVideos();
+    releaseActivePresentation();
     publish({ view: null, startOpenLoading: null, request: null });
   }
 
@@ -145,7 +150,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
     const localChanged = previous.localAccountWallet !== next.localAccountWallet;
     if (localChanged || previous.connectedWallet !== next.connectedWallet) {
       discardRevealOverlay();
-      if (localChanged) next.assets.resetRevealAssets();
+      if (localChanged) next.resetRevealAssets();
       return;
     }
     if (previous.owner !== next.owner) {
@@ -162,6 +167,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
     mounted = false;
     generation++;
     cancelOperations();
+    releaseActivePresentation();
     state = { view: null, startOpenLoading: null, request: null };
     shopSnapshot = state;
     deferred = [];
@@ -200,10 +206,10 @@ export function createRevealSession(initial: RevealSessionOptions) {
     return {
       isCurrent: current,
       assertCurrent,
-      beforeWalletRequest(allowEarlyInteraction: boolean) {
+      beforeWalletRequest() {
         assertCurrent();
         walletRequested = true;
-        if (allowEarlyInteraction) transition(key, { type: 'ready' });
+        if (state.view?.plan.renderer.allowEarlyInteraction) transition(key, { type: 'ready' });
       },
       reportError(error: unknown, report: () => void) {
         if (!ownsOpening() || error === cancelled || (!walletRequested && !current())) return;
@@ -234,90 +240,67 @@ export function createRevealSession(initial: RevealSessionOptions) {
       confirmed && isCurrent(opening.generation) ? reveal() : 'resolved' as const);
   }
 
-  function canDismissAssetGatedRevealOverlay(overlay: Pick<RevealOverlayState, 'revealedIds'>) {
-    return complete && (!overlay.revealedIds?.length || (dismissReady && Date.now() >= lockedUntil));
-  }
-
   function dismissWhenReady(key: number, escape = false) {
-    const overlay = getCurrentOverlay();
-    if (!overlay || !isCurrent(key)) return;
+    if (!state.view || !isCurrent(key)) return;
     if (escape && (options.walletModalVisible || options.receiptTransferOpen)) return;
+    const { overlay, plan } = state.view;
     if (overlay.viewerMode) return closeRevealOverlay();
-    const { assets } = options;
-    if (assets.usesAssetGatedRevealForDropId(overlay.dropId)) {
-      if (canDismissAssetGatedRevealOverlay(overlay)) closeRevealOverlay();
-      return;
-    }
-    if (!escape) {
-      const results = Boolean(overlay.revealedIds?.length);
-      if (results && assets.dropRevealIsAnimated(overlay.dropId) && overlay.frame < assets.revealFrameCountForDropId(overlay.dropId)) {
-        return transition(key, { type: 'fast-forward' });
-      }
-      if (overlay.hasRevealAttempted && state.request?.id === overlay.id) return;
-      if (results && Date.now() < lockedUntil) return;
-    }
-    closeRevealOverlay();
+    const action = plan.renderer.dismissal({
+      overlay, content: plan.content, escape, pending: state.request?.id === overlay.id,
+      complete, ready: dismissReady, locked: Date.now() < lockedUntil,
+    });
+    if (action === 'fast-forward') transition(key, { type: 'fast-forward' });
+    if (action === 'close') closeRevealOverlay();
   }
 
-  function forPresentation(key: number) {
+  function forPresentation(key: number, plan: RevealPlan | undefined) {
+    const ownedView = () => state.view?.generation === key && state.view.plan === plan ? state.view : null;
+    const isCurrentPresentation = () => ownedView() !== null && isCurrent(key);
     return {
       playback: {
         subscribe,
-        getSnapshot: () => state.view?.generation === key ? state.view.overlay.frame : 0,
+        getSnapshot: () => ownedView()?.overlay.frame ?? 0,
         tick() {
-          if (!isCurrent(key) || !state.view) return;
-          const { dropId } = state.view.overlay;
-          transition(key, {
-            type: 'tick',
-            frameCount: options.assets.revealFrameCountForDropId(dropId),
-            mediaStart: options.assets.revealMediaStartForDropId(dropId),
-          });
+          if (!isCurrentPresentation()) return;
+          transition(key, { type: 'tick' });
         },
       },
-      isCurrentPresentation: () => state.view !== null && isCurrent(key),
-      beginRevealAttempt(boxAssetId: string, dropId: string, mode: DropRevealMode) {
-        const { assets } = options;
-        transition(key, {
-          type: 'advance', mode,
-          clickMax: assets.revealClickMaxForDropId(dropId),
-          autoplayStart: assets.revealAutoplayStartForDropId(dropId),
-        });
+      isCurrentPresentation,
+      beginRevealAttempt(boxAssetId: string, dropId: string) {
+        if (isCurrentPresentation()) transition(key, { type: 'advance' });
         return {
           finish(status: RevealRequestStatus) {
-            if (status === 'retry') transition(key, { type: 'retry', generation: key, boxAssetId, dropId });
+            if (status === 'retry' && isCurrentPresentation()) {
+              transition(key, { type: 'retry', generation: key, boxAssetId, dropId });
+            }
           },
         };
       },
       resolveReveal(id: string, result: RevealResult) {
         const overlay = getCurrentOverlay();
-        if (!overlay || overlay.id !== id || !isCurrent(key)) return;
-        transition(key, { type: 'result', result, mediaStart: options.assets.revealMediaStartForDropId(overlay.dropId) });
-      },
-      lockRevealDismissal() {
-        if (generation === key) lockedUntil = Date.now() + REVEAL_OUTSIDE_TAP_DISMISS_LOCK_MS;
+        if (!overlay || overlay.id !== id || !isCurrentPresentation()) return;
+        if (result.revealedIds.length) lockedUntil = Date.now() + REVEAL_OUTSIDE_TAP_DISMISS_LOCK_MS;
+        transition(key, { type: 'result', result });
       },
       finalizeRevealOverlayDismissal() {
-        if (isClosing()) transition(key, { type: 'dismiss' });
+        if (ownedView()?.stage === 'closing') transition(key, { type: 'dismiss' });
       },
-      dismissRevealWhenReady: () => dismissWhenReady(key),
-      updateAssetGatedRevealComplete(value: boolean) {
-        if (generation === key) complete = value;
+      dismissRevealWhenReady() {
+        if (ownedView()) dismissWhenReady(key);
       },
-      updatePonchoDismissReady(ready: boolean, source?: PonchoRevealDismissReadySource) {
-        if (generation !== key) return;
+      updateRevealComplete(value: boolean) {
+        if (isCurrentPresentation()) complete = value;
+      },
+      updateDismissReady(ready: boolean, delayMs = 0) {
+        if (!isCurrentPresentation()) return;
         dismissReady = ready;
-        if (ready) lockedUntil = source === 'row' ? 0 : Date.now() + PONCHO_OUTSIDE_TAP_DISMISS_LOCK_MS;
+        lockedUntil = ready && delayMs ? Date.now() + delayMs : 0;
       },
-      updateClearCardDismissReady(ready: boolean) {
-        if (generation !== key) return;
-        dismissReady = ready;
-        lockedUntil = 0;
-      },
-      resolvePackIdentity({ id, dropId, packMediaId, name, image }: {
-        id: string; dropId: string; packMediaId: number; name?: string; image?: string;
-      }) {
+      resolvePackIdentity({ id, dropId, packMediaId, name, image }: PackIdentity) {
         const overlay = getCurrentOverlay();
-        if (overlay?.id === id && overlay.dropId === dropId) transition(key, { type: 'identity', packMediaId, name, image });
+        if (isCurrentPresentation() && overlay?.id === id && overlay.dropId === dropId) {
+          transition(key, { type: 'identity', packMediaId, name, image });
+        }
       },
     };
   }
@@ -334,7 +317,7 @@ export function createRevealSession(initial: RevealSessionOptions) {
       canOpenFor: (wallet: string, owner: string | undefined) =>
         mounted && !pendingOpening && !options.suspended && options.connectedWallet === wallet && options.owner === owner,
       beginBoxOpening, beginRevealRequest, revealAfterOpeningConfirmation,
-      queueOverlayAction, presentRevealOverlay: present, closeRevealOverlay, discardRevealOverlay, canDismissAssetGatedRevealOverlay,
+      queueOverlayAction, presentRevealOverlay: present, closeRevealOverlay, discardRevealOverlay,
       dismissRevealOverlay: () => transition(generation, { type: 'dismiss' }),
     },
   };

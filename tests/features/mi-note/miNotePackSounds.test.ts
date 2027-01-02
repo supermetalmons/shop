@@ -31,7 +31,7 @@ const { MI_NOTE_PACK_SOUND_URLS, playMiNotePackSound, preloadMiNotePackSounds, u
 imports.deregister();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
 const { useRevealAssets } = await import('../../../src/shop/reveal/useRevealAssets.ts');
-const { getFrontendDrop } = await import('../../../src/config/deployment.ts');
+const { planReveal } = await import('../../../src/shop/reveal/renderers/registry.ts');
 const { resolveDropContent } = await import('../../../src/lib/dropContent.ts');
 
 beforeEach(() => {
@@ -170,8 +170,8 @@ test('preload, unlock, and playback failures remain nonblocking and can retry', 
 for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
   test(`${dropId} inventory preloads its eight sounds instead of generic reveal clips`, async () => {
     const preload = mock.method(player, 'preloadSound');
-    const { result } = renderHook(() => useRevealAssets({ getDropConfig: id => id ? getFrontendDrop(id) : undefined, getDropContent: resolveDropContent }));
-    await act(async () => { result.current.preloadRevealAssetsForPackMedia(dropId, 9); });
+    const { result } = renderHook(useRevealAssets);
+    await act(async () => { result.current.preloadOpening(planReveal(resolveDropContent(dropId)), dropId, 9); });
     assert.deepEqual(preload.mock.calls.map(call => call.arguments[0]), Object.values(MI_NOTE_PACK_SOUND_URLS));
   });
 }

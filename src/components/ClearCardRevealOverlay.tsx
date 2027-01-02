@@ -1,3 +1,4 @@
+import type { RevealRequestStatus } from '../shop/reveal';
 import {
   Component,
   lazy,
@@ -32,7 +33,6 @@ import {
   shouldProtectClearCardOverlayClick,
   type ClearCardRevealRequestState,
 } from '../lib/clearCardReveal';
-import type { PonchoDrifellaRevealRequestStatus } from '../lib/ponchoDrifellaReveal';
 import { useDarkColorScheme } from '../hooks/useDarkColorScheme';
 import { useStaticToModelHandoff } from '../hooks/useStaticToModelHandoff';
 import { useViewerDismissInput } from '../hooks/useViewerDismissInput';
@@ -85,7 +85,7 @@ type ClearCardRevealOverlayProps = {
   loadingImageSrc?: string;
   resetKey: string | number;
   boxName: string;
-  onRequestReveal?: () => PonchoDrifellaRevealRequestStatus | void | Promise<PonchoDrifellaRevealRequestStatus | void>;
+  onRequestReveal?: () => RevealRequestStatus | void | Promise<RevealRequestStatus | void>;
   onPlayHit?: () => void;
   onPlayBreak?: () => void;
   onDismiss?: () => void;

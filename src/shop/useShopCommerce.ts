@@ -87,7 +87,7 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
     ...reveal,
     revealLoading: reveal.revealLoading || (action.signingIn === 'reveal' ? reveal.revealOverlay?.id || null : null),
     handleRevealOverlayClick: handlers.handleRevealOverlayClick,
-    handlePonchoOverlayRequestReveal: handlers.handlePonchoOverlayRequestReveal,
+    requestReveal: handlers.requestReveal,
   };
   const receiptControls = useReceiptViewerControls({
     receiptView, modals, signer, receiptActions: { ...receipts, handleAdminIrlRedeem: handlers.handleAdminIrlRedeem },

@@ -1,13 +1,7 @@
-import {
-  type CSSProperties,
-  type TransitionEvent
-} from 'react';
-import {
-  InventoryItem
-} from '../../types';
-import {
-  type RevealOverlayPhase
-} from '../reveal';
+import type { CSSProperties, TransitionEvent } from 'react';
+import type { DrifCardConfig } from '../../drifCards';
+import type { InventoryItem } from '../../types';
+import type { RevealOverlayPhase } from '../reveal';
 
 export type ReceiptViewerSource = Pick<InventoryItem, 'id' | 'dropId' | 'name' | 'image'>;
 
@@ -37,23 +31,20 @@ export type RevealOverlayState = {
   targetRect: OverlayRect;
   phase: RevealOverlayPhase;
   frame: number;
-  advanceClicks: number;
   revealedIds?: number[];
   packMediaId?: number;
-  interactiveRevealCardId?: number;
+  cards?: DrifCardConfig[];
   viewerMode?: 'poncho-card' | 'clear-card' | 'clear-pack' | 'mi-note-pack' | 'receipt-image';
   imageViewerSize?: ImageViewerSize;
   receiptImages?: ReceiptViewerImage[];
   adminIrlRedeemReceipt?: InventoryItem;
-  viewerFigureId?: number;
   hasRevealAttempted?: boolean;
   autoOpening?: boolean;
-  autoMode?: 'normal' | 'fast';
 };
 
 export type ViewerOverlayInput = Pick<RevealOverlayState,
   'id' | 'dropId' | 'name' | 'image' | 'originRect' | 'targetRect' | 'sourceElement' |
-  'revealedIds' | 'packMediaId' | 'viewerFigureId' | 'imageViewerSize' | 'receiptImages' | 'adminIrlRedeemReceipt'
+  'revealedIds' | 'packMediaId' | 'cards' | 'imageViewerSize' | 'receiptImages' | 'adminIrlRedeemReceipt'
 > & {
   viewerMode: NonNullable<RevealOverlayState['viewerMode']>;
 };

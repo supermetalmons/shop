@@ -102,7 +102,7 @@ function receiptHarness(
     id: receipt.id, dropId: drop.dropId, name: receipt.name,
     originRect: { left: 0, top: 0, width: 100, height: 100 },
     targetRect: { left: 0, top: 0, width: 100, height: 100 },
-    phase: 'revealed', frame: 0, advanceClicks: 0,
+    phase: 'revealed', frame: 0,
     viewerMode: 'receipt-image', imageViewerSize: 'receipt',
     receiptImages: [{ key: receipt.id, name: receipt.name }], adminIrlRedeemReceipt: receipt,
   };

@@ -1,38 +1,33 @@
-import type { DropRevealMode } from '../../config/dropsExtraContent';
+import { sameRevealOverlayRect, type RevealOverlayViewport } from '../../lib/revealOverlayLayout';
 import type { InventoryItem, PendingOpenBox } from '../../types';
 import { applyRevealRequestRetry, resolveRevealOverlayPhaseAfterReveal } from '../reveal';
-import type { OverlayRect, RevealOverlayCloseMode, RevealOverlayState } from './types';
+import type { PreparedReveal, RevealPlan } from './renderers/types';
+import type { RevealOverlayCloseMode, RevealOverlayState } from './types';
 
 export type Presentation = {
   generation: number;
   overlay: RevealOverlayState;
+  plan: RevealPlan;
   inventory: InventoryItem[];
   pendingOpenBoxes: PendingOpenBox[];
 } & ({ stage: 'entering' | 'active' } | { stage: 'closing'; mode: RevealOverlayCloseMode });
 
-export type RevealResult = {
-  revealedIds: number[];
-  revealMode: DropRevealMode;
-  usesAssetGatedFlow: boolean;
-  usesInteractiveCardPackFlow: boolean;
-  interactiveRevealCardId?: number;
-};
+export type RevealResult = PreparedReveal & { revealedIds: number[] };
 
 export type OverlayEvent =
-  | { type: 'activate' | 'dismiss' | 'ready' | 'fast-forward' }
+  | { type: 'activate' | 'dismiss' | 'ready' | 'advance' | 'fast-forward' | 'tick' }
   | { type: 'close'; mode: RevealOverlayCloseMode }
-  | { type: 'resize'; targetRect: OverlayRect }
+  | { type: 'resize'; viewport: RevealOverlayViewport }
   | { type: 'identity'; packMediaId: number; name?: string; image?: string }
-  | { type: 'advance'; mode: DropRevealMode; clickMax: number; autoplayStart: number }
   | { type: 'retry'; generation: number; boxAssetId: string; dropId: string }
-  | { type: 'result'; result: RevealResult; mediaStart: number }
-  | { type: 'tick'; frameCount: number; mediaStart: number };
+  | { type: 'result'; result: RevealResult };
 
 export function transitionOverlay(view: Presentation, event: OverlayEvent): Presentation | null {
   if (event.type === 'dismiss') return null;
   if (view.stage === 'closing') return view;
-  const { overlay } = view;
-  const update = (changes: Partial<RevealOverlayState>) => ({ ...view, overlay: { ...overlay, ...changes } });
+  const { overlay, plan } = view;
+  const update = (changes: Partial<RevealOverlayState>, nextPlan = plan) =>
+    ({ ...view, plan: nextPlan, overlay: { ...overlay, ...changes } });
   switch (event.type) {
     case 'activate':
       return view.stage === 'entering' ? { ...view, stage: 'active' } : view;
@@ -40,20 +35,22 @@ export function transitionOverlay(view: Presentation, event: OverlayEvent): Pres
       return view.stage === 'entering' ? null : { ...view, stage: 'closing', mode: event.mode };
     case 'ready':
       return overlay.phase === 'preparing' ? update({ phase: 'ready' }) : view;
-    case 'resize':
-      return update({ targetRect: event.targetRect });
+    case 'resize': {
+      const ratio = overlay.viewerMode
+        ? overlay.targetRect.width / Math.max(1, overlay.targetRect.height)
+        : plan.content.box.aspectRatio;
+      const targetRect = plan.renderer.target(event.viewport, ratio, overlay.imageViewerSize);
+      return sameRevealOverlayRect(overlay.targetRect, targetRect) ? view : update({ targetRect });
+    }
     case 'identity':
       return overlay.packMediaId ? view : update({
         packMediaId: event.packMediaId, name: event.name || overlay.name, image: event.image,
       });
-    case 'advance': {
-      if (overlay.phase !== 'ready' || overlay.autoOpening) return view;
-      if (event.mode !== 'animated') return update({ hasRevealAttempted: true, advanceClicks: 0 });
-      const results = Boolean(overlay.revealedIds?.length);
-      const frame = overlay.frame < event.clickMax ? overlay.frame + 1
-        : overlay.frame === event.clickMax && results ? event.autoplayStart : overlay.frame;
-      const autoplay = results && frame === event.autoplayStart && frame !== overlay.frame;
-      return update({ frame, hasRevealAttempted: true, advanceClicks: 0, ...(autoplay && { autoOpening: true, autoMode: 'normal' }) });
+    case 'advance':
+    case 'fast-forward':
+    case 'tick': {
+      const changes = plan.renderer.playback?.step(event.type, overlay, plan.content);
+      return changes ? update(changes) : view;
     }
     case 'retry': {
       const next = applyRevealRequestRetry(overlay, {
@@ -63,28 +60,16 @@ export function transitionOverlay(view: Presentation, event: OverlayEvent): Pres
       return next && next !== overlay ? { ...view, overlay: next } : view;
     }
     case 'result': {
-      const { revealedIds, usesInteractiveCardPackFlow, interactiveRevealCardId, revealMode, usesAssetGatedFlow } = event.result;
-      const hasResults = revealedIds.length > 0;
+      const { revealedIds, cards, fallback: nextPlan = plan } = event.result;
+      const { reveal } = nextPlan.content;
       return update({
         phase: resolveRevealOverlayPhaseAfterReveal({
-          currentPhase: overlay.phase, revealMode, usesAssetGatedFlow, frame: overlay.frame, mediaStart: event.mediaStart, hasResults,
+          currentPhase: overlay.phase, revealMode: reveal.mode, usesAssetGatedFlow: !nextPlan.renderer.playback,
+          frame: overlay.frame, mediaStart: reveal.frameTiming?.mediaStart ?? 1, hasResults: revealedIds.length > 0,
         }),
         revealedIds,
-        interactiveRevealCardId: usesInteractiveCardPackFlow && hasResults
-          ? overlay.interactiveRevealCardId ?? interactiveRevealCardId : undefined,
-      });
-    }
-    case 'fast-forward':
-      return overlay.autoOpening || overlay.phase !== 'ready' || !overlay.revealedIds?.length ? view
-        : update({ autoOpening: true, autoMode: 'fast', hasRevealAttempted: true, advanceClicks: 0 });
-    case 'tick': {
-      if (!overlay.autoOpening) return view;
-      const frame = Math.min(overlay.frame + 1, event.frameCount);
-      return update({
-        frame,
-        phase: overlay.revealedIds?.length && frame >= event.mediaStart ? 'revealed' : overlay.phase,
-        ...(frame >= event.frameCount && { autoOpening: false, autoMode: undefined }),
-      });
+        cards: overlay.cards ?? cards,
+      }, nextPlan);
     }
   }
 }

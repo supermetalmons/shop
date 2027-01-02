@@ -1,3 +1,4 @@
+import type { RevealRequestStatus } from '../shop/reveal';
 import {
   useCallback,
   useEffect,
@@ -23,7 +24,6 @@ import {
   type PonchoDrifellaRevealPhase,
   type PonchoDrifellaRevealPlayer,
   type PonchoDrifellaRevealPlayerViewState,
-  type PonchoDrifellaRevealRequestStatus,
   usePonchoDrifellaCardAssetsReady,
   usePonchoDrifellaImageCacheGeneration,
 } from '../lib/ponchoDrifellaReveal';
@@ -60,7 +60,7 @@ type PonchoRevealSharedProps = {
   packSequence?: InteractiveCardPackRevealSequence;
   cardLabel?: string;
   resetKey: string | number;
-  onRequestReveal?: () => PonchoDrifellaRevealRequestStatus | void | Promise<PonchoDrifellaRevealRequestStatus | void>;
+  onRequestReveal?: () => RevealRequestStatus | void | Promise<RevealRequestStatus | void>;
   onPlayClick?: () => void;
   onPlayReveal?: () => void;
   onPlayCardSwipe?: () => void;

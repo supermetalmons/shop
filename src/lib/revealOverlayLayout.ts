@@ -160,14 +160,6 @@ export function calcContainedMediaRect(
   };
 }
 
-export function calcAspectLockedRevealOriginRect(
-  originRect: DOMRect,
-  targetRect: Readonly<Pick<PonchoDrifellaFrameRect, 'width' | 'height'>>,
-): DOMRect {
-  const rect = calcContainedMediaRect(originRect, targetRect.width / Math.max(1, targetRect.height));
-  return new DOMRect(rect.left, rect.top, rect.width, rect.height);
-}
-
 export function calcContainedMediaRevealOriginRect(
   originRect: Readonly<PonchoDrifellaFrameRect>,
   targetRect: Readonly<PonchoDrifellaFrameRect>,

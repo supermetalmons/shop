@@ -1,6 +1,5 @@
 import { PublicKey } from '@solana/web3.js';
 import { revealDudes, revealDudesSubmissionUnknownDetails } from '../../api/commerce';
-import { dropPolicy, usesClearCard3dRevealFlow, usesMiNotePack3dRevealFlow } from '../../config/dropsExtraContent';
 import { buildStartOpenBoxTxWithPending, fetchBoxMinterConfig } from '../../lib/boxMinter';
 import { reconcileSubmittedTransaction, recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { prepareTransaction } from '../../lib/solanaTransaction';
@@ -12,7 +11,7 @@ export async function submitBoxOpening(
   options: Pick<ShopRevealOptions, 'publicKey' | 'boxLabelForDropId' | 'requireKnownDropConfig' |
     'getDropConnection' | 'sendAndConfirmViaConnection' | 'retryAfterBlockhashExpiry'>,
   item: InventoryItem,
-  opening: { isCurrent: () => boolean; assertCurrent: () => void; beforeWalletRequest: (early: boolean) => void },
+  opening: { isCurrent: () => boolean; assertCurrent: () => void; beforeWalletRequest: () => void },
 ): Promise<void> {
   const { assertCurrent } = opening;
   assertCurrent();
@@ -22,14 +21,12 @@ export async function submitBoxOpening(
   const connection = options.getDropConnection(drop.dropId);
   const config = await fetchBoxMinterConfig(connection, drop, 'operations');
   assertCurrent();
-  const renderer = dropPolicy(drop).reveal?.renderer;
-  const early = usesClearCard3dRevealFlow(renderer) || usesMiNotePack3dRevealFlow(renderer);
   const sendOnce = async () => {
     assertCurrent();
     const { tx, pendingPda } = await prepareTransaction(() => buildStartOpenBoxTxWithPending(
       connection, config, publicKey, new PublicKey(item.id), drop,
     ));
-    opening.beforeWalletRequest(early);
+    opening.beforeWalletRequest();
     await options.sendAndConfirmViaConnection(tx, connection, {
       assertWalletCurrent: assertCurrent,
       onAlreadyProcessedWithoutSignature: () => recoverAlreadyProcessedAccounts(connection, [pendingPda]),

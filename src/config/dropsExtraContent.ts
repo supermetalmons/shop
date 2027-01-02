@@ -62,22 +62,6 @@ export type DropRevealSoundProfile = {
   revealVolume: number;
 };
 
-export function usesInteractiveCardPackRevealFlow(renderer: DropRevealRenderer | undefined): boolean {
-  return renderer === 'interactive_card_pack' || renderer === 'poncho_drifella';
-}
-
-export function usesClearCard3dRevealFlow(renderer: DropRevealRenderer | undefined): boolean {
-  return renderer === 'clear_card_3d';
-}
-
-export function usesMiNotePack3dRevealFlow(renderer: DropRevealRenderer | undefined): boolean {
-  return renderer === 'mi_note_pack_3d';
-}
-
-export function usesAssetGatedRevealFlow(renderer: DropRevealRenderer | undefined): boolean {
-  return usesInteractiveCardPackRevealFlow(renderer) || usesClearCard3dRevealFlow(renderer) || usesMiNotePack3dRevealFlow(renderer);
-}
-
 type RevealPolicy = { sound?: Partial<DropRevealSoundProfile> } & (
   | { renderer: 'default'; frameSequence: DropRevealFrameSourceSequence; packFrames?: never; cards?: never }
   | {

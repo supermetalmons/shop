@@ -1,15 +1,10 @@
+import type { CSSProperties } from 'react';
+import type { RevealPlan } from './renderers/types';
 import {
-  usesClearCard3dRevealFlow,
-  usesInteractiveCardPackRevealFlow,
-  usesMiNotePack3dRevealFlow,
-  type DropRevealRenderer
-} from '../../config/dropsExtraContent';
-import {
-  calcClearCardRevealTargetRect,
-  calcPonchoDrifellaRevealTargetRect,
   getRevealOverlayViewport as getOverlayViewport,
   INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO,
   INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO,
+  revealOverlayStyleVars,
   sameRevealOverlayRect,
   offsetRevealOverlayRectForViewport
 } from '../../lib/revealOverlayLayout';
@@ -102,15 +97,8 @@ export function calcReceiptViewerTargetRectInViewport(
   );
 }
 
-export function calcRevealTargetRectForRendererInViewport(
-  revealRenderer: DropRevealRenderer | undefined,
-  aspectRatio: number,
-  viewport = getOverlayViewport(),
-): OverlayRect {
-  return offsetRevealOverlayRectForViewport(
-    calcRevealTargetRectForRenderer(viewport.width, viewport.height, revealRenderer, aspectRatio),
-    viewport,
-  );
+export function calcRevealTargetRectInViewport(aspectRatio: number, viewport = getOverlayViewport()): OverlayRect {
+  return offsetRevealOverlayRectForViewport(calcRevealTargetRect(viewport.width, viewport.height, aspectRatio), viewport);
 }
 
 export function getRenderedImagePreview(root: HTMLElement, fallback?: string): { src?: string; aspectRatio?: number; } {
@@ -123,20 +111,31 @@ export function getRenderedImagePreview(root: HTMLElement, fallback?: string): {
   return { src: src || fallback, aspectRatio: naturalAspectRatio };
 }
 
-function calcRevealTargetRectForRenderer(
-  viewportWidth: number,
-  viewportHeight: number,
-  revealRenderer: DropRevealRenderer | undefined,
-  aspectRatio: number,
-): OverlayRect {
-  if (usesMiNotePack3dRevealFlow(revealRenderer)) {
-    return { left: 0, top: 0, width: viewportWidth, height: viewportHeight };
-  }
-  if (usesInteractiveCardPackRevealFlow(revealRenderer)) {
-    return calcPonchoDrifellaRevealTargetRect(viewportWidth, viewportHeight);
-  }
-  if (usesClearCard3dRevealFlow(revealRenderer)) {
-    return calcClearCardRevealTargetRect(viewportWidth, viewportHeight);
-  }
-  return calcRevealTargetRect(viewportWidth, viewportHeight, aspectRatio);
+export function revealGeometry(
+  { renderer, content }: RevealPlan,
+  origin?: OverlayRect | null,
+  aspectRatio = content.box.aspectRatio,
+  size?: ImageViewerSize,
+) {
+  const targetRect = renderer.target(getOverlayViewport(), aspectRatio, size);
+  const originRect = origin ? (renderer.origin?.(origin, targetRect, aspectRatio) ?? origin) : targetRect;
+  return { originRect, targetRect };
+}
+
+export function findInventoryElement(id: string) {
+  if (typeof document === 'undefined') return null;
+  const safeId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/"/g, '\\"');
+  return document.querySelector<HTMLElement>(`[data-inventory-id="${safeId}"]`);
+}
+
+export function overlayStyle({ renderer }: RevealPlan, overlay: RevealOverlayState, mode: RevealOverlayCloseMode):
+  CSSProperties & Partial<Record<`--${string}`, string>> {
+  const style = renderer.style?.(overlay) ?? revealOverlayStyleVars(overlay);
+  return mode === 'fade' ? {
+    ...style,
+    '--reveal-close-transform': 'none',
+    '--reveal-close-opacity': '0',
+    '--reveal-close-transition': 'transform 220ms ease, opacity 220ms ease',
+    '--receipt-return-outline-color': 'transparent',
+  } : style;
 }

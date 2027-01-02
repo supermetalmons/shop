@@ -3,6 +3,8 @@ import { createElement } from 'react';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import { resolveDropContent } from '../../../src/lib/dropContent.ts';
+import { getInteractiveCardPackCardByFigureId } from '../../../src/lib/interactiveCardPackReveal.ts';
+import { calcReceiptViewerTargetRectInViewport } from '../../../src/shop/reveal/layout.ts';
 import type { ShopRevealOptions } from '../../../src/shop/reveal/contracts.ts';
 import type { ShopRevealController } from '../../../src/shop/reveal/useShopReveal.ts';
 import type { InventoryItem } from '../../../src/types.ts';
@@ -77,7 +79,8 @@ test('opening starts only required card assets and the viewer reuses their pendi
   const { options } = fixture();
   const { result } = renderHook(useShopReveal, { initialProps: options });
   act(() => assert.equal(openCardViewer(result.current, cardViewers[2]), true));
-  const card = result.current.presentation.interactiveViewerCard!;
+  const card = result.current.revealOverlay?.cards?.[0];
+  assert.ok(card);
   assert.deepEqual(images.map((image) => image.src), getDrifCardVisualAssetSources(card));
   assert.ok(images.every((image) => image.fetchPriority === 'high'));
   assert.ok(!images.some((image) => image.src === card.foilSrc));
@@ -140,7 +143,7 @@ function checkViewerDismissal(
   act(flushFrame);
   assert.equal(result.current.revealOverlayActive, true);
   const overlay = result.current.revealOverlay!;
-  const style = result.current.presentation.revealOverlayStyle;
+  const style = result.current.overlayStyle;
   assert.notDeepEqual(overlay.originRect, overlay.targetRect);
   assert.ok(Math.abs(overlay.originRect.left + overlay.originRect.width / 2 - (origin.left + origin.width / 2)) < 0.000001);
   assert.ok(Math.abs(overlay.originRect.top + overlay.originRect.height / 2 - (origin.top + origin.height / 2)) < 0.000001);
@@ -190,7 +193,7 @@ function checkViewerDismissal(
   assert.equal(result.current.revealOverlayClosing, true);
   assert.equal(sourceElement.style.visibility, closingVisibility);
   assert.equal(result.current.revealOverlay, overlay);
-  assert.deepEqual(result.current.presentation.revealOverlayStyle, closingStyle);
+  assert.deepEqual(result.current.overlayStyle, closingStyle);
   assert.equal(result.current.inventoryView, inventory);
 
   if (changeBeforeDismiss) {
@@ -198,14 +201,14 @@ function checkViewerDismissal(
     if (!sourceElement.isConnected) document.body.append(sourceElement);
     rerender({ ...options, inventory: [] });
     assert.equal(sourceElement.style.visibility, closingVisibility);
-    assert.deepEqual(result.current.presentation.revealOverlayStyle, closingStyle);
+    assert.deepEqual(result.current.overlayStyle, closingStyle);
   }
 
   for (const [target, propertyName] of [[child, completionProperty], [frame, ignoredProperty]] as const) {
     endTransition(target, propertyName);
     assert.equal(result.current.revealOverlay, overlay);
     assert.equal(result.current.revealOverlayClosing, true);
-    assert.deepEqual(result.current.presentation.revealOverlayStyle, closingStyle);
+    assert.deepEqual(result.current.overlayStyle, closingStyle);
     assert.equal(result.current.inventoryView, inventory);
     assert.equal(sourceElement.style.visibility, closingVisibility);
   }
@@ -240,18 +243,16 @@ for (const viewer of cardViewers) {
     act(() => assert.equal(openCardViewer(result.current, viewer), true));
     const overlay = result.current.revealOverlay!;
     assert.equal(overlay.viewerMode, viewer.viewerMode);
-    assert.equal(overlay.viewerFigureId, viewer.viewerMode === 'clear-pack' ? undefined : 1);
+    assert.deepEqual(overlay.cards, viewer.viewerMode === 'poncho-card'
+      ? [getInteractiveCardPackCardByFigureId(viewer.dropId, 1)] : undefined);
     assert.deepEqual(overlay.revealedIds, viewer.viewerMode === 'clear-card' ? [1] : undefined);
     assert.deepEqual(overlay.originRect, overlay.targetRect);
     assert.ok(overlay.targetRect.width > 0 && overlay.targetRect.height > 0);
     assert.equal(overlay.phase, 'revealed');
     assert.equal(overlay.frame, 1);
-    assert.equal(overlay.advanceClicks, 0);
     assert.equal(overlay.hasRevealAttempted, true);
     assert.equal(overlay.autoOpening, false);
-    assert.equal(overlay.autoMode, undefined);
     assert.equal(overlay.packMediaId, undefined);
-    assert.equal(overlay.interactiveRevealCardId, undefined);
     assert.equal(calls.cleared, 1);
     act(() => assert.equal(openCardViewer(result.current, viewer), false));
     assert.equal(result.current.revealOverlay, overlay);
@@ -342,15 +343,15 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     const { result } = renderHook(useShopReveal, { initialProps: options });
     act(() => result.current.viewItem(card));
     assert.equal(result.current.revealOverlay?.viewerMode, 'poncho-card');
-    assert.equal(result.current.presentation.interactiveViewerCard?.imageSrc, 'https://cdn.lil.org/nft/mi_note_cards/fronts/1430.webp');
-    assert.equal(result.current.presentation.interactiveViewerCard?.effect.source, 'mi_note_cards');
+    assert.equal(result.current.revealOverlay?.cards?.[0]?.imageSrc, 'https://cdn.lil.org/nft/mi_note_cards/fronts/1430.webp');
+    assert.equal(result.current.revealOverlay?.cards?.[0]?.effect.source, 'mi_note_cards');
     act(() => result.current.discardRevealOverlay());
     act(() => result.current.viewItem(pack));
     assert.equal(result.current.revealOverlay?.viewerMode, 'mi-note-pack');
     assert.equal(result.current.revealOverlay?.packMediaId, 2);
     assert.equal(result.current.revealOverlay?.revealedIds, undefined);
-    assert.equal(result.current.presentation.revealOverlayCanRenderMiNotePack3d, true);
-    assert.equal(result.current.presentation.revealOverlayCanRenderClearCard3d, false);
+    assert.equal(result.current.plan?.renderer.view, 'miNotePack');
+    assert.equal(result.current.plan?.content.reveal.renderer, 'mi_note_pack_3d');
     assert.equal(result.current.revealOverlay?.image, 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/2.webp');
     assert.equal(calls.cleared, 2);
   });
@@ -471,6 +472,31 @@ test('image viewers use the loaded artwork aspect ratio for apparel and future d
     act(() => result.current.discardRevealOverlay());
   }
 });
+
+for (const size of ['receipt', 'shipment', 'shipment-figure'] as const) {
+  test(`${size} resizes from the displayed image bounds`, t => {
+    const frames: FrameRequestCallback[] = [];
+    t.mock.method(globalThis, 'requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame));
+    const { innerWidth, innerHeight } = window;
+    t.after(() => { Object.assign(window, { innerWidth, innerHeight }); });
+    const { result } = renderHook(useShopReveal, { initialProps: fixture().options });
+    const resize = (width: number, height: number) => {
+      Object.assign(window, { innerWidth: width, innerHeight: height });
+      act(() => {
+        window.dispatchEvent(new window.Event('resize'));
+        frames.splice(0).forEach(frame => frame(0));
+      });
+    };
+    resize(1300, 900);
+    act(() => result.current.openImageViewer(receipt, null, { size, aspectRatio: 1445 / 877 }));
+    for (const [width, height] of [[390, 725], [1300, 900]]) {
+      const previous = result.current.revealOverlay!.targetRect;
+      resize(width, height);
+      assert.deepEqual(result.current.revealOverlay!.targetRect,
+        calcReceiptViewerTargetRectInViewport(previous.width / previous.height, size));
+    }
+  });
+}
 
 test('the shipment image overlay retains failure fallback and click dismissal without receipt controls', () => {
   let dismissed = 0;

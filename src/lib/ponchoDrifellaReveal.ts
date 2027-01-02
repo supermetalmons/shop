@@ -1,3 +1,4 @@
+import type { RevealRequestStatus } from '../shop/reveal';
 import { useEffect, useState } from 'react';
 import { getDrifCardAssetSources, type DrifCardConfig } from '../drifCards.ts';
 import {
@@ -54,7 +55,6 @@ type WaitForPonchoDrifellaResidentImageSourcesProgressivelyOptions = {
 };
 
 export type PonchoDrifellaRevealPhase = 'preparing' | 'ready' | 'revealed';
-export type PonchoDrifellaRevealRequestStatus = 'resolved' | 'retry';
 
 type PonchoDrifellaRevealStage =
   | 'idle'
@@ -68,13 +68,14 @@ type PonchoDrifellaRevealStage =
 
 const ponchoImageCacheGeneration = new WeakMap<PonchoDrifellaImageCache, number>();
 const ponchoImageCacheInvalidationListeners = new WeakMap<PonchoDrifellaImageCache, Set<() => void>>();
-const ponchoPendingImageElements = new WeakMap<PonchoDrifellaImageCache, Map<string, HTMLImageElement>>();
+type PendingImage = { image: HTMLImageElement; keepResident: boolean };
+const ponchoPendingImageElements = new WeakMap<PonchoDrifellaImageCache, Map<string, PendingImage>>();
 const ponchoImageLoadFailureCounts = new WeakMap<PonchoDrifellaImageCache, Map<string, number>>();
 
 function getPonchoDrifellaPendingElements(cache: PonchoDrifellaImageCache) {
   let pending = ponchoPendingImageElements.get(cache);
   if (!pending) {
-    pending = new Map<string, HTMLImageElement>();
+    pending = new Map<string, PendingImage>();
     ponchoPendingImageElements.set(cache, pending);
   }
   return pending;
@@ -279,7 +280,7 @@ export function clearPonchoDrifellaImageCache(imageCache: PonchoDrifellaImageCac
   setPonchoDrifellaCacheGeneration(imageCache, nextGeneration);
   const pendingImages = getPonchoDrifellaPendingElements(imageCache);
   const failureCounts = getPonchoDrifellaImageLoadFailureCounts(imageCache);
-  pendingImages.forEach((image) => {
+  pendingImages.forEach(({ image }) => {
     image.src = '';
   });
   imageCache.resident.forEach((image) => {
@@ -297,9 +298,12 @@ function releasePonchoDrifellaResidentImages(
   imageSources: readonly string[],
   imageCache: PonchoDrifellaImageCache,
 ) {
+  const pendingImages = getPonchoDrifellaPendingElements(imageCache);
   imageSources.forEach((imageSrc) => {
     const normalizedImageSrc = normalizePonchoDrifellaImageSrc(imageSrc);
     if (!normalizedImageSrc) return;
+    const pending = pendingImages.get(normalizedImageSrc);
+    if (pending) pending.keepResident = false;
     imageCache.resident.delete(normalizedImageSrc);
   });
 }
@@ -323,32 +327,14 @@ async function preloadPonchoDrifellaImage(
     return;
   }
 
+  const pendingImages = getPonchoDrifellaPendingElements(imageCache);
   const pendingPromise = imageCache.pending.get(normalizedImageSrc);
   if (pendingPromise) {
-    const pendingImages = getPonchoDrifellaPendingElements(imageCache);
-    updatePonchoDrifellaFetchPriority(pendingImages.get(normalizedImageSrc), priority);
+    const pending = pendingImages.get(normalizedImageSrc);
+    updatePonchoDrifellaFetchPriority(pending?.image, priority);
     if (mode === 'resident') {
-      const generation = getPonchoDrifellaCacheGeneration(imageCache);
-      const pendingImage = pendingImages.get(normalizedImageSrc);
+      if (pending) pending.keepResident = true;
       await pendingPromise;
-      if (getPonchoDrifellaCacheGeneration(imageCache) !== generation) {
-        return;
-      }
-      const resolvedImage = pendingImage || imageCache.resident.get(normalizedImageSrc);
-      if (!resolvedImage) {
-        throw new Error(`Failed to preload image: ${normalizedImageSrc}`);
-      }
-      const listeners = getPonchoDrifellaImageCacheInvalidationListeners(imageCache);
-      const releaseImage = () => { resolvedImage.src = ''; };
-      listeners.add(releaseImage);
-      try {
-        await decodePonchoDrifellaImage(resolvedImage);
-        if (getPonchoDrifellaCacheGeneration(imageCache) === generation) {
-          imageCache.resident.set(normalizedImageSrc, resolvedImage);
-        }
-      } finally {
-        listeners.delete(releaseImage);
-      }
     }
     return;
   }
@@ -361,11 +347,13 @@ async function preloadPonchoDrifellaImage(
   const image = new Image();
   image.decoding = 'async';
   updatePonchoDrifellaFetchPriority(image, priority);
-  const pendingImages = getPonchoDrifellaPendingElements(imageCache);
+  const pending = { image, keepResident: mode === 'resident' };
 
   const promise = new Promise<void>((resolve, reject) => {
     let settled = false;
     let loadTimeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
+    const listeners = getPonchoDrifellaImageCacheInvalidationListeners(imageCache);
+    const cancel = () => settleError('Card image preload cancelled.');
 
     const clearLoadTimeout = () => {
       if (loadTimeoutId === null) return;
@@ -374,6 +362,7 @@ async function preloadPonchoDrifellaImage(
     };
 
     const cleanupListeners = () => {
+      listeners.delete(cancel);
       image.onload = null;
       image.onerror = null;
     };
@@ -391,7 +380,7 @@ async function preloadPonchoDrifellaImage(
         imageCache.resident.delete(normalizedImageSrc);
         recordPonchoDrifellaImageLoadFailure(imageCache, normalizedImageSrc);
       }
-      if (pendingImages.get(normalizedImageSrc) === image) pendingImages.delete(normalizedImageSrc);
+      if (pendingImages.get(normalizedImageSrc) === pending) pendingImages.delete(normalizedImageSrc);
       reject(new Error(reason));
     };
 
@@ -401,13 +390,13 @@ async function preloadPonchoDrifellaImage(
       clearLoadTimeout();
       cleanupListeners();
       try {
-        if (mode === 'resident') {
+        if (pending.keepResident) {
           await decodePonchoDrifellaImage(image);
         }
         const generationUnchanged = getPonchoDrifellaCacheGeneration(imageCache) === generation;
         if (generationUnchanged) {
           imageCache.fetched.add(normalizedImageSrc);
-          if (mode === 'resident') {
+          if (pending.keepResident) {
             imageCache.resident.set(normalizedImageSrc, image);
           }
           clearPonchoDrifellaImageLoadFailures(imageCache, normalizedImageSrc);
@@ -423,10 +412,11 @@ async function preloadPonchoDrifellaImage(
         if (getPonchoDrifellaCacheGeneration(imageCache) === generation) {
           imageCache.pending.delete(normalizedImageSrc);
         }
-        if (pendingImages.get(normalizedImageSrc) === image) pendingImages.delete(normalizedImageSrc);
+        if (pendingImages.get(normalizedImageSrc) === pending) pendingImages.delete(normalizedImageSrc);
       }
     };
 
+    listeners.add(cancel);
     image.onload = () => {
       void settleSuccess();
     };
@@ -439,20 +429,18 @@ async function preloadPonchoDrifellaImage(
   });
 
   imageCache.pending.set(normalizedImageSrc, promise);
-  pendingImages.set(normalizedImageSrc, image);
+  pendingImages.set(normalizedImageSrc, pending);
   image.src = normalizedImageSrc;
   return promise;
 }
 
-function preloadPonchoDrifellaImageSources(
+export function preloadPonchoDrifellaImageSources(
   imageSources: readonly string[],
   imageCache: PonchoDrifellaImageCache,
   options: PonchoDrifellaImagePreloadOptions = {},
 ) {
   imageSources.forEach((imageSrc) => {
-    void preloadPonchoDrifellaImage(imageSrc, imageCache, options).catch(() => {
-
-    });
+    void preloadPonchoDrifellaImage(imageSrc, imageCache, options).catch(() => undefined);
   });
 }
 
@@ -767,7 +755,7 @@ type PonchoDrifellaRevealPlayerConfig = {
   packSequence?: InteractiveCardPackRevealSequence;
   imageCache?: PonchoDrifellaImageCache;
   host: PonchoDrifellaRevealPlayerHost;
-  onRequestReveal?: () => PonchoDrifellaRevealRequestStatus | void | Promise<PonchoDrifellaRevealRequestStatus | void>;
+  onRequestReveal?: () => RevealRequestStatus | void | Promise<RevealRequestStatus | void>;
   onPlayClick?: () => void;
   onPlayReveal?: () => void;
   autoplayDelayMs?: number;

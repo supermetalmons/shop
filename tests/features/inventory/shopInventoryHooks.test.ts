@@ -367,7 +367,7 @@ const openOverlay: RevealOverlayState = {
   id: 'opened-box', dropId: 'card_nft_2', name: 'Opened pack',
   originRect: { left: 0, top: 0, width: 20, height: 20 },
   targetRect: { left: 0, top: 0, width: 200, height: 200 },
-  phase: 'preparing', frame: 1, advanceClicks: 0,
+  phase: 'preparing', frame: 1,
 };
 
 test('an open reveal defers pending and minted reconciliation until its frozen snapshot is released', () => {

@@ -30,19 +30,9 @@ function options(overrides: Partial<Options> = {}): Options {
     receiptTransferOpen: false,
     inventory: [],
     pendingOpenBoxes: [],
-    assets: {
-      usesClearCard3dRevealForDropId: () => false,
-      usesAssetGatedRevealForDropId: () => false,
-      dropRevealIsAnimated: () => false,
-      revealFrameCountForDropId: () => 10,
-      revealMediaStartForDropId: () => 7,
-      revealClickMaxForDropId: () => 5,
-      revealAutoplayStartForDropId: () => 6,
-      revealRendererForDropId: () => 'default',
-      boxAspectRatioForDropId: () => 1,
-      clearRevealVideos: () => undefined,
-      resetRevealAssets: () => undefined,
-    },
+    getDropContent: resolveDropContent,
+    resetRevealAssets: () => undefined,
+    releasePresentation: () => undefined,
     ...overrides,
   };
 }
@@ -56,7 +46,6 @@ function overlay(overrides: Partial<RevealOverlayState> = {}): RevealOverlayStat
     targetRect: { left: 100, top: 100, width: 200, height: 200 },
     phase: 'ready',
     frame: 1,
-    advanceClicks: 0,
     ...overrides,
   };
 }
@@ -154,14 +143,15 @@ test('a reveal holds both inventory snapshots until dismissal and flushes queued
 for (const override of [undefined, [item('claimed')], []]) {
   test(`a viewer preserves ${override === undefined ? 'current' : override.length ? 'overridden' : 'empty'} inventory until animated dismissal`, () => {
     const clock = scheduler();
-    const initial = options({ inventory: [item('old')], pendingOpenBoxes: [pending('old')] });
+    const releasePresentation = mock.fn<Options['releasePresentation']>();
+    const initial = options({ inventory: [item('old')], pendingOpenBoxes: [pending('old')], releasePresentation });
     const { result, rerender } = renderHook(useRevealSession, { initialProps: initial });
     act(() => {
-      result.current.updateAssetGatedRevealComplete(true);
-      result.current.updatePonchoDismissReady(true);
+      result.current.updateRevealComplete(true);
+      result.current.updateDismissReady(true);
       assert.equal(result.current.presentViewerOverlay(viewerInput(), { inventorySnapshot: override }), true);
     });
-    assert.equal(result.current.canDismissAssetGatedRevealOverlay({ revealedIds: [1] }), false);
+    assert.equal(result.current.plan?.renderer.view, 'image');
     act(() => clock.flushFrame());
     assert.equal(result.current.revealOverlayActive, false);
     act(() => clock.flushFrame());
@@ -177,7 +167,10 @@ for (const override of [undefined, [item('claimed')], []]) {
     });
     assert.equal(result.current.inventoryView, override ?? initial.inventory);
     assert.equal(reconciled, 0);
+    assert.equal(releasePresentation.mock.callCount(), 1);
+    assert.equal(releasePresentation.mock.calls[0].arguments[0], result.current.plan);
     act(() => clock.fireTimer(380));
+    assert.equal(releasePresentation.mock.callCount(), 1);
     assert.equal(result.current.revealOverlay, null);
     assert.equal(result.current.inventoryView, next.inventory);
     assert.equal(result.current.pendingOpenBoxesView, next.pendingOpenBoxes);
@@ -187,21 +180,21 @@ for (const override of [undefined, [item('claimed')], []]) {
   });
 }
 
-test('a suspended viewer attempt returns false without changing dismissal readiness or scheduling presentation', () => {
+test('a suspended viewer attempt returns false without creating a renderer or scheduling presentation', () => {
   const clock = scheduler();
   const sourceElement = document.createElement('button');
   sourceElement.style.setProperty('visibility', 'visible', 'important');
   const initial = options({ suspended: true, inventory: [item('old')], pendingOpenBoxes: [pending('old')] });
   const { result } = renderHook(useRevealSession, { initialProps: initial });
   act(() => {
-    result.current.updateAssetGatedRevealComplete(true);
-    result.current.updateClearCardDismissReady(true);
+    result.current.updateRevealComplete(true);
+    result.current.updateDismissReady(true);
     assert.equal(result.current.presentViewerOverlay(viewerInput({ sourceElement }), { inventorySnapshot: [] }), false);
   });
   assert.equal(sourceElement.style.visibility, 'visible');
   assert.equal(sourceElement.style.getPropertyPriority('visibility'), 'important');
   assert.equal(result.current.revealOverlay, null);
-  assert.equal(result.current.canDismissAssetGatedRevealOverlay({ revealedIds: [1] }), true);
+  assert.equal(result.current.plan, undefined);
   assert.equal(result.current.inventoryView, initial.inventory);
   assert.equal(result.current.pendingOpenBoxesView, initial.pendingOpenBoxes);
   assert.equal(clock.frames().size, 0);
@@ -465,11 +458,11 @@ for (const action of ['discard', 'close']) {
     const { result } = renderHook(useRevealSession, { initialProps: options() });
     let attempt!: ReturnType<typeof result.current.beginRevealAttempt>;
     act(() => result.current.presentRevealOverlay(overlay()));
-    act(() => { attempt = result.current.beginRevealAttempt('box-a', 'drop-a', 'static'); });
+    act(() => { attempt = result.current.beginRevealAttempt('box-a', 'drop-a'); });
     assert.equal(result.current.revealOverlay?.hasRevealAttempted, true);
     act(action === 'discard' ? result.current.discardRevealOverlay : result.current.closeRevealOverlay);
     act(() => result.current.presentRevealOverlay(overlay()));
-    act(() => result.current.beginRevealAttempt('box-a', 'drop-a', 'static'));
+    act(() => result.current.beginRevealAttempt('box-a', 'drop-a'));
     act(() => attempt.finish('retry'));
     assert.equal(result.current.revealOverlay?.hasRevealAttempted, true);
   });
@@ -491,11 +484,11 @@ test('a discarded opening cannot unlock, reveal or reconcile a new opening of th
   act(() => old.discardRevealOverlay());
   const second = show();
   act(() => {
-    assert.throws(() => first.beforeWalletRequest(true), /cancelled/);
+    assert.throws(() => first.beforeWalletRequest(), /cancelled/);
     first.confirm(stale);
     first.finish();
     old.resolveReveal('box-a', {
-      revealedIds: [1], revealMode: 'static', usesAssetGatedFlow: false, usesInteractiveCardPackFlow: false,
+      revealedIds: [1],
     });
   });
   assert.equal(await tap, 'resolved');
@@ -567,11 +560,10 @@ function pressEscape() {
 
 function mountPlayback(sequence: DropRevealFrameSourceSequence) {
   const initial = options();
-  initial.assets.dropRevealIsAnimated = () => true;
-  initial.assets.revealFrameCountForDropId = () => sequence.frameCount;
-  initial.assets.revealMediaStartForDropId = () => sequence.mediaStart;
-  initial.assets.revealClickMaxForDropId = () => sequence.clickMax;
-  initial.assets.revealAutoplayStartForDropId = () => sequence.autoplayStart;
+  const content = resolveDropContent('little_swag_boxes');
+  initial.getDropContent = () => ({
+    ...content, reveal: { ...content.reveal, frameTiming: sequence, frameSequence: sequence },
+  });
   let current!: ReturnType<typeof useRevealSession>;
   let renders = 0;
   function Shop() {
@@ -594,7 +586,7 @@ for (const tap of ['box', 'outside']) {
     const result = mountPlayback({
       baseUrl: 'https://example.test/frames/', ext: 'webp', frameCount: 10, clickMax: 5, autoplayStart: 6, mediaStart: 7,
     });
-    const advance = () => { result.current.beginRevealAttempt('box-a', 'drop-a', 'animated'); };
+    const advance = () => { result.current.beginRevealAttempt('box-a', 'drop-a'); };
     act(() => result.current.presentRevealOverlay(overlay({ frame: 4 })));
     act(clock.flushFrame);
     act(clock.flushFrame);
@@ -603,7 +595,7 @@ for (const tap of ['box', 'outside']) {
     assert.equal(result.current.revealOverlay?.frame, 5);
     assert.equal(clock.timers.size, 0);
     act(() => result.current.resolveReveal('box-a', {
-      revealedIds: [1], revealMode: 'animated', usesAssetGatedFlow: false, usesInteractiveCardPackFlow: false,
+      revealedIds: [1],
     }));
     act(tap === 'box' ? advance : result.current.dismissRevealWhenReady);
     assert.equal(result.current.revealOverlay?.autoOpening, true);
@@ -627,7 +619,7 @@ test('Little Swag Boxes autoplay renders each image while the shop updates only 
   })));
   act(clock.flushFrame);
   act(clock.flushFrame);
-  act(() => result.current.beginRevealAttempt('box-a', 'little_swag_boxes', 'animated'));
+  act(() => result.current.beginRevealAttempt('box-a', 'little_swag_boxes'));
   const start = result.renders;
   for (let frame = sequence.autoplayStart + 1; frame <= sequence.frameCount; frame++) {
     act(() => clock.fireTimer(30));
@@ -687,7 +679,7 @@ test('Escape bypasses the outside tap lock unless the wallet or transfer dialog 
   const { result, rerender } = renderHook(useRevealSession, { initialProps: initial });
   act(() => result.current.presentRevealOverlay(overlay({ phase: 'revealed', revealedIds: [1] })));
   act(() => {
-    result.current.lockRevealDismissal();
+    result.current.resolveReveal('box-a', { revealedIds: [1] });
     result.current.dismissRevealWhenReady();
   });
   assert.ok(result.current.revealOverlay);
@@ -707,16 +699,16 @@ for (const source of ['card', 'row'] as const) {
     let now = 10_000;
     mock.method(Date, 'now', () => now);
     const initial = options();
-    initial.assets.usesAssetGatedRevealForDropId = () => true;
+    initial.getDropContent = () => resolveDropContent('poncho_drifella');
     const { result } = renderHook(useRevealSession, { initialProps: initial });
     act(() => result.current.presentRevealOverlay(overlay({ revealedIds: [1] })));
     act(() => {
-      result.current.updateAssetGatedRevealComplete(true);
+      result.current.updateRevealComplete(true);
       pressEscape();
       result.current.dismissRevealWhenReady();
     });
     assert.ok(result.current.revealOverlay);
-    act(() => result.current.updatePonchoDismissReady(true, source));
+    act(() => result.current.updateDismissReady(true, source === 'card' ? 1300 : 0));
     if (source === 'card') {
       now += 1_299;
       act(pressEscape);
@@ -730,6 +722,26 @@ for (const source of ['card', 'row'] as const) {
     assert.equal(result.current.revealOverlay, null);
   });
 }
+
+test('a queued resize cannot move a closing overlay or the next opening of the same box', () => {
+  const clock = scheduler();
+  const { result } = renderHook(useRevealSession, { initialProps: options() });
+  const first = overlay();
+  act(() => result.current.presentRevealOverlay(first));
+  act(clock.flushFrame);
+  act(clock.flushFrame);
+  act(() => window.dispatchEvent(new window.Event('resize')));
+  const [resize] = clock.frames().values();
+  assert.ok(resize);
+  act(result.current.closeRevealOverlay);
+  act(clock.flushFrame);
+  assert.equal(result.current.revealOverlay, first);
+  act(result.current.finalizeRevealOverlayDismissal);
+  const replacement = overlay();
+  act(() => result.current.presentRevealOverlay(replacement));
+  act(() => resize(0));
+  assert.equal(result.current.revealOverlay, replacement);
+});
 
 test('unmount cancels reveal frames, resize work, closing fallback, and request reconciliation', () => {
   const clock = scheduler();
@@ -751,4 +763,69 @@ test('unmount cancels reveal frames, resize work, closing fallback, and request 
   assert.equal(request.signal.aborted, true);
   assert.ok(revealFrames.every((id) => !clock.frames().has(id)));
   assert.ok(closeTimer.every((id) => !clock.timers.has(id)));
+});
+
+for (const [dropId, early] of [
+  ['little_swag_boxes', false], ['poncho_drifella', false], ['card_nft_2', false],
+  ['clear_cards', true], ['mi_note_cards', true],
+] as const) {
+  test(`${dropId} keeps its own layout and wallet timing if drop settings change mid-opening`, async () => {
+    const clock = scheduler();
+    const initial = options();
+    const { result, rerender } = renderHook(useRevealSession, { initialProps: initial });
+    act(() => result.current.presentRevealOverlay(overlay({ dropId, phase: 'preparing' })));
+    const plan = result.current.plan!;
+    const other = early ? 'little_swag_boxes' : 'mi_note_cards';
+    rerender({ ...initial, getDropContent: () => resolveDropContent(other) });
+    assert.equal(result.current.plan, plan);
+    act(() => window.dispatchEvent(new window.Event('resize')));
+    act(clock.flushFrame);
+    const target = plan.renderer.target(
+      { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }, plan.content.box.aspectRatio,
+    );
+    assert.deepEqual(result.current.revealOverlay?.targetRect, target);
+    let opening!: ReturnType<typeof result.current.beginBoxOpening>;
+    act(() => {
+      opening = result.current.beginBoxOpening('box-a');
+      opening.beforeWalletRequest();
+    });
+    assert.equal(result.current.revealOverlay?.phase, early ? 'ready' : 'preparing');
+    let sent = false;
+    const request = result.current.revealAfterOpeningConfirmation(async () => { sent = true; return 'resolved'; });
+    await Promise.resolve();
+    assert.equal(sent, false);
+    await act(async () => {
+      opening.confirm(() => {});
+      opening.finish();
+      await request;
+    });
+    assert.equal(sent, true);
+    assert.equal(result.current.revealOverlay?.phase, 'ready');
+    act(result.current.discardRevealOverlay);
+    act(() => result.current.presentRevealOverlay(overlay({ dropId })));
+    assert.equal(result.current.plan?.content, resolveDropContent(other));
+  });
+}
+
+test('renderer readiness belongs to one opening even when the same asset reopens', () => {
+  scheduler();
+  const { result } = renderHook(useRevealSession, { initialProps: options() });
+  const show = () => act(() => result.current.presentRevealOverlay(overlay({ dropId: 'clear_cards', revealedIds: [1] })));
+  show();
+  const first = result.current;
+  first.updateRevealComplete(true);
+  first.updateDismissReady(true);
+  act(first.dismissRevealWhenReady);
+  assert.equal(result.current.getCurrentOverlay(), null);
+  show();
+  first.updateRevealComplete(true);
+  first.updateDismissReady(true);
+  act(result.current.dismissRevealWhenReady);
+  assert.ok(result.current.revealOverlay);
+  result.current.updateRevealComplete(true);
+  act(pressEscape);
+  assert.ok(result.current.revealOverlay);
+  result.current.updateDismissReady(true);
+  act(pressEscape);
+  assert.equal(result.current.getCurrentOverlay(), null);
 });

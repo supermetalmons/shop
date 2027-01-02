@@ -180,6 +180,16 @@ Wallet purchase notices wait until the vending reveal closes and the notificatio
 
 After signed broadcast, keep the local payer signature for recovery unless the failure is definitive. A send-only wallet must supply one unambiguous structured signature for polling. If it signs the transaction in place, that signature must agree with any signature in its response or error. In-place signing alone cannot establish submission or prevent a retry after a definitive preflight expiry. A conflicting RPC code or simulation error prevents an expiry retry. Nested text can reveal conflicting expiry evidence even when browser serialization removes the SDK fields. Text alone never supplies a signature to poll. Unresolved or conflicting results never start another approval.
 
+### Reveal renderers
+
+For a drop that uses an existing renderer, set `reveal.renderer` in its [family policy](../config/dropsExtraContent.ts). The [registry](reveal/renderers/registry.ts) resolves the renderer from the item being opened. A viewer can override the drop choice. For example, Mi Note uses a 3D pack and the shared interactive card viewer.
+
+For a new renderer, implement [`RevealRenderer`](reveal/renderers/types.ts), register it by policy key and bind its React component in [`rendererViews`](reveal/renderers/views.tsx). Keep browser initialization in [`useRevealAssets`](reveal/useRevealAssets.ts) so inventory tools can resolve viewers without a DOM. Overlay components load with the shop. Heavy 3D viewers load on demand.
+
+The renderer controls preload timing, geometry, playback, result presentation and dismissal. Keep the full list of revealed IDs for inventory even when the renderer shows only one card. Renderers can allow interaction during wallet approval. The session waits for confirmation before sending the reveal request. Viewer-only overlays never receive that request callback.
+
+An open Mi Note pack can learn its identity from inventory or an on-chain lookup while the visible lists stay frozen. A partial stack stays interactive and shows the available cards in their original order. If none of the selected cards can be displayed, the standard frame renderer uses the drop's configured media. The handoff invalidates the outgoing player's callbacks without requesting another reveal. The fallback accepts Escape and outside taps once playback and the dismissal lock have finished.
+
 [`revealSession.ts`](reveal/revealSession.ts) owns requests and deferred work for a single mounted shop. [`overlayState.ts`](reveal/overlayState.ts) tracks entrance, active display and closing separately from pack progress. Both inventory snapshots stay frozen until dismissal finishes. [`useRevealSession`](reveal/useRevealSession.ts) handles entrance, dismissal, scroll and source visibility. Callbacks keep the presentation they started with, even when the next overlay shows the same item.
 
 During frame-sequence autoplay, [`RevealFrame`](reveal/DefaultRevealOverlay.tsx) schedules each tick and subscribes to the live frame number. The shop snapshot updates when the outcome appears and playback finishes. Use `getCurrentOverlay()` for the current frame in event handlers.

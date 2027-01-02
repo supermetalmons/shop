@@ -1,32 +1,19 @@
 import { useCallback, useEffect } from 'react';
-import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
-import { DMX_CARD_ASPECT_RATIO } from '../../../shared/fulfillmentProducts';
-import { usesClearCard3dRevealFlow } from '../../config/dropsExtraContent';
 import { normalizeBoxDisplayImage } from '../../lib/dropContent';
-import { fetchMiNotePackId } from '../../lib/miNotePackIdentity';
-import { preloadDrifCardVisualAssets } from '../../lib/drifCardVisualAssets';
 import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
 import { unresolvedSubmission } from '../../lib/solanaTransaction';
-import {
-  calcAspectLockedRevealOriginRect,
-  calcContainedMediaRevealOriginRect,
-  calcClearCardRevealTargetRect,
-  getRevealOverlayViewport as getOverlayViewport,
-  offsetRevealOverlayRectForViewport,
-  toRevealOverlayRect,
-} from '../../lib/revealOverlayLayout';
+import { toRevealOverlayRect } from '../../lib/revealOverlayLayout';
 import type { RevealOverlayPhase, RevealRequestStatus } from '../reveal';
 import { requestBoxReveal, submitBoxOpening } from './transactions';
 import { isUserRejectedError, openingFailureMessage } from '../commerce/transactionSupport';
 import { persistCompletedReveal } from '../persistedState';
 import type { InventoryItem } from '../../types';
-import { calcInteractiveCardViewerTargetRectInViewport, calcReceiptViewerTargetRectInViewport, calcRevealTargetRectForRendererInViewport, getRenderedImagePreview } from './layout';
-import type { ImageViewerSize, OverlayRect, ReceiptViewerImage, ReceiptViewerSource } from './types';
 import type { ShopRevealOptions } from './contracts';
-import { resolveItemViewer, type CardViewer } from './itemViewer';
+import { findInventoryElement, overlayStyle, revealGeometry } from './layout';
+import { planReveal } from './renderers/registry';
+import { useItemViewers } from './useItemViewers';
 import { useRevealAssets } from './useRevealAssets';
 import { useRevealSession } from './useRevealSession';
-import { useRevealPresentation } from './useRevealPresentation';
 
 export function useShopReveal(options: ShopRevealOptions) {
   const {
@@ -39,53 +26,28 @@ export function useShopReveal(options: ShopRevealOptions) {
     addLocalRevealedDudes, markAssetsHidden, refetchInventory, refetchPendingOpenBoxes,
     clearSelection: clearInventorySelection, openWalletModal,
   } = options;
-  const assets = useRevealAssets(options);
+  const { resources, preloadOpening, playSound, resetRevealAssets, releasePresentation } = useRevealAssets();
+  const session = useRevealSession({ ...options, releasePresentation, resetRevealAssets });
+  const viewers = useItemViewers(options, session);
   const {
-    revealFrameCountForDropId, revealRendererForDropId, boxAspectRatioForDropId,
-    resolveInteractiveCardPackMediaIdForBox, usesMiNotePack3dRevealForDropId,
-    preloadRevealAssetsForPackMedia, prepareRevealResult,
-    playClickSoundForDropId, playRevealSoundForDropId, playCardMotionSoundForDropId,
-  } = assets;
-  const session = useRevealSession({ ...options, assets });
-  const {
-    startOpenLoading, revealLoading, revealOverlay, revealOverlayClosing, revealOverlayCloseMode,
+    plan, startOpenLoading, revealLoading, revealOverlay, revealOverlayClosing, revealOverlayCloseMode,
     beginBoxOpening, beginRevealRequest, beginRevealAttempt, revealAfterOpeningConfirmation,
-    getCurrentOverlay, getSessionGeneration, isCurrent, isPresentationLoading, openingBox,
-    queueOverlayAction, resolvePackIdentity, lockRevealDismissal, resolveReveal,
-    closeRevealOverlay, dismissRevealOverlay, presentRevealOverlay, presentViewerOverlay,
+    getCurrentOverlay, getSessionGeneration, isCurrent, isCurrentPresentation, isPresentationLoading, openingBox,
+    queueOverlayAction, resolvePackIdentity, resolveReveal,
+    closeRevealOverlay, dismissRevealOverlay, presentRevealOverlay,
   } = session;
+  const packId = revealOverlay?.id;
+  const dropId = revealOverlay?.dropId;
+  const watchPack = !revealOverlayClosing && !options.suspended && !revealOverlay?.packMediaId
+    ? plan?.renderer.watchPack : undefined;
+  const pack = watchPack && inventory.find(item => item.id === packId && item.dropId === dropId && item.kind === 'box');
   useEffect(() => {
-    if (!revealOverlay || revealOverlayClosing || options.suspended || revealOverlay.packMediaId ||
-      (revealOverlay.viewerMode && revealOverlay.viewerMode !== 'mi-note-pack') ||
-      !usesMiNotePack3dRevealForDropId(revealOverlay.dropId)) return;
-    const { id, dropId } = revealOverlay;
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const resolveIdentity = async () => {
-      try {
-        const item = inventory.find(item => item.id === id && item.dropId === dropId && item.kind === 'box');
-        const boxId = resolveInteractiveCardPackMediaIdForBox(dropId, item?.boxId)
-          ? item?.boxId
-          : await fetchMiNotePackId(getDropConnection(dropId), requireKnownDropConfig(dropId, 'pack identity'), id);
-        if (cancelled) return;
-        const packMediaId = resolveInteractiveCardPackMediaIdForBox(dropId, boxId);
-        if (packMediaId) {
-          resolvePackIdentity({ id, dropId, packMediaId, name: item?.name, image: normalizeBoxDisplayImage({ dropId, boxId }) });
-          return;
-        }
-      } catch {}
-      if (!cancelled) retry = setTimeout(() => { void resolveIdentity(); }, 3000);
-    };
-    void resolveIdentity();
-    return () => { cancelled = true; clearTimeout(retry); };
-  }, [inventory, revealOverlay, revealOverlayClosing, options.suspended, getDropConnection, requireKnownDropConfig,
-    resolveInteractiveCardPackMediaIdForBox, resolvePackIdentity, usesMiNotePack3dRevealForDropId]);
-
-  const findInventoryElement = (id: string) => {
-    if (typeof document === 'undefined') return null;
-    const safeId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/"/g, '\\"');
-    return document.querySelector<HTMLElement>(`[data-inventory-id="${safeId}"]`);
-  };
+    if (!watchPack || !packId || !dropId) return;
+    return watchPack({
+      id: packId, dropId, boxId: pack?.boxId, name: pack?.name,
+      getDropConnection, requireKnownDropConfig, resolve: resolvePackIdentity,
+    });
+  }, [watchPack, packId, dropId, pack?.boxId, pack?.name, getDropConnection, requireKnownDropConfig, resolvePackIdentity]);
 
   const findInventoryRect = (id: string) => {
     const el = findInventoryElement(id);
@@ -97,19 +59,16 @@ export function useShopReveal(options: ShopRevealOptions) {
     if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
     const dropId = item.dropId || routeDrop?.dropId;
     if (!dropId || !canOpenBoxesForDropId(dropId)) return false;
-    const packMediaId = resolveInteractiveCardPackMediaIdForBox(dropId, item.boxId);
-    preloadRevealAssetsForPackMedia(dropId, packMediaId);
-    const renderer = revealRendererForDropId(dropId);
-    const ratio = boxAspectRatioForDropId(dropId);
-    const targetRect = calcRevealTargetRectForRendererInViewport(renderer, ratio);
+    const openingPlan = planReveal(getDropContent(dropId));
+    const packMediaId = openingPlan.renderer.packMediaId?.(options.getDropConfig(dropId) ?? dropId, item.boxId);
+    preloadOpening(openingPlan, dropId, packMediaId);
     const rect = findInventoryRect(item.id) ?? fallback;
-    const origin = rect ? toRevealOverlayRect(rect) : targetRect;
     return presentRevealOverlay({
       id: item.id, dropId, name: item.name, packMediaId,
       image: normalizeBoxDisplayImage({ dropId, imageRaw: item.image, boxId: item.boxId }),
-      originRect: usesClearCard3dRevealFlow(renderer) ? calcContainedMediaRevealOriginRect(origin, targetRect, ratio) : origin,
-      targetRect, phase, frame: 1, advanceClicks: 0, hasRevealAttempted: false, autoOpening: false,
-    });
+      ...revealGeometry(openingPlan, rect && toRevealOverlayRect(rect)),
+      phase, frame: 1, hasRevealAttempted: false, autoOpening: false,
+    }, { plan: openingPlan });
   }
 
   const refreshInventory = () => { void Promise.all([refetchInventory(), refetchPendingOpenBoxes()]); };
@@ -159,7 +118,7 @@ export function useShopReveal(options: ShopRevealOptions) {
   const handleRevealDudes = async (boxAssetId: string, dropId: string): Promise<RevealRequestStatus> => {
     if (blockViewerModeAction()) return 'retry';
     if (!canOpenBoxesForDropId(dropId)) return 'resolved';
-    if (!connectedWallet || !publicKey) return 'retry';
+    if (!plan || !connectedWallet || !publicKey) return 'retry';
     const walletAddress = publicKey.toBase58();
     const request = beginRevealRequest(boxAssetId, walletAddress);
     if (!request) return 'resolved';
@@ -171,17 +130,19 @@ export function useShopReveal(options: ShopRevealOptions) {
       const resp = await requestBoxReveal(options, boxAssetId, revealDrop.dropId, request);
       if (!resp || !request.isCurrent()) return 'resolved';
       persistCompletedReveal(walletAddress, boxAssetId);
-      const result = prepareRevealResult(revealDrop, resp.dudeIds);
-      if (!result) {
-        showToast('The revealed Clear Card is unavailable. Tap the pack to retry.');
+      const revealedIds = resp.dudeIds;
+      const prepared = plan.renderer.prepareResult?.({
+        drop: revealDrop, revealedIds, plan, resources,
+      });
+      if (prepared && 'retryMessage' in prepared) {
+        showToast(prepared.retryMessage);
         return 'retry';
       }
-      if (result.revealedIds.length) lockRevealDismissal();
-      resolveReveal(boxAssetId, result);
+      resolveReveal(boxAssetId, { revealedIds, ...prepared });
       queueOverlayAction(() => {
         removeLocalPendingReveal(boxAssetId);
         rememberRecentReveal(boxAssetId);
-        addLocalRevealedDudes(result.revealedIds, revealDrop.dropId);
+        addLocalRevealedDudes(revealedIds, revealDrop.dropId);
         refreshInventory();
       });
       return 'resolved';
@@ -209,260 +170,29 @@ export function useShopReveal(options: ShopRevealOptions) {
 
   const handleRevealOverlayClick = () => {
     const revealOverlay = getCurrentOverlay();
-    if (!revealOverlay || revealOverlay.viewerMode || !session.isCurrentPresentation()) return;
+    if (!plan || !revealOverlay || revealOverlay.viewerMode || !isCurrentPresentation()) return;
     if (!canOpenBoxesForDropId(revealOverlay.dropId)) return;
-    if (revealOverlay.phase !== 'ready') return;
-    if (revealOverlay.autoOpening) return;
-    const revealContent = getDropContent(revealOverlay.dropId);
-    if (revealContent.reveal.mode === 'animated' && revealOverlay.frame >= revealFrameCountForDropId(revealOverlay.dropId)) {
-      return;
-    }
+    if (!plan.renderer.playback?.canAdvance(revealOverlay, plan.content)) return;
     if (!ensureRevealOverlayAdvanceAllowed()) return;
 
-    playClickSoundForDropId(revealOverlay.dropId);
+    playSound(plan, revealOverlay.dropId, 'click');
     const shouldSendReveal = !revealOverlay.hasRevealAttempted && !revealOverlay.revealedIds?.length;
-    const attempt = beginRevealAttempt(revealOverlay.id, revealOverlay.dropId, revealContent.reveal.mode);
+    const attempt = beginRevealAttempt(revealOverlay.id, revealOverlay.dropId);
 
     if (shouldSendReveal) return handleRevealDudes(revealOverlay.id, revealOverlay.dropId).then(attempt.finish);
   };
 
-  const openCardViewer = useCallback(({
-    viewer, overlayId, name, image, originRect, sourceElement,
-  }: {
-    viewer: CardViewer;
-    overlayId: string;
-    name: string;
-    image?: string;
-    originRect?: DOMRect | null;
-    sourceElement?: HTMLElement | null;
-  }) => {
-    if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
-    let targetRect: OverlayRect;
-    let origin: OverlayRect;
-    if (viewer.mode === 'poncho-card') {
-      preloadDrifCardVisualAssets(viewer.card);
-      targetRect = calcInteractiveCardViewerTargetRectInViewport();
-      origin = originRect ? calcAspectLockedRevealOriginRect(originRect, targetRect) : targetRect;
-    } else {
-      const viewport = getOverlayViewport();
-      targetRect = offsetRevealOverlayRectForViewport(
-        calcClearCardRevealTargetRect(viewport.width, viewport.height), viewport,
-      );
-      const preview = sourceElement ? getRenderedImagePreview(sourceElement, image) : undefined;
-      const aspectRatio = preview?.aspectRatio ?? (viewer.mode === 'clear-pack' ? boxAspectRatioForDropId(viewer.dropId) : 5 / 7);
-      origin = originRect ? calcContainedMediaRevealOriginRect(originRect, targetRect, aspectRatio) : targetRect;
-    }
-    return presentViewerOverlay({
-      id: overlayId,
-      dropId: viewer.dropId,
-      name,
-      image,
-      originRect: toRevealOverlayRect(origin),
-      targetRect,
-      viewerMode: viewer.mode,
-      viewerFigureId: viewer.mode === 'clear-pack' ? undefined : viewer.figureId,
-      revealedIds: viewer.mode === 'clear-card' ? [viewer.figureId] : undefined,
-      sourceElement,
-    });
-  }, [boxAspectRatioForDropId, getCurrentOverlay, presentViewerOverlay, isPresentationLoading]);
-
-  const openMiNotePackViewer = useCallback((item: InventoryItem, originRect?: DOMRect | null, sourceElement?: HTMLElement | null) => {
-    if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
-    const targetRect = calcRevealTargetRectForRendererInViewport(
-      revealRendererForDropId(item.dropId), boxAspectRatioForDropId(item.dropId),
-    );
-    const opened = presentViewerOverlay({
-      id: item.id,
-      dropId: item.dropId,
-      name: item.name,
-      image: normalizeBoxDisplayImage({ dropId: item.dropId, boxId: item.boxId, imageRaw: item.image }),
-      originRect: originRect ? toRevealOverlayRect(originRect) : targetRect,
-      targetRect,
-      viewerMode: 'mi-note-pack',
-      packMediaId: resolveInteractiveCardPackMediaIdForBox(item.dropId, item.boxId),
-      sourceElement,
-    });
-    if (opened) clearInventorySelection();
-    return opened;
-  }, [boxAspectRatioForDropId, clearInventorySelection, getCurrentOverlay, presentViewerOverlay, isPresentationLoading,
-    revealRendererForDropId, resolveInteractiveCardPackMediaIdForBox]);
-
-  const openImageViewer = useCallback((
-    item: ReceiptViewerSource,
-    originRect?: DOMRect | null,
-    options?: {
-      aspectRatio?: number;
-      size?: ImageViewerSize;
-      unavailableMessage?: string;
-      inventorySnapshot?: InventoryItem[];
-      overlayId?: string;
-      overlayName?: string;
-      receiptImages?: ReceiptViewerImage[];
-      adminIrlRedeemReceipt?: InventoryItem;
-      allowMissingImage?: boolean;
-      sourceElement?: HTMLElement | null;
-    },
-  ) => {
-    if (getCurrentOverlay() || isPresentationLoading()) return false;
-    if (typeof window === 'undefined') return false;
-    const missingImage = options?.receiptImages?.length
-      ? options.receiptImages.some((receiptImage) => !receiptImage.image)
-      : !item.image;
-    if (!options?.allowMissingImage && missingImage) {
-      showToast(options?.unavailableMessage || 'Image unavailable');
-      return false;
-    }
-
-    const preview = options?.sourceElement ? getRenderedImagePreview(options.sourceElement, item.image) : undefined;
-    const aspectRatio =
-      options?.aspectRatio && Number.isFinite(options.aspectRatio) && options.aspectRatio > 0
-        ? options.aspectRatio
-        : preview?.aspectRatio ?? (originRect && originRect.height > 0 && Number.isFinite(originRect.width / originRect.height)
-          ? originRect.width / originRect.height
-          : 1);
-    const targetRect = calcReceiptViewerTargetRectInViewport(aspectRatio, options?.size);
-    const resolvedOriginRect = originRect
-      ? calcContainedMediaRevealOriginRect(originRect, targetRect, aspectRatio)
-      : new DOMRect(targetRect.left, targetRect.top, targetRect.width, targetRect.height);
-
-    return presentViewerOverlay({
-      id: options?.overlayId || item.id,
-      dropId: item.dropId,
-      name: options?.overlayName || item.name,
-      image: item.image,
-      originRect: toRevealOverlayRect(resolvedOriginRect),
-      targetRect,
-      viewerMode: 'receipt-image',
-      imageViewerSize: options?.size || 'receipt',
-      receiptImages: options?.receiptImages,
-      adminIrlRedeemReceipt: options?.adminIrlRedeemReceipt,
-      sourceElement: options?.sourceElement,
-    }, { inventorySnapshot: options?.inventorySnapshot });
-  }, [
-    getCurrentOverlay,
-    isPresentationLoading,
-    presentViewerOverlay,
-    showToast,
-  ]);
-
-  const openReceiptImageViewerGroup = useCallback((
-    items: readonly ReceiptViewerSource[],
-    originRect?: DOMRect | null,
-    options?: {
-      inventorySnapshot?: InventoryItem[];
-      allowPlaceholders?: boolean;
-      adminIrlRedeemReceipt?: InventoryItem;
-      sourceElement?: HTMLElement | null;
-    },
-  ) => {
-    const receiptImages = items.filter((item) => item.id && item.dropId);
-    const firstReceipt = receiptImages[0];
-    if (!firstReceipt) return false;
-
-    const preview = options?.sourceElement ? getRenderedImagePreview(options.sourceElement, firstReceipt.image) : undefined;
-    const singleAspectRatio = preview?.aspectRatio ?? (
-      originRect && originRect.height > 0 && Number.isFinite(originRect.width / originRect.height)
-        ? originRect.width / originRect.height
-        : 1);
-    return openImageViewer(firstReceipt, originRect, {
-      aspectRatio: singleAspectRatio * receiptImages.length,
-      size: 'receipt',
-      unavailableMessage: 'Receipt image unavailable',
-      inventorySnapshot: options?.inventorySnapshot,
-      overlayId: receiptImages.length === 1
-        ? firstReceipt.id
-        : `claimed-receipts-${firstReceipt.dropId}-${receiptImages.map((item) => item.id).join('-')}`,
-      overlayName: receiptImages.length === 1 ? firstReceipt.name : 'Claimed receipts',
-      receiptImages: receiptImages.map((item) => ({ key: item.id, name: item.name, image: item.image })),
-      adminIrlRedeemReceipt:
-        receiptImages.length === 1 && options?.adminIrlRedeemReceipt?.id === firstReceipt.id
-          ? options.adminIrlRedeemReceipt
-          : undefined,
-      allowMissingImage: options?.allowPlaceholders,
-      sourceElement: options?.sourceElement,
-    });
-  }, [openImageViewer]);
-
-  const openReceiptImageViewer = useCallback((
-    item: InventoryItem,
-    originRect?: DOMRect | null,
-    options?: { inventorySnapshot?: InventoryItem[] },
-  ) => {
-    if (item.kind !== 'certificate') return false;
-    return openReceiptImageViewerGroup([item], originRect, {
-      inventorySnapshot: options?.inventorySnapshot,
-      adminIrlRedeemReceipt: item,
-      sourceElement: originRect ? findInventoryElement(item.id) : null,
-    });
-  }, [findInventoryElement, openReceiptImageViewerGroup]);
-
-  const openItemViewer = useCallback((item: InventoryItem, {
-    source, originRect, sourceElement,
-  }: {
-    source: 'inventory' | 'shipment';
-    originRect?: DOMRect | null;
-    sourceElement?: HTMLElement | null;
-  }) => {
-    const viewer = resolveItemViewer(item, revealRendererForDropId(item.dropId));
-    if (!viewer && source === 'inventory') return false;
-    const preview = sourceElement && source === 'shipment'
-      ? getRenderedImagePreview(sourceElement, item.image)
-      : { src: item.image };
-    const opened = viewer
-      ? openCardViewer({ viewer, overlayId: item.id, name: item.name, image: preview.src, originRect, sourceElement })
-      : openImageViewer({ ...item, image: preview.src }, originRect, {
-          aspectRatio: preview.aspectRatio,
-          size: 'shipment-figure',
-          unavailableMessage: 'Shipment image unavailable',
-          sourceElement,
-        });
-    if (opened && source === 'inventory') clearInventorySelection();
-    return opened;
-  }, [clearInventorySelection, openCardViewer, openImageViewer, revealRendererForDropId]);
-
-  const viewItem = useCallback((item: InventoryItem) => {
-    if (!item) return;
-    const sourceElement = findInventoryElement(item.id);
-    const originRect = sourceElement ? getInventoryRevealRect(sourceElement) : null;
-    if (item.kind === 'dude' && isDmxStripeDropId(item.dropId)) {
-      return openImageViewer(item, originRect, {
-        aspectRatio: DMX_CARD_ASPECT_RATIO,
-        size: 'shipment-figure',
-        unavailableMessage: 'Card image unavailable',
-        sourceElement,
-      });
-    }
-    if (item.kind === 'box' && usesMiNotePack3dRevealForDropId(item.dropId)) {
-      openMiNotePackViewer(item, originRect, sourceElement);
-      return;
-    }
-    openItemViewer(item, { source: 'inventory', originRect, sourceElement });
-  }, [findInventoryElement, openImageViewer, openItemViewer, openMiNotePackViewer, usesMiNotePack3dRevealForDropId]);
-
-  const handlePonchoOverlayRequestReveal = () => {
+  const requestReveal = () => {
     const overlay = getCurrentOverlay();
-    if (!overlay || overlay.viewerMode || !session.isCurrentPresentation()) return 'retry' as const;
+    if (!overlay || overlay.viewerMode || !isCurrentPresentation()) return 'retry' as const;
     if (overlay.revealedIds?.length) return 'resolved' as const;
     return revealAfterOpeningConfirmation(() => handleRevealDudes(overlay.id, overlay.dropId));
   };
-  const handlePonchoOverlayPlayClick = useCallback(() => {
-    if (!revealOverlay) return;
-    playClickSoundForDropId(revealOverlay.dropId);
-  }, [playClickSoundForDropId, revealOverlay?.dropId]);
-  const handlePonchoOverlayPlayReveal = useCallback(() => {
-    if (!revealOverlay) return;
-    playRevealSoundForDropId(revealOverlay.dropId);
-  }, [playRevealSoundForDropId, revealOverlay?.dropId]);
-  const handlePonchoOverlayPlayCardSwipe = useCallback(() => {
-    if (!revealOverlay) return;
-    playCardMotionSoundForDropId(revealOverlay.dropId, 'cardSwipe');
-  }, [playCardMotionSoundForDropId, revealOverlay?.dropId]);
-  const handlePonchoOverlayPlayCardSpread = useCallback(() => {
-    if (!revealOverlay) return;
-    playCardMotionSoundForDropId(revealOverlay.dropId, 'cardSpread');
-  }, [playCardMotionSoundForDropId, revealOverlay?.dropId]);
-
-  const presentation = useRevealPresentation({ options, assets, revealOverlay, revealOverlayCloseMode });
+  const play = useCallback((sound: Parameters<typeof playSound>[2]) => {
+    if (plan && dropId && isCurrentPresentation()) playSound(plan, dropId, sound);
+  }, [plan, dropId, playSound, isCurrentPresentation]);
+  const boxImageForDropId = useCallback((id?: string) => getDropContent(id).box.previewImageUrl, [getDropContent]);
+  const revealRendererForDropId = useCallback((id: string) => getDropContent(id).reveal.renderer, [getDropContent]);
 
   return {
     revealOverlay,
@@ -475,37 +205,33 @@ export function useShopReveal(options: ShopRevealOptions) {
     inventoryView: session.inventoryView,
     pendingOpenBoxesView: session.pendingOpenBoxesView,
     getCurrentOverlay: session.getCurrentOverlay,
-    getSessionGeneration: session.getSessionGeneration,
-    isCurrentPresentation: session.isCurrentPresentation,
+    presentationKey: session.presentationKey,
+    isCurrentPresentation,
     isClosing: session.isClosing,
     queueOverlayAction,
     closeRevealOverlay,
     discardRevealOverlay: session.discardRevealOverlay,
     openSelectedBox,
     openPendingReveal,
-    viewItem,
-    openImageViewer,
-    openReceiptImageViewerGroup,
-    openReceiptImageViewer,
-    openItemViewer,
+    ...viewers,
     playback: session.playback,
-    presentation,
-    boxImageForDropId: assets.boxImageForDropId,
-    assets,
+    canAdvance: Boolean(plan && revealOverlay && !revealOverlayClosing &&
+      plan.renderer.playback?.canAdvance(revealOverlay, plan.content)),
+    plan,
+    overlayStyle: plan && revealOverlay ? overlayStyle(plan, revealOverlay, revealOverlayCloseMode) : undefined,
+    boxImageForDropId, revealRendererForDropId, getDropContent,
+    resources, play,
+    boxLabelForDropId, figureLabelForDropId, requireKnownDropConfig,
+    figureMetadataByKey: options.figureMetadataByKey, figureReferenceForDropId: options.figureReferenceForDropId,
     routeDrop,
     suspended: options.suspended,
     handleRevealOverlayClick,
     handleRevealOverlayDismiss: session.dismissRevealWhenReady,
     handleRevealOverlayTransitionEnd: session.handleRevealOverlayTransitionEnd,
-    handlePonchoOverlayRequestReveal,
-    handlePonchoOverlayPlayClick,
-    handlePonchoOverlayPlayReveal,
-    handlePonchoOverlayPlayCardSwipe,
-    handlePonchoOverlayPlayCardSpread,
+    requestReveal,
     ensureRevealOverlayAdvanceAllowed,
-    updateAssetGatedRevealComplete: session.updateAssetGatedRevealComplete,
-    updateClearCardDismissReady: session.updateClearCardDismissReady,
-    updatePonchoDismissReady: session.updatePonchoDismissReady,
+    updateRevealComplete: session.updateRevealComplete,
+    updateDismissReady: session.updateDismissReady,
   };
 }
 

@@ -1,4 +1,8 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from 'react';
+import { useFigureMetadataTargets } from '../../hooks/useFigureMetadata';
+import { figureMetadataCacheKey } from '../../lib/figureMetadata';
+import { getMediaIdForFigureId } from '../../lib/figureMediaMap';
+import type { RendererProps } from './renderers/views';
 import { MediaWithFallback } from '../../components/MediaWithFallback';
 import type { DropRevealFrameSourceSequence } from '../../config/dropsExtraContent';
 import { joinDropAssetUrl } from '../../lib/dropContent';
@@ -25,45 +29,78 @@ export function RevealFrame({ reveal, sequence, fallback }: {
   return <RevealBoxImage name={revealOverlay.name} src={image} />;
 }
 
-export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended }: {
-  reveal: ShopRevealController;
-  suspended: boolean;
-}) {
-  const {
-    revealOverlay, revealOverlayActive, revealOverlayClosing, revealLoading,
-    handleRevealOverlayDismiss, handleRevealOverlayTransitionEnd, handleRevealOverlayClick,
-  } = reveal;
-  const {
-    revealOverlayStage, revealOverlayStyle, showRevealOutcome, revealMediaItems,
-    revealMediaStyle, revealOverlayContent, revealMediaBase,
-  } = reveal.presentation;
-  const { revealFrameCountForDropId } = reveal.assets;
-  const animated = revealOverlayContent.reveal.mode === 'animated';
-  return revealOverlay ? (
+function mediaStyle(revealOverlay: RendererProps['overlay'], count: number) {
+  const width = revealOverlay.targetRect.width;
+  const height = revealOverlay.targetRect.height;
+  const base = Math.min(width, height);
+  const baseSize = Math.floor(Math.min(base * 0.7, 220));
+  const widthCap = width < 240 ? 0.42 : width < 320 ? 0.48 : width < 420 ? 0.52 : 0.6;
+  const maxByWidth = Math.floor(width * widthCap);
+  const maxByHeight = Math.floor(height * 0.9);
+  const maxSize = Math.floor(Math.min(baseSize * 1.4, maxByWidth, maxByHeight));
+  const densityScale = count <= 3 ? 0.8 : count <= 5 ? 0.68 : count <= 8 ? 0.56 : 0.48;
+  const size = Math.max(48, Math.floor(maxSize * densityScale));
+  const shiftY = Math.floor(size * 0.1);
+  return {
+    '--reveal-media-size': `${size}px`,
+    '--reveal-media-shift-y': `${shiftY}px`,
+  } as CSSProperties;
+}
+
+export function DefaultRevealOverlay({ reveal, overlay: revealOverlay, plan, shared }: RendererProps) {
+  const { content } = plan;
+  const { dropId, revealedIds, frame, phase } = revealOverlay;
+  const { figureMetadataByKey, requireKnownDropConfig, figureReferenceForDropId, play } = reveal;
+  const animated = content.reveal.mode === 'animated';
+  const { mediaStart = 1 } = content.reveal.frameTiming ?? {};
+  const showRevealOutcome = Boolean(revealedIds?.length && (!animated || frame >= mediaStart));
+  const stage = phase === 'preparing' ? 'preparing' : showRevealOutcome ? 'revealed' : 'ready';
+  const revealMediaBase = content.figures.revealVideoBaseUrl;
+  const videos = content.figures.revealPresentation === 'videos';
+  const revealMediaItems = useMemo(() => {
+    if (!revealedIds?.length) return [];
+    const drop = requireKnownDropConfig(dropId, 'reveal overlay');
+    return revealedIds.map((figureId, index) => {
+      const meta = figureMetadataByKey[figureMetadataCacheKey(dropId, figureId)];
+      return {
+        figureId, index, image: meta?.image, name: meta?.name || figureReferenceForDropId(dropId, figureId),
+        mediaId: videos ? getMediaIdForFigureId(figureId, drop.figureMedia) : undefined,
+      };
+    });
+  }, [dropId, revealedIds, requireKnownDropConfig, figureMetadataByKey, figureReferenceForDropId, videos]);
+  useFigureMetadataTargets(revealMediaItems.map(({ figureId }) => ({ dropId, figureId })));
+  const played = useRef(false);
+  useEffect(() => {
+    if (showRevealOutcome && !played.current) {
+      played.current = true;
+      play('reveal');
+    }
+  }, [play, showRevealOutcome]);
+
+  return (
     <RevealOverlayShell
       name={revealOverlay.name}
       image={<RevealFrame
         reveal={reveal}
-        sequence={animated ? revealOverlayContent.reveal.frameSequence : undefined}
-        fallback={revealOverlayContent.box.previewImageUrl}
+        sequence={animated ? content.reveal.frameSequence : undefined}
+        fallback={content.box.previewImageUrl}
       />}
-      stage={revealOverlayStage}
-      active={revealOverlayActive}
-      closing={revealOverlayClosing}
-      suspended={revealOverlaySuspended}
-      style={revealOverlayStyle}
-      busy={revealLoading === revealOverlay.id}
-      disabled={Boolean(revealOverlayClosing || revealOverlay.phase !== 'ready' || revealOverlay.autoOpening ||
-        (animated && revealOverlay.frame >= revealFrameCountForDropId(revealOverlay.dropId)))}
+      stage={stage}
+      active={shared.active}
+      closing={shared.closing}
+      suspended={shared.suspended}
+      style={shared.overlayStyle}
+      busy={reveal.revealLoading === revealOverlay.id}
+      disabled={!reveal.canAdvance}
       showOutcome={showRevealOutcome}
-      onDismiss={handleRevealOverlayDismiss}
-      onReveal={handleRevealOverlayClick}
-      onTransitionEnd={handleRevealOverlayTransitionEnd}
+      onDismiss={shared.onDismiss}
+      onReveal={reveal.handleRevealOverlayClick}
+      onTransitionEnd={shared.onTransitionEnd}
     >
         {revealMediaItems.length ? (
           <div
             className={`reveal-overlay__media${showRevealOutcome ? ' reveal-overlay__media--visible' : ''}`}
-            style={revealMediaStyle}
+            style={mediaStyle(revealOverlay, revealMediaItems.length)}
             aria-hidden="true"
           >
             {revealMediaItems.map(({ figureId, mediaId, image, index, name }) => {
@@ -83,7 +120,7 @@ export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended
                   }}
                 >
                   <div className="reveal-overlay__media-float">
-                    {revealOverlayContent.figures.revealPresentation === 'videos' && revealMediaBase && mediaId ? (
+                    {videos && revealMediaBase && mediaId ? (
                       <video
                         className="reveal-overlay__video"
                         autoPlay
@@ -117,5 +154,5 @@ export function DefaultRevealOverlay({ reveal, suspended: revealOverlaySuspended
           </div>
         ) : null}
     </RevealOverlayShell>
-  ) : null;
+  );
 }

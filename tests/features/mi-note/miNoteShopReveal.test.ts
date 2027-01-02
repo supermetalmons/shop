@@ -116,7 +116,7 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
         else result.current.viewItem(f.pack);
       });
       const overlay = result.current.revealOverlay!;
-      const style = result.current.presentation.revealOverlayStyle as Record<string, string>;
+      const style = result.current.overlayStyle as Record<string, string>;
       assert.deepEqual(overlay.originRect, { left: origin.left, top: origin.top, width: origin.width, height: origin.height });
       assert.deepEqual(overlay.targetRect, { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight });
       const setup = Object.values(packRenderSetups.setups).find(entry => entry.packId === overlay.packMediaId)!;
@@ -137,7 +137,7 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     const { result } = renderHook(useShopReveal, { initialProps: f.options });
     act(() => result.current.viewItem(f.pack));
     const overlay = result.current.revealOverlay!;
-    const style = result.current.presentation.revealOverlayStyle as Record<string, string>;
+    const style = result.current.overlayStyle as Record<string, string>;
     assert.deepEqual(overlay.originRect, overlay.targetRect);
     assert.equal(style['--reveal-start-x'], '0px');
     assert.equal(style['--reveal-start-y'], '0px');
@@ -158,7 +158,7 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     assert.ok(requestedAsset);
     assert.equal(requestedAsset.toBase58(), assetId);
     assert.equal(result.current.revealOverlay?.image, 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/9.webp');
-    await act(async () => { await result.current.handlePonchoOverlayRequestReveal(); });
+    await act(async () => { await result.current.requestReveal(); });
     assert.deepEqual(revealCalls, [{ owner: owner.toBase58(), assetId, dropId }]);
     assert.deepEqual(result.current.revealOverlay?.revealedIds, [1401, 1430]);
   });
@@ -171,22 +171,22 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     assert.equal(result.current.revealOverlay?.phase, 'ready');
     assert.equal(result.current.startOpenLoading, assetId);
     assert.equal(result.current.revealOverlay?.packMediaId, 2);
-    assert.equal(result.current.presentation.revealOverlayCanRenderMiNotePack3d, true);
-    let revealing!: ReturnType<typeof result.current.handlePonchoOverlayRequestReveal>;
-    act(() => { revealing = result.current.handlePonchoOverlayRequestReveal(); });
+    assert.equal(result.current.plan?.renderer.view, 'miNotePack');
+    let revealing!: ReturnType<typeof result.current.requestReveal>;
+    act(() => { revealing = result.current.requestReveal(); });
     await act(async () => {});
     assert.deepEqual(revealCalls, []);
     await act(async () => { f.confirmation.resolve('confirmed-open'); await opening; await revealing; });
     assert.deepEqual(revealCalls, [{ owner: owner.toBase58(), assetId, dropId }]);
     assert.deepEqual(result.current.revealOverlay?.revealedIds, [1401, 1430]);
     assert.equal(result.current.revealOverlay?.phase, 'ready');
-    assert.deepEqual(result.current.presentation.revealMediaItems, []);
+    assert.equal(result.current.revealOverlay?.cards, undefined);
     assert.deepEqual(f.reconciled, []);
     act(() => result.current.handleRevealOverlayDismiss());
     assert.ok(result.current.revealOverlay);
     act(() => {
-      result.current.updateAssetGatedRevealComplete(true);
-      result.current.updateClearCardDismissReady(true);
+      result.current.updateRevealComplete(true);
+      result.current.updateDismissReady(true);
       result.current.handleRevealOverlayDismiss();
     });
     await waitFor(() => assert.equal(result.current.revealOverlay, null));
@@ -200,13 +200,13 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     f.options.pendingOpenBoxes = [{ dropId, pendingPda: 'pending', boxAssetId: assetId, dudeAssetIds: ['left', 'right'] }];
     const { result, unmount } = renderHook(useShopReveal, { initialProps: f.options });
     await act(async () => { await result.current.openPendingReveal(f.pack, new DOMRect(0, 0, 100, 140)); });
-    await act(async () => { await result.current.handlePonchoOverlayRequestReveal(); });
+    await act(async () => { await result.current.requestReveal(); });
 
     assert.deepEqual(loadPendingReveals(wallet), []);
     assert.deepEqual(loadRecentReveals(wallet), [assetId]);
     assert.equal(result.current.revealOverlay?.phase, 'ready');
     assert.deepEqual(result.current.revealOverlay?.revealedIds, [1401, 1430]);
-    assert.equal(result.current.presentation.revealOverlayCanRenderMiNotePack3d, true);
+    assert.equal(result.current.plan?.renderer.view, 'miNotePack');
     assert.deepEqual(f.reconciled, []);
     act(() => result.current.handleRevealOverlayDismiss());
     assert.ok(result.current.revealOverlay);
@@ -237,6 +237,54 @@ test('pending pack identity retries a transient RPC failure and stops once resol
   assert.equal(attempts, 2);
 });
 
+test('resizing and inventory refreshes preserve a pending identity lookup until the pack becomes known', async t => {
+  const frames: FrameRequestCallback[] = [];
+  t.mock.method(globalThis, 'requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame));
+  const tick = () => act(() => { frames.splice(0).forEach(frame => frame(0)); });
+  const pending = Promise.withResolvers<ReturnType<typeof packAccount>>();
+  const read = t.mock.method(Connection.prototype, 'getAccountInfo', () => pending.promise);
+  const f = fixture('mi_note_cards');
+  const unresolved = { ...f.pack, boxId: undefined };
+  const initial: ShopRevealOptions = { ...f.options, inventory: [unresolved] };
+  const { result, rerender } = renderHook(useShopReveal, { initialProps: initial });
+  await act(async () => { await result.current.openPendingReveal(unresolved, new DOMRect(0, 0, 100, 140)); });
+  tick();
+  tick();
+  assert.equal(result.current.revealOverlayActive, true);
+  const width = window.innerWidth;
+  t.after(() => { window.innerWidth = width; });
+  window.innerWidth += 60;
+  act(() => window.dispatchEvent(new window.Event('resize')));
+  tick();
+  assert.equal(result.current.revealOverlay?.targetRect.width, width + 60);
+  rerender({ ...initial, inventory: [{ ...unresolved }, { ...f.pack, id: 'another' }] });
+  assert.equal(read.mock.callCount(), 1);
+  rerender(f.options);
+  assert.equal(result.current.revealOverlay?.packMediaId, 2);
+  await act(async () => { pending.resolve(packAccount(f.pack.dropId)); await pending.promise; });
+  assert.equal(result.current.revealOverlay?.packMediaId, 2);
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test('a pending list refresh preserves the displayed pack until its identity lookup resolves', async t => {
+  const pending = Promise.withResolvers<ReturnType<typeof packAccount>>();
+  const read = t.mock.method(Connection.prototype, 'getAccountInfo', () => pending.promise);
+  const f = fixture('mi_note_cards');
+  const entry = { dropId: f.pack.dropId, boxAssetId: assetId, pendingPda: 'pending', dudeAssetIds: ['left', 'right'] };
+  f.options.inventory = [];
+  f.options.pendingOpenBoxes = [entry];
+  const { result, rerender } = renderHook(useShopReveal, { initialProps: f.options });
+  await act(async () => { await result.current.openPendingReveal({ ...f.pack, boxId: undefined }, new DOMRect(0, 0, 100, 140)); });
+  const original = result.current.revealOverlay;
+  rerender({ ...f.options, pendingOpenBoxes: [{ ...entry, name: 'Updated name', boxId: '704' }] });
+  assert.equal(result.current.revealOverlay, original);
+  assert.equal(result.current.pendingOpenBoxesView, f.options.pendingOpenBoxes);
+  await act(async () => { pending.resolve(packAccount(f.pack.dropId)); await pending.promise; });
+  assert.equal(result.current.revealOverlay?.packMediaId, 9);
+  assert.equal(result.current.revealOverlay?.name, f.pack.name);
+  assert.equal(read.mock.callCount(), 1);
+});
+
 test('a late pack identity response cannot update a replacement card viewer', async t => {
   const pending = Promise.withResolvers<ReturnType<typeof packAccount>>();
   const read = t.mock.method(Connection.prototype, 'getAccountInfo', () => pending.promise);
@@ -259,7 +307,7 @@ test('rejecting the opening transaction cancels a queued Mi Note reveal without 
   let opening!: Promise<void>;
   await act(async () => { opening = result.current.openSelectedBox(f.pack); });
   assert.equal(result.current.revealOverlay?.phase, 'ready');
-  const revealing = result.current.handlePonchoOverlayRequestReveal();
+  const revealing = result.current.requestReveal();
   await act(async () => {
     f.confirmation.reject(Object.assign(new Error('User rejected'), { code: 4001 }));
     await opening;
@@ -530,7 +578,7 @@ async function openWithQueuedTap() {
   let opening!: Promise<void>;
   await act(async () => { opening = view.result.current.openSelectedBox(f.pack); });
   assert.equal(view.result.current.revealOverlay?.phase, 'ready');
-  const finished = Promise.all([opening, view.result.current.handlePonchoOverlayRequestReveal()]);
+  const finished = Promise.all([opening, view.result.current.requestReveal()]);
   return { ...f, ...view, finished };
 }
 
@@ -619,7 +667,7 @@ test('a fresh blockhash can retry once while a queued tap waits for a recovered 
   let opening!: Promise<void>;
   await act(async () => { opening = result.current.openSelectedBox(f.pack); });
   assert.equal(sends, 2);
-  const tap = result.current.handlePonchoOverlayRequestReveal();
+  const tap = result.current.requestReveal();
   assert.deepEqual(revealCalls, []);
   await act(async () => { f.confirmation.resolve('recovered'); await Promise.all([opening, tap]); });
   assert.equal(revealCalls.length, 1);

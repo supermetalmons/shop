@@ -36,7 +36,7 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
   const opening = useRef<{
     id: string;
     dropId: string | undefined;
-    reveal?: Promise<Awaited<ReturnType<ShopRevealController['handlePonchoOverlayRequestReveal']>>>;
+    reveal?: Promise<Awaited<ReturnType<ShopRevealController['requestReveal']>>>;
   } | null>(null);
   latest.current = options;
   const { continuation } = options;
@@ -195,15 +195,15 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
       }
       return continueReveal(() => latest.current.reveal.handleRevealOverlayClick(), undefined);
     },
-    handlePonchoOverlayRequestReveal: () => {
+    requestReveal: () => {
       if (!options.reveal.isCurrentPresentation()) return 'retry' as const;
       const operation = opening.current;
       const overlay = latest.current.reveal.getCurrentOverlay();
       if (operation && overlay?.id === operation.id && overlay.dropId === operation.dropId) {
-        operation.reveal ??= Promise.resolve(latest.current.reveal.handlePonchoOverlayRequestReveal());
+        operation.reveal ??= Promise.resolve(latest.current.reveal.requestReveal());
         return operation.reveal;
       }
-      return continueReveal(() => latest.current.reveal.handlePonchoOverlayRequestReveal(), 'retry' as const);
+      return continueReveal(() => latest.current.reveal.requestReveal(), 'retry' as const);
     },
   };
 }

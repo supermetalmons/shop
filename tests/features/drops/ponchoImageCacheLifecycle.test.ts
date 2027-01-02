@@ -5,6 +5,7 @@ import {
   clearPonchoDrifellaImageCache,
   createPonchoDrifellaImageCache,
   preloadPonchoDrifellaCardAssets,
+  releasePonchoDrifellaCardAssets,
 } from '../../../src/lib/ponchoDrifellaReveal.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
@@ -50,6 +51,18 @@ function fixture(t: TestContext) {
   };
   return { card, cache, images, preload };
 }
+
+test('clearing a renderer cancels pending image loads and detaches their listeners immediately', async t => {
+  const { cache, preload } = fixture(t);
+  const { image, pending } = preload();
+  const cancelled = assert.rejects(pending, /preload cancelled/);
+  clearPonchoDrifellaImageCache(cache);
+  assert.equal(image.src, '');
+  assert.equal(image.onload, null);
+  assert.equal(image.onerror, null);
+  await cancelled;
+  assert.equal(cache.pending.size, 0);
+});
 
 for (const outcome of ['error', 'load'] as const) {
   test(`a stale image ${outcome} cannot discard ownership of a replacement preload`, async t => {
@@ -120,6 +133,45 @@ test('warm-to-resident promotion still succeeds and remains releasable', async t
   assert.equal(cache.resident.get(card.imageSrc), first.image);
   clearPonchoDrifellaImageCache(cache);
   assert.equal(first.image.src, '');
+});
+
+for (const initial of ['warm', 'resident'] as const) {
+  test(`releasing a ${initial} image during decode keeps it out of the resident cache`, async t => {
+    const { cache, card, preload } = fixture(t);
+    const first = preload(initial);
+    if (initial === 'warm') preload('resident');
+    first.image.load();
+    await first.image.decodingStarted.promise;
+    releasePonchoDrifellaCardAssets(card, cache);
+    first.image.decoded.resolve();
+    await first.pending;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(cache.pending.size, 0);
+    assert.ok(cache.fetched.has(card.imageSrc));
+    assert.equal(cache.resident.size, 0);
+    const next = preload('resident');
+    next.image.load();
+    next.image.decoded.resolve();
+    await next.pending;
+    assert.equal(cache.resident.get(card.imageSrc), next.image);
+  });
+}
+
+test('a reopened card shares the in-flight decode and retains its image', async t => {
+  const { cache, card, images, preload } = fixture(t);
+  const first = preload();
+  preload('resident');
+  preload('resident');
+  first.image.load();
+  await first.image.decodingStarted.promise;
+  releasePonchoDrifellaCardAssets(card, cache);
+  const next = preload('resident');
+  assert.equal(next.pending, first.pending);
+  first.image.decoded.resolve();
+  await next.pending;
+  assert.equal(images.length, 1);
+  assert.equal(first.image.decodeCalls, 1);
+  assert.equal(cache.resident.get(card.imageSrc), first.image);
 });
 
 test('current image failure still permits retry and successful resident images remain releasable', async t => {

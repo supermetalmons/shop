@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { chromium, devices, type Browser, type Locator, type Page } from 'playwright';
 import type { Manifest } from 'vite';
+import type { InventoryItem } from '../src/types.ts';
 import { STRIPE_CHECKOUT_OPERATION_HEADER, type StripeCheckoutSessionRequest } from '../shared/contracts.ts';
 import { LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL } from '../shared/dropMediaDefaults.ts';
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
@@ -159,22 +160,44 @@ test('the catalog works before the entry script arrives and hydrates in place wh
 
 function packInventory(count: number) {
   return Array.from({ length: count }, (_, i) => ({
-    id: 'pack-' + i, dropId: 'card_nft_2', name: 'Pack ' + (i + 1), boxId: String(i + 1), kind: 'box',
+    id: 'pack-' + i, dropId: 'card_nft_2', name: 'Pack ' + (i + 1), boxId: String(i + 1), kind: 'box' as const,
   }));
 }
 
-async function openPackInventory(page: Page, count: number, path = '/card_nft_2') {
+async function openInventory(page: Page, items: InventoryItem[], path: string) {
   const wallet = '36VASLSKLFD2KokjXG7V28veZvXEsyHRKefLonPaAKzv';
   await page.route(origin + '/api/profile/state', route => route.fulfill({ json: {
     responseMode: 'profile-state', sessionWallet: wallet, profile: { status: 'ready', value: { wallet } },
     shipments: { status: 'ready', value: [] }, nextCursor: null,
   } }));
-  const items = packInventory(count);
   await page.route('https://api.mons.shop/inventory', route => route.fulfill({ json: { ok: true, items } }));
   await page.route('https://api.mons.shop/pending-open-boxes', route => route.fulfill({ json: { ok: true, items: [] } }));
   await page.goto(origin + path);
+}
+
+async function openPackInventory(page: Page, count: number, path = '/card_nft_2') {
+  const items = packInventory(count);
+  await openInventory(page, items, path);
   return items;
 }
+
+test('inventory opens the selected card and pack viewers and returns each source on Escape', async t => {
+  const { page } = await shopPage(t);
+  await openInventory(page, [
+    { id: 'card', kind: 'dude', dropId: 'mi_note_cards', dudeId: 1430, name: 'Mi Note card' },
+    { id: 'pack', kind: 'box', dropId: 'clear_cards', boxId: '1', name: 'Clear pack' },
+  ], '/');
+  for (const [id, selector] of [['card', '.poncho-card-viewer-overlay'], ['pack', '.clear-card-reveal-overlay']]) {
+    const tile = page.locator(`[data-inventory-id="${id}"]`);
+    await tile.click();
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.locator(selector + '.reveal-overlay--active.reveal-overlay--viewer').waitFor();
+    assert.equal(await tile.evaluate(element => getComputedStyle(element).visibility), 'hidden');
+    await page.keyboard.press('Escape');
+    await page.locator('.reveal-overlay').waitFor({ state: 'detached' });
+    await tile.waitFor({ state: 'visible' });
+  }
+});
 
 test('keyboard navigation continues from the focused pack when a refresh starts windowing', async t => {
   const { page } = await shopPage(t);

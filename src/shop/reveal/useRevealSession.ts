@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type TransitionEvent } from 'react';
-import { usesMiNotePack3dRevealFlow } from '../../config/dropsExtraContent';
 import { useOverlayScrollLock } from '../../hooks/useOverlayScrollLock';
 import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
-import { getRevealOverlayViewport as getOverlayViewport, sameRevealOverlayRect, toRevealOverlayRect } from '../../lib/revealOverlayLayout';
-import type { InventoryItem } from '../../types';
-import { calcInteractiveCardViewerTargetRectInViewport, calcReceiptViewerTargetRectInViewport, calcRevealTargetRectForRendererInViewport } from './layout';
-import { createRevealSession, type RevealSessionOptions } from './revealSession';
+import { getRevealOverlayViewport as getOverlayViewport, toRevealOverlayRect } from '../../lib/revealOverlayLayout';
+import { createRevealSession, type PresentationOptions, type RevealSessionOptions } from './revealSession';
 import { REVEAL_CLOSE_FALLBACK_MS } from './sounds';
 import type { ViewerOverlayInput } from './types';
 
@@ -16,13 +13,13 @@ export function useRevealSession(options: RevealSessionOptions) {
   useLayoutEffect(() => session.dispose, [session]);
   useEffect(session.flush, [session, options.owner, options.suspended]);
 
-  const { assets, walletModalVisible, receiptTransferOpen } = options;
-  const { revealRendererForDropId, boxAspectRatioForDropId } = assets;
+  const { walletModalVisible, receiptTransferOpen } = options;
+  const plan = view?.plan;
   const revealOverlay = view?.overlay ?? null;
   const revealOverlayClosing = view?.stage === 'closing';
   const revealOverlayCloseMode = view?.stage === 'closing' ? view.mode : 'return';
   const key = view?.generation ?? session.commands.getSessionGeneration();
-  const callbacks = useMemo(() => session.forPresentation(key), [session, key]);
+  const callbacks = useMemo(() => session.forPresentation(key, plan), [session, key, plan]);
   const { finalizeRevealOverlayDismissal } = callbacks;
 
   const sourceElement = revealOverlay?.sourceElement;
@@ -50,8 +47,7 @@ export function useRevealSession(options: RevealSessionOptions) {
     return () => cancelAnimationFrame(frame);
   }, [session, key, view?.stage, finalizeRevealOverlayDismissal]);
 
-  const freezePage = Boolean(revealOverlay && !revealOverlay.viewerMode &&
-    (assets.usesClearCard3dRevealForDropId(revealOverlay.dropId) || usesMiNotePack3dRevealFlow(revealRendererForDropId(revealOverlay.dropId))));
+  const freezePage = Boolean(plan?.renderer.freezePage && !revealOverlay?.viewerMode);
   useOverlayScrollLock({
     active: Boolean(view), escapeEnabled: !walletModalVisible && !receiptTransferOpen, freezePage, onEscape: session.onEscape,
   });
@@ -64,16 +60,7 @@ export function useRevealSession(options: RevealSessionOptions) {
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        const overlay = session.commands.getCurrentOverlay();
-        if (!overlay || !session.commands.isCurrent(key)) return;
-        const viewport = getOverlayViewport();
-        const { viewerMode, targetRect, dropId } = overlay;
-        const target = viewerMode === 'poncho-card'
-          ? calcInteractiveCardViewerTargetRectInViewport(viewport)
-          : viewerMode === 'receipt-image'
-            ? calcReceiptViewerTargetRectInViewport(targetRect.width / Math.max(1, targetRect.height), overlay.imageViewerSize, viewport)
-            : calcRevealTargetRectForRendererInViewport(revealRendererForDropId(dropId), boxAspectRatioForDropId(dropId), viewport);
-        if (!sameRevealOverlayRect(targetRect, target)) session.transition(key, { type: 'resize', targetRect: target });
+        session.transition(key, { type: 'resize', viewport: getOverlayViewport() });
       });
     };
     window.addEventListener('resize', resize);
@@ -87,38 +74,32 @@ export function useRevealSession(options: RevealSessionOptions) {
       window.visualViewport?.removeEventListener('scroll', resize);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [session, key, open, boxAspectRatioForDropId, revealRendererForDropId]);
+  }, [session, key, open]);
 
   const handleRevealOverlayTransitionEnd = useCallback(
     (evt: TransitionEvent<HTMLDivElement>) => {
-      if (!revealOverlayClosing) return;
-      const returningReceipt = revealOverlay?.viewerMode === 'receipt-image' &&
-        revealOverlay.imageViewerSize === 'receipt' && revealOverlayCloseMode === 'return';
-      const outlineImage = returningReceipt
-        ? evt.currentTarget.querySelector<HTMLImageElement>('img.receipt-viewer-overlay__image:not([hidden])')
-        : null;
-      if (outlineImage) {
-        if (evt.propertyName !== 'box-shadow' || evt.target !== outlineImage) return;
-      } else {
-        if (evt.target !== evt.currentTarget) return;
-        const closingProperty = revealOverlay?.viewerMode && revealOverlayCloseMode === 'return' ? 'transform' : 'opacity';
-        if (evt.propertyName !== closingProperty) return;
-      }
-      finalizeRevealOverlayDismissal();
+      if (!revealOverlayClosing || !revealOverlay) return;
+      const returning = Boolean(revealOverlay.viewerMode && revealOverlayCloseMode === 'return');
+      const complete = returning && plan?.renderer.returnComplete
+        ? plan.renderer.returnComplete(revealOverlay, evt)
+        : evt.target === evt.currentTarget && evt.propertyName === (returning ? 'transform' : 'opacity');
+      if (complete) finalizeRevealOverlayDismissal();
     },
-    [finalizeRevealOverlayDismissal, revealOverlay?.viewerMode, revealOverlay?.imageViewerSize, revealOverlayCloseMode, revealOverlayClosing],
+    [finalizeRevealOverlayDismissal, revealOverlay, revealOverlayCloseMode, revealOverlayClosing, plan],
   );
 
-  const presentViewerOverlay = useCallback((input: ViewerOverlayInput, overrides?: { inventorySnapshot?: InventoryItem[] }) =>
+  const presentViewerOverlay = useCallback((
+    input: ViewerOverlayInput, overrides?: PresentationOptions,
+  ) =>
     session.commands.presentRevealOverlay({
       originViewport: getOverlayViewport(),
       originSourceRect: input.sourceElement ? toRevealOverlayRect(getInventoryRevealRect(input.sourceElement)) : undefined,
-      phase: 'revealed', frame: 1, advanceClicks: 0, hasRevealAttempted: true, autoOpening: false, ...input,
-    }, overrides?.inventorySnapshot), [session]);
+      phase: 'revealed', frame: 1, hasRevealAttempted: true, autoOpening: false, ...input,
+    }, overrides), [session]);
 
   return {
     ...session.commands, ...callbacks,
-    revealOverlay, revealOverlayOpen: open,
+    plan, presentationKey: key, revealOverlay, revealOverlayOpen: open,
     revealOverlayActive: view?.stage === 'active' || revealOverlayClosing,
     revealOverlayClosing, revealOverlayCloseMode,
     inventoryView: view?.inventory ?? options.inventory,

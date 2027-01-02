@@ -64,7 +64,7 @@ export function useShopInventory(session: ShopSession) {
     onDismissSelection: continuation.cancelSelectionAction,
     getDropConfig: drop.getDropConfig,
     canOpenBoxesForDropId: drop.canOpenBoxesForDropId,
-    revealRendererForDropId: reveal.assets.revealRendererForDropId,
+    revealRendererForDropId: reveal.revealRendererForDropId,
   });
   useShopRevealPreloading(reveal, inventory.shouldPreloadBoxFramesInitial, selection.selectedViewableItem);
   return { inventory, selection, reveal, layers, notifications };
