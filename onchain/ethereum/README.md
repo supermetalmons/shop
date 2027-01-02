@@ -41,11 +41,17 @@ npm run build
 npm run abi
 ```
 
-Use [application bindings](../../shared/ethereum/nft111k.generated.ts) in the storefront and API. [Tool bindings](../../scripts/shared/nft111k.generated.ts) cover additional methods used by local and operator scripts. Pass delivery quotes as named objects. The generated binding puts fields in contract order. A selector mismatch returns `null` from `decodeInput`. Invalid ABI data for a matching method throws. Each caller still checks wallet, amounts, token identities and any required canonical encoding.
+Use the generated [111K](../../shared/ethereum/nft111k.generated.ts), [TarotCards](../../shared/ethereum/tarotCards.generated.ts) and [DMX sale](../../shared/ethereum/dmxSale.generated.ts) bindings in the storefront and API. [111K tool bindings](../../scripts/shared/nft111k.generated.ts) and [DMX tool bindings](scripts/dmx.generated.ts) cover additional deployment and verification methods. Pass quotes as named objects. The generated binding puts fields in contract order. A selector mismatch returns `null` from `decodeInput`. Invalid ABI data for a matching method throws. Each caller still checks wallet, amounts, token identities and any required canonical encoding.
 
 Both generation and `node scripts/generate-abi.mjs --check` check the selected declarations against the [deployed interface](fixtures/nft111k-interface.json) before writing any files. This independent snapshot records the 47 functions and 10 events used from the mainnet v1 (`bff1c488`) and Sepolia v17 (`42c44202`) release ABIs. It includes return types, tuple field order and event indexing. The generator never updates it. When adding a binding, verify its declaration against both releases before extending the snapshot. Keep incompatible interfaces separate for deployments that still use the old one.
 
 The [root ABI tests](../../tests/features/ethereum/ethereumAbi.test.ts) compare generated selectors and topics with the deployed snapshot and check calldata against Solidity fixtures without requiring Foundry.
+
+The [DMX interface](fixtures/dmx-interface.json) records the selected TarotCards and sale controller declarations. Each controller section adds to the previous version. The original Sepolia V1 deployment predates `PriceUpdated`, so that event starts at V2 even though the current V1 source includes it. Generation checks the accumulated interface against every compiled controller. The [viem adapter](../../scripts/shared/dmxAbi.ts) uses those same declarations for operator scripts.
+
+The renderer section pins the complete function list because adding a method changes the ERC-165 interface ID. Generation excludes the inherited `supportsInterface` selector when calculating that ID. Deployment checks use `decodeResult(data, { strict: true })` to reject non-canonical replies, including trailing bytes. Keep deployment-specific bytecode and constructor checks tied to their frozen artifacts.
+
+When extending DMX, verify the declaration on each supported contract before updating the interface and the generator. Run the build and generation commands above, then `node scripts/generate-abi.mjs --check`. From the repository root, `node --import tsx --test tests/features/ethereum/dmxAbi.test.ts` verifies reproducibility, calldata, topics and fixed-size discount tiers without a local Foundry build.
 
 The repository-root `npm run check:all` runs these checks and the extended invariants in a disposable source copy, keeping committed fixtures unchanged. It also covers the application, Ethereum E2E, Solana SBF, and native renderer suites; see the [validation prerequisites](../../README.md#validation).
 

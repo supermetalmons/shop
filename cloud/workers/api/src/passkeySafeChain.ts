@@ -7,6 +7,7 @@ import { mainnet, sepolia } from 'viem/chains';
 import { passkeyContracts, isPasskeySafeNft, passkeySafeAbi, passkeySafeDeployment, passkeySafeSignerArgs,
   passkeySafeTransfer, safeContractSignature, type PasskeyChainId, type PasskeySafeAssertion, type PasskeySafeClaim, type PasskeySafeKey, type PasskeySafeTransfer } from '../../../../shared/passkeySafe.js';
 import { TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET } from '../../../../shared/ethereum/tarot.js';
+import { Transfer } from '../../../../shared/ethereum/tarotCards.generated.js';
 import { EthereumApiError } from './ethereumError.js';
 import { checkPaidFailure, PASSKEY_RECIPIENT_REJECTED, PASSKEY_SPONSOR_NOT_CONFIGURED } from './passkeySponsorRpc.js';
 import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
@@ -27,7 +28,6 @@ const MAXIMUM_TIP = 2_000_000_000n;
 const RETIRED_RELIC_SIGNER = '0x43c829cbb3648cc5eb8ebaa15fb7cfab21ecc2ea';
 const RECEIVER_SELECTOR = '0x150b7a02';
 const FALLBACK_SLOT = keccak256(toHex('fallback_manager.handler.address'));
-const TRANSFER_TOPIC = keccak256(toHex('Transfer(address,address,uint256)'));
 const EXECUTED_TOPIC = keccak256(toHex('ExecutionSuccess(bytes32,uint256)'));
 const EXECUTION_SUCCESS = parseAbiItem('event ExecutionSuccess(bytes32 indexed txHash,uint256 payment)');
 const accessorAbi = [parseAbiItem('function simulate(address to,uint256 value,bytes data,uint8 operation) returns (uint256 estimate,bool success,bytes returnData)')] as const;
@@ -86,9 +86,9 @@ export function encodePasskeySafeSignature(owner: Address, key: PasskeySafeKey, 
 
 export function safeTransferReceiptMatches(receipt: Pick<TransactionReceipt, 'logs'>, transfer: ReturnType<typeof passkeySafeTransfer>['transfer']) {
   const {hash, collection, safeAddress, tokenId, recipient} = transfer;
-  return receipt.logs.some(log => log.address.toLowerCase() === collection.toLowerCase() && log.topics.length === 4 &&
-    log.topics[0] === TRANSFER_TOPIC && BigInt(log.topics[1]!) === BigInt(safeAddress) &&
-    BigInt(log.topics[2]!) === BigInt(recipient) && BigInt(log.topics[3]!) === BigInt(tokenId)) &&
+  const topics = Transfer.encodeTopics(safeAddress, recipient, tokenId);
+  return receipt.logs.some(log => log.address.toLowerCase() === collection.toLowerCase() && log.topics.length === topics.length &&
+    topics.every((topic, index) => log.topics[index]?.toLowerCase() === topic)) &&
     receipt.logs.some(log => log.address.toLowerCase() === safeAddress.toLowerCase() && log.topics[0] === EXECUTED_TOPIC &&
       log.topics.length === 2 && log.topics[1]?.toLowerCase() === hash && log.data === toHex(0n, {size: 32}));
 }

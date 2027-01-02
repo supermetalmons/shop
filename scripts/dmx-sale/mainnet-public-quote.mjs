@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {lstatSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {resolve} from 'node:path';
-import {encodeFunctionData, parseAbi, zeroAddress} from 'viem';
+import {encodeFunctionData, zeroAddress} from 'viem';
+import { saleV2Abi as saleAbi } from '../shared/dmxAbi.ts';
 import {validDmxUnitPrice} from '../../shared/ethereum/dmxSale.ts';
 import release from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import {activationPin, readActivationState} from '../dmx-redemption/activation.mjs';
@@ -16,10 +17,7 @@ export const pin = activationPin('mainnet');
 export const claimRelayer = '0xbf9ffdaa802c2863d2961f84a039615d71da3791';
 export const allocator = release.allocationOperator;
 export const publicDirectory = resolve(root, '.operations/dmx-sale-mainnet-public-v1');
-export const saleAbi = parseAbi(['function remaining() view returns(uint256)', 'function allocatedCount() view returns(uint256)',
-  'function MAX_QUANTITY() view returns(uint256)', 'function setSaleOpen(bool)',
-  'event SaleOpenUpdated(bool open)', 'event CardsPurchased(address indexed buyer,uint256[] cardIds)',
-  'event PaidOrderAllocated(bytes32 indexed orderId,uint256[] cardIds)', 'event PriceUpdated(uint256 previousPrice,uint256 newPrice)']);
+export { saleAbi };
 export const openData = encodeFunctionData({abi: saleAbi, functionName: 'setSaleOpen', args: [true]});
 const decimal = /^(0|[1-9][0-9]*)$/;
 const padGas = gas => (gas * 120n + 99n) / 100n;

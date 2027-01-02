@@ -3,7 +3,8 @@ import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, lstatSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {hashMessage, keccak256, parseAbi, parseEventLogs, parseTransaction, recoverAddress, recoverMessageAddress, recoverTransactionAddress} from 'viem';
+import {hashMessage, keccak256, parseEventLogs, parseTransaction, recoverAddress, recoverMessageAddress, recoverTransactionAddress} from 'viem';
+import { collectionAbi as abi } from '../shared/dmxAbi.ts';
 import {DMX_REDEMPTION_PATHS} from '../../shared/ethereum/dmxRedemption.ts';
 import {ETHEREUM_API_PATHS} from '../../shared/ethereum/api.ts';
 import {ETHEREUM_AUTH_CHALLENGE_TTL_MS, ethereumSignInMessage} from '../../shared/ethereum/signIn.ts';
@@ -33,8 +34,6 @@ const gasCap = 1_200_000n;
 const pin = activationPin('sepolia');
 let directory = resolve(root, '.operations/dmx-redemption-sepolia-v1/smoke');
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const abi = parseAbi(['function ownerOf(uint256) view returns(address)', 'function redeemedByOrder(uint256) view returns(uint256)',
-  'event CardsRedeemed(uint256 indexed orderId,address indexed wallet,address indexed recipient,uint256 fee,uint256[] inputCardIds,uint256[] outputCardIds,uint256[] receiptIds,uint256 configId)']);
 
 function read(name, fromDirectory = directory) {
   const file = resolve(fromDirectory, `${name}.json`);
@@ -141,7 +140,6 @@ async function freeze(maximumFeeWei) {
   source();
   return {frozen: true, chainId: 11155111, selectedCards: 1, existingAddressReused: true};
 }
-
 
 async function retry(fromDirectory) {
   assert.notEqual(fromDirectory, directory, 'Use a new directory for the replacement attempt');

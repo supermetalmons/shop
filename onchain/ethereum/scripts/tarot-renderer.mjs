@@ -5,10 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { decodeReturn, encodeAbi, encodeCall } from '../../../shared/ethereum/abi.ts';
+import * as cards from '../../../shared/ethereum/tarotCards.generated.ts';
+import * as sale from '../../../shared/ethereum/dmxSale.generated.ts';
+import * as tools from './dmx.generated.ts';
 import sepoliaSale from '../../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
-import { deploymentGas, matchingRuntime, readCollectionRelease, readRendererRelease, verifyRendererRelease,
+import { deploymentGas, matchingRuntime, readDmxValue, readCollectionRelease, readRendererRelease, verifyRendererRelease,
   metadataPins, verifyFrozenCollectionMetadata, verifyRendererPublication,
   validateDeploymentBalance, validateDeploymentGasPrice } from './tarot-deployment.mjs';
 
@@ -19,11 +21,10 @@ const NETWORKS = { mainnet: 1, sepolia: 11155111 };
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const hashHex = value => '0x' + Buffer.from(keccak_256(Buffer.from(value.slice(2), 'hex'))).toString('hex');
-const topic = signature => '0x' + Buffer.from(keccak_256(Buffer.from(signature))).toString('hex');
 const quantity = value => { assert.match(value, /^0x(?:0|[1-9a-f][0-9a-f]*)$/i, 'Invalid RPC quantity'); return BigInt(value); };
 const address = value => { assert.match(value, /^0x[0-9a-f]{40}$/i, 'Invalid address'); return value.toLowerCase(); };
 const positive = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && BigInt(value) < 2n ** 256n;
-const dataFor = renderer => encodeCall('setRenderer(address)', ['address'], [renderer]);
+const dataFor = renderer => tools.setRenderer.encode(renderer);
 const targetFor = manifest => manifest.version === 2 ? manifest.controller : manifest.collection;
 const requestFor = manifest => ({ from: manifest.owner, to: targetFor(manifest), data: manifest.data, value: '0x0' });
 const cast = args => execFileSync('cast', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -182,8 +183,8 @@ export async function verifyControllerHandoff(pin, rpc) {
     assert.ok(tx.transactionIndex === receipt.transactionIndex && Array.isArray(block.transactions) &&
       block.transactions[Number(index)] === ref.hash, 'Controller transaction index differs from the canonical block');
     if (target) {
-      assert.equal(tx.input, encodeCall('acceptCollectionOwnership()', [], []), 'Unexpected controller handoff calldata');
-      const topics = [topic('OwnershipTransferred(address,address)'), encodeAbi(['address'], [pin.admin]), encodeAbi(['address'], [pin.controller])];
+      assert.equal(tx.input, tools.acceptCollectionOwnership.encode(), 'Unexpected controller handoff calldata');
+      const topics = tools.OwnershipTransferred.encodeTopics(pin.admin, pin.controller);
       assert.ok(receipt.logs?.some(log => log.address?.toLowerCase() === pin.collection && !log.removed && log.data === '0x' &&
         log.transactionHash === ref.hash && log.blockHash === ref.blockHash && log.blockNumber === tag &&
         log.transactionIndex === receipt.transactionIndex && log.topics?.length === topics.length && topics.every((value, i) => log.topics[i]?.toLowerCase() === value)), 'Missing collection ownership handoff event');
@@ -198,9 +199,9 @@ export async function verifyControllerHandoff(pin, rpc) {
   assert.ok(deploy.block < accept.block || deploy.block === accept.block && creationIndex < handoffIndex,
     'Controller handoff must follow deployment');
   const tag = '0x' + accept.block.toString(16);
-  const read = async (to, signature) => address(decodeReturn(['address'], await rpc('eth_call', [{to, data: encodeCall(signature, [], [])}, tag]))[0]);
-  const settled = await Promise.all([read(pin.collection, 'owner()'), read(pin.collection, 'pendingOwner()'),
-    read(pin.controller, 'owner()'), read(pin.controller, 'pendingOwner()'), read(pin.controller, 'collection()')]);
+  const read = (to, method) => readDmxValue(rpc, to, tag, method);
+  const settled = await Promise.all([read(pin.collection, cards.owner), read(pin.collection, tools.pendingOwner),
+    read(pin.controller, cards.owner), read(pin.controller, tools.pendingOwner), read(pin.controller, sale.collection)]);
   assert.deepEqual(settled, [pin.controller, ZERO, pin.admin, ZERO, pin.collection], 'Unexpected mainnet controller handoff state');
   await Promise.all([deploy, accept].map(async ref => {
     const block = await rpc('eth_getBlockByNumber', ['0x' + ref.block.toString(16), false]);
@@ -212,22 +213,22 @@ export async function verifyControllerHandoff(pin, rpc) {
 export async function readState(rpc, collection, block = 'latest', controllerPin) {
   const head = await rpc('eth_getBlockByNumber', [block, false]);
   assert.match(head?.hash, /^0x[0-9a-f]{64}$/i, 'Invalid state block');
-  const call = async (signature, type, to = collection) => decodeReturn([type], await rpc('eth_call', [{ to,
-    data: encodeCall(signature, [], []) }, head.number]))[0];
-  const fields = { owner: 'address', pendingOwner: 'address', renderer: 'address', quoteSigner: 'address',
-    mintingPaused: 'bool', redemptionsPaused: 'bool' };
-  const values = await Promise.all(Object.entries(fields).map(([name, type]) => call(name + '()', type)));
-  const state = Object.fromEntries(Object.keys(fields).map((name, index) => [name,
-    fields[name] === 'address' ? address(values[index]) : values[index]]));
-  const [name, symbol, maximum, uri] = await Promise.all([call('name()', 'string'), call('symbol()', 'string'),
-    call('MAX_TOKEN_ID()', 'uint256'), call('contractURI()', 'string')]);
+  const call = (method, to = collection) => readDmxValue(rpc, to, head.number, method);
+  const [owner, pendingOwner, renderer, quoteSigner, mintingPaused, redemptionsPaused] = await Promise.all([
+    call(cards.owner), call(tools.pendingOwner), call(tools.renderer), call(cards.quoteSigner),
+    call(cards.mintingPaused), call(cards.redemptionsPaused),
+  ]);
+  const state = { owner, pendingOwner, renderer, quoteSigner, mintingPaused, redemptionsPaused };
+  const [name, symbol, maximum, uri] = await Promise.all([
+    call(tools.name), call(tools.symbol), call(tools.MAX_TOKEN_ID), call(tools.contractURI),
+  ]);
   assert.equal(name, 'divination machina x', 'Wrong collection name');
   assert.equal(symbol, 'DMX', 'Wrong collection symbol');
   assert.equal(BigInt(maximum), 2000775n, 'Wrong DMX token range');
   if (controllerPin && state.owner === controllerPin.controller) {
     const [admin, pending, bound, code] = await Promise.all([
-      call('owner()', 'address', state.owner), call('pendingOwner()', 'address', state.owner),
-      call('collection()', 'address', state.owner), rpc('eth_getCode', [state.owner, head.number]),
+      call(cards.owner, state.owner), call(tools.pendingOwner, state.owner),
+      call(sale.collection, state.owner), rpc('eth_getCode', [state.owner, head.number]),
     ]);
     assert.equal(hashHex(code), controllerPin.runtimeHash, 'Sale controller runtime differs from its verified release');
     assert.equal(address(bound), collection, 'Sale controller belongs to another collection');
@@ -297,10 +298,9 @@ export function validateTransaction(transaction, journal, manifest) {
 
 export function verifyEvents(logs, manifest) {
   const expected = [
-    { topics: [topic('RendererUpdated(address,address)'), encodeAbi(['address'], [manifest.previousRenderer]),
-      encodeAbi(['address'], [manifest.nextRenderer])], data: '0x' },
-    { topics: [topic('BatchMetadataUpdate(uint256,uint256)')], data: encodeAbi(['uint256', 'uint256'], [1, 2000775]) },
-    { topics: [topic('ContractURIUpdated()')], data: '0x' },
+    { topics: tools.RendererUpdated.encodeTopics(manifest.previousRenderer, manifest.nextRenderer), data: '0x' },
+    { topics: tools.BatchMetadataUpdate.encodeTopics(), data: tools.BatchMetadataUpdate.encodeData(1, 2000775) },
+    { topics: tools.ContractURIUpdated.encodeTopics(), data: '0x' },
   ];
   for (const event of expected) {
     const matching = logs.filter(log => log.address?.toLowerCase() === manifest.collection && log.topics?.[0] === event.topics[0]);
@@ -539,7 +539,7 @@ export async function main(argv = process.argv.slice(2)) {
         assert.equal(cast(['wallet', 'address', ...wallet]).toLowerCase(), manifest.owner, 'Wrong owner keystore');
         return cast(['mktx', '--legacy', '--chain', String(manifest.chainId), '--nonce', manifest.nonce,
           '--gas-limit', manifest.gasLimit, '--gas-price', manifest.gasPrice, '--value', '0', ...wallet,
-          targetFor(manifest), 'setRenderer(address)', manifest.nextRenderer]);
+          targetFor(manifest), tools.setRendererSignature, manifest.nextRenderer]);
       },
     });
   });

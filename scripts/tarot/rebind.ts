@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encodeAbi } from '../../shared/ethereum/abi.ts';
+import { constructorTypes } from '../../onchain/ethereum/scripts/dmx.generated.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
@@ -48,7 +49,7 @@ function replacementDeployment(directory: string): { contractAddress: string; id
   const deployer = address(manifest.deployer);
   const quoteSigner = address(manifest.quoteSigner);
   const renderer = address(manifest.renderer);
-  const constructorArgs = encodeAbi(['address', 'address', 'address'], [admin, quoteSigner, renderer]);
+  const constructorArgs = encodeAbi(constructorTypes, [admin, quoteSigner, renderer]);
   const bytecode = object(artifact.bytecode).object;
   const runtime = object(artifact.deployedBytecode).object;
   const metadata = object(artifact.metadata);

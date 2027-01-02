@@ -1,9 +1,9 @@
-import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as cards from '../../../../shared/ethereum/tarotCards.generated.js';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import { DMX_MAX_CARDS } from '../../../../shared/ethereum/dmx.js';
 import {
   TAROT_AUTHORIZATION_TTL_SECONDS, TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET,
-  encodeTarotClaim, encodeTarotClaimTo, resolveTarotConfig, tarotCodeHashInput, tarotReceiptTokenId,
+  decodeTarotClaimInput, encodeTarotClaim, resolveTarotConfig, tarotCodeHashInput, tarotReceiptTokenId,
   type TarotConfig, type TarotConfirmResponse, type TarotFinalizedState, type TarotPrepareResponse,
 } from '../../../../shared/ethereum/tarot.js';
 import { TAROT_CLAIMED_TOPIC, tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
@@ -35,7 +35,7 @@ type CodeRow = { code_hash: string; revoked_at_ms: number | null };
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
 const ZERO_WORD = `0x${'0'.repeat(64)}`;
-const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const TRANSFER_TOPIC = cards.Transfer.topic;
 
 function unavailable(): never {
   throw new EthereumApiError('unavailable', 'Tarot Cards are temporarily unavailable.');
@@ -111,24 +111,19 @@ export async function tarotState(context: TarotContext, tokenId: number, confirm
   if (target < context.config.deploymentBlock) return unavailable();
   const snapshot = confirmed ? await ethereumBlockSnapshot(read, target, { timestamp: true, unavailable }) : head;
   const results = await ethereumCallBatch(read, [
-    encodeCall('MAX_CARDS()', [], []), encodeCall('RECEIPT_OFFSET()', [], []),
-    encodeCall('MAX_AUTHORIZATION_LIFETIME()', [], []), encodeCall('quoteSigner()', [], []),
-    encodeCall('claimed(uint256)', ['uint256'], [tokenId]),
-    encodeCall('INITIAL_CARDS()', [], []), encodeCall('mintingPaused()', [], []),
+    cards.MAX_CARDS.encode(), cards.RECEIPT_OFFSET.encode(), cards.MAX_AUTHORIZATION_LIFETIME.encode(),
+    cards.quoteSigner.encode(), cards.claimed.encode(tokenId), cards.INITIAL_CARDS.encode(), cards.mintingPaused.encode(),
   ], snapshot.blockHash);
   if (results.some(result => result.length !== 66)) return unavailable();
-  const [maximum] = decodeReturn(['uint256'], results[0]);
-  const [offset] = decodeReturn(['uint256'], results[1]);
-  const [lifetime] = decodeReturn(['uint256'], results[2]);
-  const [signer] = decodeReturn(['address'], results[3]);
-  const [claimed] = decodeReturn(['uint256'], results[4]);
-  const [initial] = decodeReturn(['uint256'], results[5]);
-  const [mintingPaused] = decodeReturn(['uint256'], results[6]);
-  if (maximum !== BigInt(DMX_MAX_CARDS) || initial !== BigInt(TAROT_MAX_CARDS) || offset !== BigInt(TAROT_RECEIPT_OFFSET) ||
-    lifetime !== BigInt(TAROT_AUTHORIZATION_TTL_SECONDS) || typeof signer !== 'string' || signer === ZERO_ADDRESS ||
-    (claimed !== 0n && claimed !== 1n) || (mintingPaused !== 0n && mintingPaused !== 1n)) return unavailable();
+  const [signer] = cards.quoteSigner.decodeResult(results[3]);
+  if (cards.MAX_CARDS.decodeResult(results[0])[0] !== BigInt(DMX_MAX_CARDS) ||
+    cards.RECEIPT_OFFSET.decodeResult(results[1])[0] !== BigInt(TAROT_RECEIPT_OFFSET) ||
+    cards.MAX_AUTHORIZATION_LIFETIME.decodeResult(results[2])[0] !== BigInt(TAROT_AUTHORIZATION_TTL_SECONDS) ||
+    cards.INITIAL_CARDS.decodeResult(results[5])[0] !== BigInt(TAROT_MAX_CARDS) || signer === ZERO_ADDRESS) return unavailable();
+  const [claimed] = cards.claimed.decodeResult(results[4]);
+  const [mintingPaused] = cards.mintingPaused.decodeResult(results[6]);
   await verifyEthereumBlockSnapshot(read, snapshot);
-  return { ...snapshot, signer, claimed: claimed === 1n, mintingPaused: mintingPaused === 1n };
+  return { ...snapshot, signer, claimed, mintingPaused };
 }
 
 export async function requireClaimSigningAllowed(context: TarotContext, tokenId: number): Promise<DmxPaidClaimReference | null> {
@@ -171,26 +166,14 @@ export async function createTarotAuthorization(context: TarotContext, tokenId: n
 }
 
 function requireClaimInput(input: unknown, tokenId: number, wallet: string): void {
-  try {
-    if (typeof input !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(input)) throw new Error();
-    const claimTo = input.slice(0, 10).toLowerCase() === encodeCall('claimTo(address,uint256,uint256,bytes)', [], []);
-    const args = decodeReturn(claimTo ? ['address', 'uint256', 'uint256', 'bytes'] : ['uint256', 'uint256', 'bytes'],
-      `0x${input.slice(10)}`);
-    if (claimTo && args.shift() !== wallet) throw new Error();
-    const [card, deadline, signature] = args;
-    if (card !== BigInt(tokenId) || typeof deadline !== 'bigint' || deadline < 0n || deadline > BigInt(Number.MAX_SAFE_INTEGER) ||
-      typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw new Error();
-    const canonical = claimTo ? encodeTarotClaimTo(wallet, tokenId, Number(deadline), signature)
-      : encodeTarotClaim(tokenId, Number(deadline), signature);
-    if (canonical.toLowerCase() !== input.toLowerCase()) throw new Error();
-  } catch { throw new EthereumApiError('invalid-argument', 'This transaction does not match the Tarot Card.'); }
+  if (!decodeTarotClaimInput(input, wallet, tokenId)) {
+    throw new EthereumApiError('invalid-argument', 'This transaction does not match the Tarot Card.');
+  }
 }
 
 export function requireClaimLogs(context: TarotContext, logs: unknown[], wallet: string, tokenId: number,
   transactionHash: string, blockNumber: number, blockHash: string): void {
-  const expectedWallet = encodeAbi(['address'], [wallet]);
-  const expectedCard = encodeAbi(['uint256'], [tokenId]);
-  const expectedReceipt = encodeAbi(['uint256'], [tarotReceiptTokenId(tokenId)]);
+  const [, expectedWallet, expectedCard, expectedReceipt] = cards.TarotClaimed.encodeTopics(wallet, tokenId, tarotReceiptTokenId(tokenId));
   let claims = 0;
   const mints: string[] = [];
   for (const value of logs) {
@@ -207,7 +190,7 @@ export function requireClaimLogs(context: TarotContext, logs: unknown[], wallet:
     if (topics[0] === TRANSFER_TOPIC && topics[1] === ZERO_WORD && topics[2] === expectedWallet &&
       (topics[3] === expectedCard || topics[3] === expectedReceipt)) mints.push(topics[3]);
   }
-  if (claims !== 1 || mints.length !== 2 || !mints.includes(expectedCard) || !mints.includes(expectedReceipt)) {
+  if (claims !== 1 || mints.length !== 2 || mints[0] === mints[1]) {
     throw new EthereumApiError('invalid-argument', 'This transaction does not contain the Tarot Card and receipt claim.');
   }
 }
@@ -252,12 +235,11 @@ async function finalizedSnapshot(context: TarotContext): Promise<EthereumTimedBl
 async function finalizedClaimState(context: TarotContext, tokenId: number,
   snapshot: EthereumTimedBlockSnapshot): Promise<TarotFinalizedState> {
   const read = readContext(context);
-  const [value] = await ethereumCallBatch(read, [encodeCall('claimed(uint256)', ['uint256'], [tokenId])], snapshot.blockHash);
+  const [value] = await ethereumCallBatch(read, [cards.claimed.encode(tokenId)], snapshot.blockHash);
   if (value.length !== 66) return unavailable();
-  const [claimed] = decodeReturn(['uint256'], value);
-  if (claimed !== 0n && claimed !== 1n) return unavailable();
+  const [claimed] = cards.claimed.decodeResult(value);
   await verifyFinalizedSnapshot(context, snapshot);
-  return { ...snapshot, claimed: claimed === 1n };
+  return { ...snapshot, claimed };
 }
 
 function verifyFinalizedSnapshot(context: TarotContext, snapshot: EthereumTimedBlockSnapshot): Promise<void> {

@@ -1,5 +1,6 @@
 import { concatHex, encodeFunctionData, encodePacked, getAddress, getContractAddress, hashTypedData, isAddress, keccak256, padHex, parseAbi, toHex, zeroAddress, type Address, type Hex } from 'viem';
 import { TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET } from './ethereum/tarot.js';
+import { passkeyTokenMethods } from './ethereum/tarotCards.generated.js';
 
 export const PASSKEY_SAFE_PROFILE = 'sepolia-safe-1.4.1-webauthn-0.2.1-v1';
 const PASSKEY_SAFE_CHAIN_ID = 11155111;
@@ -67,9 +68,7 @@ export const passkeySafeAbi = parseAbi([
   'function createProxyWithNonce(address singleton,bytes initializer,uint256 saltNonce) returns (address)',
   'function multiSend(bytes transactions)',
   'function simulate(address targetContract,bytes calldataPayload) returns (bytes response)',
-  'function safeTransferFrom(address from,address to,uint256 tokenId)',
-  'function ownerOf(uint256 tokenId) view returns (address)',
-  'function supportsInterface(bytes4 interfaceId) view returns (bool)',
+  ...passkeyTokenMethods,
   'function onERC721Received(address operator,address from,uint256 tokenId,bytes data) returns (bytes4)',
 ]);
 

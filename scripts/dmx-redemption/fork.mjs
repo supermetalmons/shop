@@ -4,9 +4,10 @@ import {createServer} from 'node:http';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createPublicClient, decodeFunctionResult, encodeFunctionData, http, parseAbi, parseEventLogs, toHex} from 'viem';
+import {createPublicClient, decodeFunctionResult, encodeFunctionData, http, parseEventLogs, toHex} from 'viem';
 import {generatePrivateKey} from 'viem/accounts';
 import {mainnet, sepolia} from 'viem/chains';
+import { collectionAbi as tokenAbi, saleV3Abi as saleAbi } from '../shared/dmxAbi.ts';
 import {startAnvil} from '../../cloud/workers/api/runtime-test/anvil.ts';
 import {ethereumSignerAddress, signDigest} from '../../shared/ethereum/crypto.ts';
 import {dmxRedemptionDigest} from '../../shared/ethereum/tarotCrypto.ts';
@@ -15,16 +16,6 @@ import {root} from '../dmx-sale/deployment.mjs';
 import {dispatchForkRead, localForkRpc, forkReadsOnly} from './forkRpc.mjs';
 import {activationAbi, activationData, activeActivationPin, activationProvider, readActivationState} from './activation.mjs';
 
-const tokenAbi = parseAbi([
-  'function ownerOf(uint256) view returns(address)', 'function balanceOf(address) view returns(uint256)',
-  'function usedRedemptionOrders(uint256) view returns(bool)',
-  'function redeemedByOrder(uint256) view returns(uint256)',
-  'function getRedemption(uint256) view returns(address wallet,address recipient,uint256[] inputCardIds,uint256[] outputCardIds)',
-  'event CardsRedeemed(uint256 indexed orderId,address indexed wallet,address indexed recipient,uint256 fee,uint256[] inputCardIds,uint256[] outputCardIds,uint256[] receiptIds,uint256 configId)',
-]);
-const saleAbi = parseAbi(['function buy(uint256) payable', 'function setSaleOpen(bool)', 'function setQuoteSigner(address)',
-  'function remaining() view returns(uint256)', 'function totalDiscountedMints() view returns(uint256)',
-  'event CardsPurchased(address indexed buyer,uint256[] cardIds)']);
 const holder = `0x${'a11ce'.padStart(40, '0')}`;
 
 export async function redemptionReadOnlyProxy(provider) {
@@ -54,7 +45,6 @@ export async function redemptionReadOnlyProxy(provider) {
     stop() { server.closeAllConnections(); server.close(); }};
 }
 
-
 async function sendForkTransaction(rpc, from, to, data, value = 0n) {
   const hash = await rpc('eth_sendTransaction', [{from, to, data, value: toHex(value), gas: toHex(8_000_000n)}]);
   for (let i = 0; i < 200; ++i) {
@@ -75,15 +65,15 @@ export async function ensureForkRedemptionsPaused(anvil, pin, redemptionsPaused)
   await sendForkTransaction(rpc, pin.admin, pin.controller,
     encodeFunctionData({abi: activationAbi, functionName: 'setRedemptionsPaused', args: [true]}));
   const value = await rpc('eth_call', [{to: pin.collection,
-    data: encodeFunctionData({abi: activationAbi, functionName: 'redemptionsPaused'})}, 'latest']);
-  assert.equal(decodeFunctionResult({abi: activationAbi, functionName: 'redemptionsPaused', data: value}), true);
+    data: encodeFunctionData({abi: tokenAbi, functionName: 'redemptionsPaused'})}, 'latest']);
+  assert.equal(decodeFunctionResult({abi: tokenAbi, functionName: 'redemptionsPaused', data: value}), true);
   return true;
 }
 
 export async function checkV3ForkContinuity(pin, view) {
   if (!pin.predecessor) return;
   const [open, previousStock, custody, discounted] = await Promise.all([
-    view(pin.predecessor, activationAbi, 'saleOpen'), view(pin.predecessor, saleAbi, 'remaining'),
+    view(pin.predecessor, saleAbi, 'saleOpen'), view(pin.predecessor, saleAbi, 'remaining'),
     view(pin.collection, tokenAbi, 'balanceOf', [pin.predecessor]),
     view(pin.controller, saleAbi, 'totalDiscountedMints'),
   ]);
@@ -154,8 +144,8 @@ async function rehearseRedemption(anvil, pin) {
   assert.deepEqual(after.controls, before.controls);
   assert.deepEqual(await checkV3ForkContinuity(pin, view), continuity, 'V2 custody, stock or discount counters changed');
   const pausedCall = await rpc('eth_call', [{to: pin.collection,
-    data: encodeFunctionData({abi: activationAbi, functionName: 'redemptionsPaused'})}, 'latest']);
-  assert.equal(decodeFunctionResult({abi: activationAbi, functionName: 'redemptionsPaused', data: pausedCall}), false);
+    data: encodeFunctionData({abi: tokenAbi, functionName: 'redemptionsPaused'})}, 'latest']);
+  assert.equal(decodeFunctionResult({abi: tokenAbi, functionName: 'redemptionsPaused', data: pausedCall}), false);
   return {chainId: pin.chainId, collection: pin.collection, controller: pin.controller,
     ...(continuity && {predecessor: pin.predecessor, previousCustodyPreserved: true, discountUsagePreserved: true}),
     originalSaleOpen: before.controls.saleOpen, originalRedemptionsPaused: before.redemptionsPaused, localPauseApplied,

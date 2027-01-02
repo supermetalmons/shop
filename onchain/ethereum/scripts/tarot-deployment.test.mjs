@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  castAbiValues, deploymentConfiguration, deploymentConstructorArgs, deploymentGas, main, TAROT_SEPOLIA,
+  deploymentConfiguration, deploymentConstructorArgs, deploymentGas, main, TAROT_SEPOLIA,
   validateDeploymentConfiguration, validateSignedDeployment, readRendererRelease, rendererInterfaceId, validateCollectionMetadata,
   verifyDeploymentState, verifyRendererRelease, readCollectionRelease, resolveCollectionMetadata, verifyFrozenCollectionMetadata,
   OFFCHAIN_COLLECTION_URI, metadataPins, validateMetadataPublication, verifyRendererPublication,
@@ -203,6 +203,14 @@ test('frozen deployment identity rejects changed roles, network and release vers
     assert.throws(() => validateDeploymentConfiguration({ ...manifest, [key]: value }));
   }
 });
+
+function castAbiValues(output) {
+  const result = JSON.parse(output);
+  if (Array.isArray(result)) return result;
+  assert.ok(result?.schema_version === 1 && result.success === true && Array.isArray(result.errors) &&
+    result.errors.length === 0 && Array.isArray(result.data), 'Invalid Cast ABI result');
+  return result.data;
+}
 
 test('Cast ABI results accept legacy arrays and successful versioned envelopes only', () => {
   const result = { schema_version: 1, success: true, data: ['DMX'], errors: [] };
@@ -960,6 +968,16 @@ test('collection verification checks new ranges, renderer, paused redemption, EI
     { 'redemptionsPaused()': false }, { 'mintingPaused()': true }, { domainName: 'Tarot Cards' }, { 'symbol()': 'TAROT' }]) {
     await assert.rejects(verifyDeploymentState(manifest, stateRpc(manifest, change), '0x5'));
   }
+});
+
+test('collection verification rejects a valid getter result followed by an extra word', async () => {
+  const manifest = { ...configuration(), contractAddress: '0x3333333333333333333333333333333333333333' };
+  const rpc = stateRpc(manifest);
+  const maximum = execFileSync('cast', ['calldata', 'MAX_CARDS()'], { encoding: 'utf8' }).trim();
+  await assert.rejects(verifyDeploymentState(manifest, async (method, params) => {
+    const result = await rpc(method, params);
+    return params[0].data === maximum ? result + '00'.repeat(32) : result;
+  }, '0x5'), /Non-canonical ABI result/);
 });
 
 test('historical collection verification pins the image recorded by its original deployment', async () => {

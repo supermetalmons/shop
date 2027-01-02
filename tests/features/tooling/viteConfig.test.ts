@@ -83,8 +83,9 @@ test('production storefront builds', async t => {
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
     const browserModules = chunks.flatMap(chunk => chunk.moduleIds);
-    assert.deepEqual(browserModules.filter(id => id.endsWith('/shared/ethereum/abi.generated.ts') ||
-      id.endsWith('/scripts/shared/nft111k.generated.ts')), []);
+    const operatorFiles = ['/shared/ethereum/abi.generated.ts', '/scripts/shared/nft111k.generated.ts',
+      '/scripts/shared/dmxAbi.ts', '/onchain/ethereum/fixtures/dmx-interface.json', '/onchain/ethereum/scripts/dmx.generated.ts'];
+    assert.deepEqual(browserModules.filter(id => operatorFiles.some(file => id.endsWith(file))), []);
     const bindings = '/shared/ethereum/nft111k.generated.ts';
     assert.ok(graph('/ethereum/Ethereum111kPage.tsx').modules.some(id => id.endsWith(bindings)));
     for (const startup of [shop, catalog, preview, artwork]) {

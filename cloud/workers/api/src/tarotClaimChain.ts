@@ -4,10 +4,9 @@ import { createPublicClient, custom, getAddress, isAddress, keccak256, parseTran
 import { privateKeyToAccount } from 'viem/accounts';
 import { mainnet } from 'viem/chains';
 import { normalize } from 'viem/ens';
-import { decodeReturn } from '../../../../shared/ethereum/abi.js';
 import { recoverEthereumAddress } from '../../../../shared/ethereum/crypto.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
-import { encodeTarotClaimTo } from '../../../../shared/ethereum/tarot.js';
+import { decodeTarotClaimInput, encodeTarotClaimTo } from '../../../../shared/ethereum/tarot.js';
 import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -162,13 +161,11 @@ async function signedData(attempt: SignedAttempt): Promise<{ data: Hex; authoriz
     !transaction.gas || !transaction.maxFeePerGas || transaction.gas * transaction.maxFeePerGas !== decimal(signed.maximumFeeWei) ||
     (await recoverTransactionAddress({ serializedTransaction })).toLowerCase() !== signed.relayerAddress) return unavailable();
   try {
-    const [recipient, tokenId, deadline, signature] = decodeReturn(['address', 'uint256', 'uint256', 'bytes'], `0x${transaction.data.slice(10)}`);
-    if (recipient !== attempt.recipient || tokenId !== BigInt(attempt.tokenId) || deadline !== BigInt(signed.authorizationDeadline) ||
-      typeof signature !== 'string' || !/^0x[0-9a-f]{130}$/i.test(signature) ||
-      encodeTarotClaimTo(attempt.recipient, attempt.tokenId, signed.authorizationDeadline, signature) !== transaction.data) return unavailable();
+    const claim = decodeTarotClaimInput(transaction.data, attempt.recipient, attempt.tokenId);
+    if (!claim?.relayed || claim.deadline !== signed.authorizationDeadline || claim.data !== transaction.data) return unavailable();
     const authorizationSigner = recoverEthereumAddress(tarotClaimDigest({ chainId: attempt.chainId,
       contractAddress: attempt.contractAddress, wallet: attempt.recipient, tokenId: attempt.tokenId,
-      deadline: signed.authorizationDeadline }), signature);
+      deadline: signed.authorizationDeadline }), claim.signature);
     if (!authorizationSigner) return unavailable();
     return { data: transaction.data, authorizationSigner };
   } catch { return unavailable(); }

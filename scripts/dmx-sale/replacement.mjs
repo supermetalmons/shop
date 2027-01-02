@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { keccak256, zeroAddress } from 'viem';
+import { collectionAbi } from '../shared/dmxAbi.ts';
 import { privateDirectory } from '../tarot/claimLinks.ts';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
@@ -11,13 +12,11 @@ import { perTxCap, totalCap } from './deployment.mjs';
 import { canonicalAttempt, readAttempts } from './releaseRecovery.mjs';
 import { replacementJournal } from './adminNonce.mjs';
 import { readCredentialState, record as originalRecord, verifyFence } from './credentials.mjs';
-import { custodyAbi, frozenInventoryCheck, oldControllerAbi, replacementAddress, replacementProofCheck,
+import { frozenInventoryCheck, oldControllerAbi, replacementAddress, replacementProofCheck,
   replacementSignedSteps, replacementSourceCheck, replacementSteps, replacementSupply, validateReplacementAttempts } from './replacementSupport.mjs';
 
 const oldRelease = JSON.parse(readFileSync(new URL('../../releases/dmx-sale-sepolia-v1/deployment.json', import.meta.url), 'utf8'));
 const sourcePin = {collection, admin, oldController: oldRelease.controller, runtimeHash: oldRelease.runtimeHash, idsHash};
-const receiptAbi = [...custodyAbi, {type: 'function', name: 'ownerOf', stateMutability: 'view',
-  inputs: [{type: 'uint256', name: 'tokenId'}], outputs: [{type: 'address', name: ''}]}];
 export const replacementDirectory = resolve(root, '.operations/dmx-sale-sepolia-v2');
 
 function readReplacementCredentials() {
@@ -64,7 +63,7 @@ export class ReplacementRelease {
         contracts: fields.map(functionName => ({address: source.oldController, abi: oldControllerAbi, functionName}))}),
       this.client.getCode({address: source.oldController, blockNumber: block.number}),
       this.client.getBalance({address: source.oldController, blockNumber: block.number}),
-      this.client.readContract({address: collection, abi: custodyAbi, functionName: 'balanceOf',
+      this.client.readContract({address: collection, abi: collectionAbi, functionName: 'balanceOf',
         args: [source.oldController], blockNumber: block.number}),
     ]);
     assert.equal(keccak256(code), source.oldRuntimeHash, 'Old controller runtime changed');
@@ -137,7 +136,7 @@ export class ReplacementRelease {
     assert.equal(old.tokenBalance, inventory.oldTokenBalance);
     const receiptIds = state.issuedIds.map(id => 999_999 + id);
     const owners = receiptIds.length ? await this.client.multicall({allowFailure: false, blockNumber: block.number,
-      contracts: receiptIds.map(id => ({address: collection, abi: receiptAbi, functionName: 'ownerOf', args: [BigInt(id)]}))}) : [];
+      contracts: receiptIds.map(id => ({address: collection, abi: collectionAbi, functionName: 'ownerOf', args: [BigInt(id)]}))}) : [];
     assert.deepEqual(receiptIds.filter((_, i) => owners[i].toLowerCase() === source.oldController), inventory.oldReceiptIds,
       'Frozen receipt custody differs from its canonical block');
     await sameBlock(this.client, block);
@@ -148,7 +147,7 @@ export class ReplacementRelease {
     assert.equal(cutover.hash, opening.blockHash, 'Replacement opening was reorganized; retry');
     const receiptOwners = anchor => inventory.oldReceiptIds.length
       ? this.client.multicall({allowFailure: false, blockNumber: anchor.number,
-        contracts: inventory.oldReceiptIds.map(id => ({address: collection, abi: receiptAbi,
+        contracts: inventory.oldReceiptIds.map(id => ({address: collection, abi: collectionAbi,
           functionName: 'ownerOf', args: [BigInt(id)]}))}) : [];
     const [custody, owners, current] = await Promise.all([
       this.oldState(cutover, source), receiptOwners(cutover), receiptOwners(block),

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { parseAbi, zeroHash } from 'viem';
+import { zeroHash } from 'viem';
+import { collectionAbi, saleV3Abi } from '../shared/dmxAbi.ts';
 import { STRIPE_CHECKOUT_OPERATION_HEADER } from '../../shared/contracts.ts';
 import { parseDmxStripeOrders } from '../../shared/ethereum/dmxStripeOrders.ts';
 import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe.ts';
@@ -277,15 +278,14 @@ async function liveDependencies(directory) {
     requireValue(manifest.contractAddress === collection, 'Original physical links refer to another collection.');
     return manifest;
   };
-  const abi = parseAbi(['function issued(uint256) view returns(bool)', 'function allocationOrderOf(uint256) view returns(bytes32)']);
   const unallocatedCard = async assigned => {
     const client = provider();
     requireValue(await client.getChainId() === 11155111, 'Acceptance RPC is not Sepolia.');
     const block = await client.getBlock({blockTag: 'latest'});
     const candidates = inventory.ids.filter(id => !assigned.includes(id)).slice(0, 32);
     const result = await client.multicall({allowFailure: false, blockNumber: block.number, contracts: candidates.flatMap(id => [
-      {address: collection, abi, functionName: 'issued', args: [BigInt(id)]},
-      {address: identity.controller, abi, functionName: 'allocationOrderOf', args: [BigInt(id)]},
+      {address: collection, abi: collectionAbi, functionName: 'issued', args: [BigInt(id)]},
+      {address: identity.controller, abi: saleV3Abi, functionName: 'allocationOrderOf', args: [BigInt(id)]},
     ])});
     requireValue((await client.getBlock({blockNumber: block.number})).hash === block.hash, 'Control-card read reorganized; retry verification.');
     const candidate = candidates.find((_, index) => result[index * 2] === false && result[index * 2 + 1] === zeroHash);

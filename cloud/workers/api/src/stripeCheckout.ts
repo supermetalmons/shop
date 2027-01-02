@@ -32,7 +32,7 @@ import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity } from './requestI
 import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
 import { ethereumCallBatch, withEthereumReadProvider } from './ethereumRuntime.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import { allocationOperator } from '../../../../shared/ethereum/dmxSale.generated.js';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.js';
 import {
   STRIPE_CHECKOUT_OPERATION_HEADER,
@@ -507,12 +507,12 @@ export async function handleStripeCheckoutSession(
             const [config, [operator]] = await Promise.all([
               readDmxSaleConfig(context, base),
               ethereumCallBatch({ ...context, config: { ...context.config, contractAddress: product.controllerAddress } },
-                [encodeCall('allocationOperator()', [], [])]),
+                [allocationOperator.encode()]),
             ]);
             if (config.controllerAddress !== product.controllerAddress) {
               throw new StripeCheckoutSessionError('failed-precondition', 'The active DMX sale does not match this checkout.');
             }
-            if (decodeReturn(['address'], operator)[0] !== expectedOperator) {
+            if (allocationOperator.decodeResult(operator)[0] !== expectedOperator) {
               throw new StripeCheckoutSessionError('failed-precondition', 'DMX card allocator does not match the sale controller.');
             }
             return config;

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {encodeFunctionData, formatEther, getAddress, keccak256, parseAbi, parseEventLogs} from 'viem';
+import {encodeFunctionData, formatEther, getAddress, keccak256, parseEventLogs} from 'viem';
+import { saleV3Abi as abi } from '../shared/dmxAbi.ts';
 import deployment from '../../releases/dmx-sale-mainnet-v3/deployment.json' with {type: 'json'};
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
@@ -14,9 +15,6 @@ import {signMainnetAdmin} from './signing.mjs';
 const recipient = getAddress('0x669941c26F055B3ee2cfC690f6FFBe50c6952F21');
 const {controller} = deployment;
 const maximumFeeWei = '200000000000000';
-const abi = parseAbi(['function owner() view returns (address)', 'function collection() view returns (address)',
-  'function saleOpen() view returns (bool)', 'function withdrawProceeds(address recipient)',
-  'event ProceedsWithdrawn(address indexed recipient, uint256 amount)']);
 const data = encodeFunctionData({abi, functionName: 'withdrawProceeds', args: [recipient]});
 const target = {chainId: 1, controller, admin, recipient, data, maximumFeeWei};
 const call = {to: controller, value: '0', dataHash: keccak256(data)};

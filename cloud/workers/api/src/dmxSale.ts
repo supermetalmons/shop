@@ -1,6 +1,6 @@
 import { dmxSaleRoutes as contracts } from '../../../../shared/api/dmxSale.js';
 import { readDmxDiscounts } from './dmxDiscounts.js';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as sale from '../../../../shared/ethereum/dmxSale.generated.js';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleInventory } from '../../../../shared/ethereum/dmxSale.js';
 import { dmxStripeProduct, mainnetCheckoutPaused } from './dmxStripeEnvironment.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
@@ -63,7 +63,7 @@ async function inventory(context: EthereumReadContext, controllerAddress: string
     return {...page, items: []};
   }
   const controller = { ...context, config: { ...context.config, contractAddress: controllerAddress } };
-  const call = encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, candidates]);
+  const call = sale.ownedCards.encode(wallet, candidates);
   let result: string[];
   try {
     result = await ethereumCallBatch(controller, [call], snapshot.blockHash);
@@ -73,8 +73,8 @@ async function inventory(context: EthereumReadContext, controllerAddress: string
     throw error;
   }
   await confirmInventoryBlock(context, snapshot);
-  const [owned] = decodeReturn(['uint256[]'], result[0]);
-  if (!Array.isArray(owned) || owned.length > candidates.length || owned.some(id => !candidates.includes(Number(id)))) {
+  const [owned] = sale.ownedCards.decodeResult(result[0]);
+  if (owned.length > candidates.length || owned.some(id => !candidates.includes(Number(id)))) {
     throw new EthereumApiError('unavailable', 'Invalid DMX inventory response.');
   }
   return { ...page, items: candidates.filter(id => owned.includes(BigInt(id))).map(tokenId => ({ tokenId })) };

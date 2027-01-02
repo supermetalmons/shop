@@ -1,6 +1,7 @@
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { encodeAbi } from './abi.ts';
+import { CardsRedeemed, TarotClaimed } from './tarotCards.generated.ts';
 import { requireEthereumAddress, type Hex } from './protocol.ts';
 import { dmxRedemptionReceiptTokenId, type DMXMintQuote, type DMXRedemptionQuote } from './dmx.ts';
 
@@ -50,5 +51,5 @@ export function dmxRedemptionDigest(args: Domain & DMXRedemptionQuote & {
     ]));
 }
 
-export const TAROT_CLAIMED_TOPIC = textHash('TarotClaimed(address,uint256,uint256)');
-export const DMX_REDEEMED_TOPIC = textHash('CardsRedeemed(uint256,address,address,uint256,uint256[],uint256[],uint256[],uint256)');
+export const TAROT_CLAIMED_TOPIC = TarotClaimed.topic;
+export const DMX_REDEEMED_TOPIC = CardsRedeemed.topic;

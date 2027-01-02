@@ -1,5 +1,4 @@
-import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.js';
-import { DMX_REDEEMED_TOPIC } from '../../../../shared/ethereum/tarotCrypto.js';
+import * as cards from '../../../../shared/ethereum/tarotCards.generated.js';
 import type { DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.js';
 import type { DmxSaleChainId } from '../../../../shared/ethereum/dmxSale.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
@@ -58,7 +57,7 @@ export async function inspectDmxRedemption(context: DmxRedemptionContext, row: D
       try {
         raw = await ethereumRpc(context, 'eth_getLogs', [{ address: row.contract_address,
           fromBlock: ethereumHexQuantity(from), toBlock: ethereumHexQuantity(through),
-          topics: [DMX_REDEEMED_TOPIC, encodeAbi(['uint256'], [row.order_id])] }]);
+          topics: cards.CardsRedeemed.encodeTopics(row.order_id, null, null).slice(0, 2) }]);
         break;
       } catch (error) {
         context.signal.throwIfAborted();
@@ -79,8 +78,8 @@ export async function inspectDmxRedemption(context: DmxRedemptionContext, row: D
     return { proof, finalized: true };
   }
   const [usedResult] = await ethereumCallBatch(context,
-    [encodeCall('usedRedemptionOrders(uint256)', ['uint256'], [row.order_id])], final.blockHash);
-  const [used] = decodeReturn(['bool'], usedResult);
+    [cards.usedRedemptionOrders.encode(row.order_id)], final.blockHash);
+  const [used] = cards.usedRedemptionOrders.decodeResult(usedResult);
   await verifyDmxFinalizedSnapshot(context, final);
   if (used && through === final.blockNumber) throw new EthereumApiError('unavailable', 'DMX redemption proof is still being recovered.');
   return { nextBlock: Math.max(from, through + 1), expired: !used && final.timestamp > row.deadline };

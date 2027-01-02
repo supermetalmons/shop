@@ -1,5 +1,7 @@
 import { dmxSaleRoutes, DmxInvalidConfig, type DmxInventoryPage } from '../../shared/api/dmxSale';
-import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
+import type { EthereumLog } from '../../shared/ethereum/abi';
+import { buy, buyDiscounted, CardsPurchased, DiscountApplied } from '../../shared/ethereum/dmxSale.generated';
+import { Transfer } from '../../shared/ethereum/tarotCards.generated';
 import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { DMX_TIER_COUNT, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
@@ -14,8 +16,6 @@ import { requestEthereumRoute } from './request';
 import { ethereumStorageKeys, readEthereumStorage, writeEthereumStorage } from './state';
 import { ethereumChainId } from './wallet';
 
-const purchaseTopic = '0x' + bytesToHex(keccak_256(utf8ToBytes('CardsPurchased(address,uint256[])')));
-const discountTopic = '0x' + bytesToHex(keccak_256(utf8ToBytes('DiscountApplied(address,uint256,uint256,uint256,uint256,bytes32)')));
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
 const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0x0{40}$/, '') || null;
 
@@ -127,9 +127,8 @@ export function dmxPurchaseTransaction(config: DmxSaleConfig, order: DmxPurchase
   const {discount} = order;
   if (discount && !config.v3) throw new Error('This sale does not support mint discounts.');
   const data = discount
-    ? encodeCall('buyDiscounted(uint256,uint256,uint256,bytes32[])', ['uint256', 'uint256', 'uint256', 'bytes32[]'],
-      [order.quantity, discount.tierId, discount.revision, discount.proof])
-    : encodeCall('buy(uint256)', ['uint256'], [order.quantity]);
+    ? buyDiscounted.encode(order.quantity, discount.tierId, discount.revision, discount.proof)
+    : buy.encode(order.quantity);
   const expected = {to: config.controllerAddress!, chainId: config.chainId, data,
     value: ethereumHexQuantity(BigInt(unitPriceWei) * BigInt(order.quantity))};
   if (order.transaction && (order.transaction.chainId !== config.chainId || !ethereumTransactionMatchesIntent(order.transaction, expected))) {
@@ -255,9 +254,8 @@ export function dmxMatchesEvent(row: DmxPurchase, hash: string, ordinal?: number
   return recorded === undefined ? undefined : ordinal === recorded;
 }
 
-function discountTerms({discount, quantity}: DmxPurchaseQuote) {
-  return discount && encodeAbi(['uint256', 'uint256', 'uint256', 'uint256'],
-    [discount.tierId, discount.revision, quantity, discount.unitPriceWei]);
+function sameDiscount(a?: DmxDiscount, b?: DmxDiscount) {
+  return a?.tierId === b?.tierId && a?.revision === b?.revision && a?.unitPriceWei === b?.unitPriceWei;
 }
 
 export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, identity?: PaymentIdentity, event?: DmxEventEvidence & {ordinal?: number}): boolean {
@@ -270,7 +268,7 @@ export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, 
     }
     const selected = identity?.delivery?.order;
     if (selected && (!prior.settled || prior.failed) &&
-      (prior.quantity !== selected.quantity || discountTerms(prior) !== discountTerms(selected))) return false;
+      (prior.quantity !== selected.quantity || !sameDiscount(prior.discount, selected.discount))) return false;
     const groups = delivery.groups;
     if (!prior.settled && groups && delivery.ordinal && groups[delivery.ordinal - 1]?.length !== prior.quantity &&
       groups.filter(g => g.length === prior.quantity).length === 1) return false;
@@ -370,17 +368,17 @@ function purchaseGroups(config: DmxSaleConfig, buyer: string, receipt: Record<st
     log.blockHash !== undefined && log.blockHash !== receipt.blockHash)) return null;
   if (receipt.status === '0x0') return receipt.logs.length ? null : [];
   if (receipt.status !== '0x1') return null;
-  const buyerTopic = encodeAbi(['address'], [buyer]);
-  const controllerTopic = encodeAbi(['address'], [config.controllerAddress]);
+  const [, controllerTopic, buyerTopic] = Transfer.encodeTopics(config.controllerAddress, buyer, null);
   const addressTopic = /^0x0{24}[0-9a-f]{40}$/i;
   let transfers: number[] = [];
   const delivered = new Set<number>();
   const groups: number[][] = [];
-  const expected = order && discountTerms(order);
+  const expected = order?.discount;
   const isDiscount = (log: EthereumLog | undefined) => log && address(log.address) === config.controllerAddress &&
-    log.topics[0]?.toLowerCase() === discountTopic;
-  for (const [index, log] of receipt.logs.entries()) {
-    if (address(log.address) === config.collectionAddress && log.topics[0]?.toLowerCase() === ETHEREUM_EVENT_TOPICS.Transfer) {
+    log.topics[0]?.toLowerCase() === DiscountApplied.topic;
+  for (let index = 0; index < receipt.logs.length; index++) {
+    const log = receipt.logs[index];
+    if (address(log.address) === config.collectionAddress && log.topics[0]?.toLowerCase() === Transfer.topic) {
       if (log.topics.length !== 4 || log.data !== '0x' || !addressTopic.test(log.topics[1]) || !addressTopic.test(log.topics[2])) return null;
       const id = Number(BigInt(log.topics[3]));
       if (log.topics[1].toLowerCase() === controllerTopic && log.topics[2].toLowerCase() === buyerTopic && isTarotTokenId(id)) {
@@ -388,23 +386,29 @@ function purchaseGroups(config: DmxSaleConfig, buyer: string, receipt: Record<st
         delivered.add(id);
         transfers.push(id);
       }
-    } else if (address(log.address) === config.controllerAddress && log.topics[0]?.toLowerCase() === purchaseTopic) {
+    } else if (address(log.address) === config.controllerAddress && log.topics[0]?.toLowerCase() === CardsPurchased.topic) {
       if (log.topics.length !== 2 || !addressTopic.test(log.topics[1])) return null;
+      let matches = !expected;
+      const next = receipt.logs[index + 1];
+      if (isDiscount(next)) {
+        if (!config.v3 || next.topics.length !== 2 || next.topics[1].toLowerCase() !== log.topics[1].toLowerCase()) return null;
+        const data = next.data.toLowerCase();
+        let terms;
+        try { terms = DiscountApplied.decodeData(data); } catch { return null; }
+        const [tier, revision, quantity, price] = terms;
+        const cardIdsHash = keccak_256(hexToBytes(log.data.slice(2)));
+        if (data !== DiscountApplied.encodeData(tier, revision, quantity, price, cardIdsHash)) return null;
+        matches = !order || !!expected && tier === BigInt(expected.tierId) && revision === BigInt(expected.revision) &&
+          quantity === BigInt(order.quantity) && price === BigInt(expected.unitPriceWei);
+        index++;
+      }
       if (log.topics[1].toLowerCase() === buyerTopic) {
-        if (!transfers.length || log.data.toLowerCase() !== encodeAbi(['uint256[]'], [transfers])) return null;
-        const next = receipt.logs[index + 1];
-        const discount = isDiscount(next) ? next.data.slice(0, -64).toLowerCase() : undefined;
+        if (!transfers.length || log.data.toLowerCase() !== CardsPurchased.encodeData(transfers)) return null;
         // Keep receipt ordinals stable when one smart wallet batches different prices.
-        groups.push(!order || discount === expected ? transfers : []);
+        groups.push(matches ? transfers : []);
       } else if (transfers.length) return null;
       transfers = [];
-    } else if (isDiscount(log)) {
-      const previous = receipt.logs[index - 1];
-      if (!config.v3 || !previous || address(previous.address) !== config.controllerAddress ||
-        previous.topics[0]?.toLowerCase() !== purchaseTopic || log.topics.length !== 2 ||
-        log.topics[1].toLowerCase() !== previous.topics[1].toLowerCase() || log.data.length !== 322 ||
-        log.data.slice(-64).toLowerCase() !== bytesToHex(keccak_256(hexToBytes(previous.data.slice(2))))) return null;
-    }
+    } else if (isDiscount(log)) return null;
   }
   return transfers.length ? null : groups;
 }
@@ -432,7 +436,7 @@ export async function verifyDmxNoDelivery(provider: EIP1193Provider, config: Dmx
   order: DmxPurchaseQuote & {walletHash?: string}, hash: string, receipt: unknown, history?: DmxPurchase[]) {
   const credited = config.v3 && order.walletHash ? history?.filter(row =>
     row.settled && !row.failed && !row.consumedBy && (row.replacementHash ?? row.hash) === hash &&
-    row.quantity === order.quantity && row.cardIds.length === row.quantity && discountTerms(row) === discountTerms(order)) : undefined;
+    row.quantity === order.quantity && row.cardIds.length === row.quantity && sameDiscount(row.discount, order.discount)) : undefined;
   if (!credited && dmxReceiptGroups(config, buyer, receipt)?.length !== 0) return;
   const proof = await observePurchaseReceipt(provider, config, buyer, order, hash, receipt, 'wallet', undefined, credited);
   return proof?.settled && proof.failed ? proof : undefined;
@@ -486,10 +490,10 @@ async function confirmPurchaseLogs(provider: EIP1193Provider, config: DmxSaleCon
     const emptyBloom = /^0x0{512}$/.test(receipt.logsBloom);
     if (emptyBloom || !logs.length) return emptyBloom && !logs.length;
   }
-  const buyerTopic = encodeAbi(['address'], [buyer]);
-  const topics = [config.v3 ? [purchaseTopic, discountTopic] : purchaseTopic, buyerTopic];
+  const [, buyerTopic] = CardsPurchased.encodeTopics(buyer);
+  const topics = [config.v3 ? [CardsPurchased.topic, DiscountApplied.topic] : CardsPurchased.topic, buyerTopic];
   const isBuyerEvent = (log: EthereumLog) => address(log.address) === config.controllerAddress && log.topics.length === 2 &&
-    (log.topics[0].toLowerCase() === purchaseTopic || config.v3 && log.topics[0].toLowerCase() === discountTopic) &&
+    (log.topics[0].toLowerCase() === CardsPurchased.topic || config.v3 && log.topics[0].toLowerCase() === DiscountApplied.topic) &&
     log.topics[1].toLowerCase() === buyerTopic;
   const indexed = await provider.request({method: 'eth_getLogs', params: [{
     blockHash: receipt.blockHash, address: config.controllerAddress, topics,

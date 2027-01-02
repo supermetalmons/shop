@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import {parseAbi} from 'viem';
+import { collectionAbi as abi } from '../shared/dmxAbi.ts';
 import {canonicalAttempt} from '../dmx-sale/releaseRecovery.mjs';
-
-const abi = parseAbi(['function ownerOf(uint256) view returns(address)', 'function usedRedemptionOrders(uint256) view returns(bool)']);
 
 export async function inspectSmokeTransaction(client, input, prepared, attempt, fees, status, cancellations = []) {
   assert.equal(await client.getChainId(), input.chainId, 'Wrong smoke verification chain');

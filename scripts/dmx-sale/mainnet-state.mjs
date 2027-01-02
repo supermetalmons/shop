@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {parseEnv} from 'node:util';
-import {createPublicClient, http, parseAbi} from 'viem';
+import {createPublicClient, http} from 'viem';
 import {mainnet} from 'viem/chains';
 import deployments from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
 import {DMX_MAINNET_CLAIM_FENCE_IDS} from '../../shared/ethereum/dmxMainnetClaimFence.ts';
@@ -16,14 +16,9 @@ export const admin = deployments.collection.admin;
 export const quoteSigner = deployments.collection.quoteSigner;
 export const unitPriceWei = '120000000000000000';
 export const mainnetDirectory = resolve(root, '.operations/dmx-sale-mainnet-v2');
+export { collectionAbi } from '../shared/dmxAbi.ts';
 export const reservedIds = DMX_MAINNET_CLAIM_FENCE_IDS;
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export const collectionAbi = parseAbi([
-  'function owner() view returns (address)', 'function pendingOwner() view returns (address)',
-  'function quoteSigner() view returns (address)', 'function renderer() view returns (address)',
-  'function mintingPaused() view returns (bool)', 'function redemptionsPaused() view returns (bool)',
-  'function issued(uint256) view returns (bool)', 'function transferOwnership(address)',
-]);
 
 export function loadMainnetEnvironment() {
   for (const name of ['.env.local', '.env']) {

@@ -1,4 +1,4 @@
-import { encodeCall } from './abi.ts';
+import * as cards from './tarotCards.generated.ts';
 
 export const DMX_MAX_CARDS = 999_999;
 export const DMX_RECEIPT_OFFSET = 999_999;
@@ -26,21 +26,17 @@ function requireCardIds(cardIds: readonly Uint[], minimum: number, allowEmpty = 
 
 export function encodeDmxMintTo(recipient: string, cardIds: readonly Uint[]): string {
   requireCardIds(cardIds, 1);
-  return encodeCall('mintTo(address,uint256[])', ['address', 'uint256[]'], [recipient, cardIds]);
+  return cards.mintTo.encode(recipient, cardIds);
 }
 
 export function encodeDmxMintToAuthorized(cardIds: readonly Uint[], quote: DMXMintQuote, signature: string): string {
   requireCardIds(cardIds, 1);
-  return encodeCall('mintToAuthorized(uint256[],(bytes32,address,uint256),bytes)',
-    ['uint256[]', '(bytes32,address,uint256)', 'bytes'],
-    [cardIds, [quote.authorizationId, quote.recipient, quote.deadline], signature]);
+  return cards.mintToAuthorized.encode(cardIds, quote, signature);
 }
 
 export function encodeDmxRedeem(inputCardIds: readonly Uint[], outputCardIds: readonly Uint[],
   quote: DMXRedemptionQuote, signature: string): string {
   requireCardIds(inputCardIds, 1);
   requireCardIds(outputCardIds, 778, true);
-  return encodeCall('redeem(uint256[],uint256[],(uint256,address,address,uint256,uint256,uint256),bytes)',
-    ['uint256[]', 'uint256[]', '(uint256,address,address,uint256,uint256,uint256)', 'bytes'],
-    [inputCardIds, outputCardIds, [quote.orderId, quote.wallet, quote.recipient, quote.fee, quote.deadline, quote.configId], signature]);
+  return cards.redeem.encode(inputCardIds, outputCardIds, quote, signature);
 }

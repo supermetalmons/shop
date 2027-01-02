@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createPublicClient, http, keccak256, parseAbi } from 'viem';
+import { createPublicClient, http, keccak256 } from 'viem';
 import { sepolia } from 'viem/chains';
+import { collectionAbi } from '../shared/dmxAbi.ts';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 export { root } from './deployment.mjs';
@@ -16,12 +17,6 @@ export const idsHash = DMX_CLAIM_FENCE.poolSha256;
 assert.equal(release.chainId, sepolia.id);
 assert.equal(release.chainId, DMX_CLAIM_FENCE.chainId);
 assert.equal(collection, DMX_CLAIM_FENCE.collection);
-
-const collectionAbi = parseAbi([
-  'function owner() view returns (address)', 'function pendingOwner() view returns (address)',
-  'function quoteSigner() view returns (address)', 'function mintingPaused() view returns (bool)',
-  'function redemptionsPaused() view returns (bool)', 'function issued(uint256) view returns (bool)',
-]);
 
 export function provider() {
   const url = process.env.ETHEREUM_TAROT_RPC_URL || (process.env.ALCHEMY_API_KEY

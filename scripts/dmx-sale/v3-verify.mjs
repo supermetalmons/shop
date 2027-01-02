@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
-import {encodeAbiParameters, getContractAddress, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash} from 'viem';
+import {encodeAbiParameters, getContractAddress, keccak256, parseEventLogs, zeroAddress, zeroHash} from 'viem';
 import legacy from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import token from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
@@ -22,10 +22,6 @@ function fundingQuote(balance) {
   return {adminBalanceWei: balance.toString(), topUpWei: (balance >= budget ? 0n : budget - balance).toString()};
 }
 
-const ownership = parseAbi([
-  'event OwnershipTransferStarted(address indexed previousOwner,address indexed newOwner)',
-  'event OwnershipTransferred(address indexed previousOwner,address indexed newOwner)',
-]);
 const blockOf = proof => ({number: BigInt(proof.block), hash: proof.blockHash});
 const batch = (client, block, contracts) => contracts.length
   ? client.multicall({allowFailure: false, blockNumber: block.number, batchSize: 6600, contracts}) : [];
@@ -114,7 +110,7 @@ async function handoff(client, journal, bundle, transactions, frozen) {
     expected.forEach(([address, eventName, args], i) => {
       const log = receipt.logs[i];
       assert.equal(log.address.toLowerCase(), address);
-      const parsed = parseEventLogs({abi: address === collection ? ownership : artifact.abi, logs: [log], eventName, strict: true});
+      const parsed = parseEventLogs({abi: address === collection ? nftAbi : artifact.abi, logs: [log], eventName, strict: true});
       assert.equal(parsed.length, 1, 'Missing handoff event');
       assert.deepEqual(Object.values(parsed[0].args).map(normalize), args, 'Handoff event disagrees with the frozen plan');
     });

@@ -737,7 +737,7 @@ test('Tarot rejects mismatched, malformed and paid direct claimTo transactions',
     encodeTarotClaimTo(WALLET, 1, quote.deadline, `0x${'11'.repeat(64)}`),
     encodeCall('claimTo(address,uint256,uint256,bytes)', ['address', 'uint256', 'uint256', 'bytes'],
       [WALLET, 1, BigInt(Number.MAX_SAFE_INTEGER) + 1n, quote.signature]),
-    `0xdeadbeef${input.slice(10)}`, input.slice(0, -2), `${input}00`,
+    `0xdeadbeef${input.slice(10)}`, `0X${input.slice(2)}`, input.slice(0, -2), `${input}00`,
     `${input.slice(0, 10)}01${input.slice(12)}`,
   ];
   for (const receiptStatus of ['0x1', '0x0']) {

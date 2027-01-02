@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3.js';
+import { encodeAbi } from '../../../shared/ethereum/abi.ts';
+import * as cards from '../../../shared/ethereum/tarotCards.generated.ts';
+import * as tools from './dmx.generated.ts';
 import { deploymentJson as json, freezeDeploymentInput, writeDeploymentFile } from './deployment-files.mjs';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { dmxMetadataBody, dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,
   verifyDmxPublishedMetadata } from '../../../scripts/tarot/metadata.ts';
 import {
-  SEPOLIA_DEPLOYMENT_FEE_CEILING_WEI, cast as run, deploymentAddressForNonce, deploymentRpc, hashHex, matchingRuntime,
+  SEPOLIA_DEPLOYMENT_FEE_CEILING_WEI, deploymentAddressForNonce, deploymentRpc, hashHex, matchingRuntime,
   prepareDeploymentTransaction, readDeploymentInputs, recordVerifiedDeployment, runDeploymentTransaction, sha256, validateCreationTransaction,
 } from './deployment-transaction.mjs';
 
@@ -28,14 +30,6 @@ export const OFFCHAIN_COLLECTION_URI = 'https://cdn.mons.shop/dmx/collection.jso
 const rendererNames = ['DMXWebpRenderer', 'DMXOffchainRenderer'];
 const metadataPinNames = ['expectedCollectionUri', 'collectionMetadataSha256', 'metadataManifestSha256'];
 const legacyCollectionImage = 'https://wip.lil.org/dmx/cards/1.webp';
-
-export function castAbiValues(output) {
-  const result = JSON.parse(output);
-  if (Array.isArray(result)) return result;
-  assert.ok(result?.schema_version === 1 && result.success === true && Array.isArray(result.errors) &&
-    result.errors.length === 0 && Array.isArray(result.data), 'Invalid Cast ABI result');
-  return result.data;
-}
 
 function deploymentAddress(value, option) {
   assert.ok(typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value) && !/^0x0{40}$/i.test(value),
@@ -95,13 +89,16 @@ export function validateDeploymentConfiguration(manifest, network = 'sepolia') {
 
 export function deploymentConstructorArgs(configuration) {
   if (rendererNames.includes(configuration.contractName)) return '0x';
-  return run(['abi-encode', 'constructor(address,address,address)', configuration.admin,
-    configuration.quoteSigner, configuration.renderer]);
+  return encodeAbi(tools.constructorTypes, [configuration.admin, configuration.quoteSigner, configuration.renderer]);
 }
 
 export function rendererInterfaceId() {
-  const selector = signature => BigInt('0x' + Buffer.from(keccak_256(Buffer.from(signature))).subarray(0, 4).toString('hex'));
-  return '0x' + (selector('tokenURI(address,uint256)') ^ selector('contractURI(address)')).toString(16).padStart(8, '0');
+  return tools.rendererInterfaceId;
+}
+
+export async function readDmxValue(rpc, to, block, method, ...args) {
+  const result = await rpc('eth_call', [{ to, data: method.encode(...args) }, block]);
+  return method.decodeResult(result, { strict: true })[0];
 }
 
 function deploymentCollectionImage(manifest, deployment) {
@@ -308,12 +305,9 @@ export async function verifyRendererRelease(release, rpc, options = {}) {
     const code = await rpc('eth_getCode', [manifest.contractAddress, at]);
     assert.ok(matchingRuntime(artifact.deployedBytecode.object, code, artifact.deployedBytecode.immutableReferences ?? {}), 'Renderer runtime mismatch');
   }
-  const supports = await rpc('eth_call', [{ to: manifest.contractAddress,
-    data: run(['calldata', 'supportsInterface(bytes4)', rendererInterfaceId()]) }, 'latest']);
-  assert.equal(BigInt(supports), 1n, 'Renderer interface is unsupported');
-  const metadata = await rpc('eth_call', [{ to: manifest.contractAddress,
-    data: run(['calldata', 'contractURI(address)', manifest.admin]) }, 'latest']);
-  const uri = castAbiValues(run(['abi-decode', 'value()(string)', metadata, '--json']))[0];
+  const supports = await readDmxValue(rpc, manifest.contractAddress, 'latest', tools.supportsInterface, rendererInterfaceId());
+  assert.equal(supports, true, 'Renderer interface is unsupported');
+  const uri = await readDmxValue(rpc, manifest.contractAddress, 'latest', tools.rendererContractURI, manifest.admin);
   const pins = metadataPins(manifest);
   if (pins.expectedCollectionUri) {
     if (options.frozenPublication) {
@@ -333,42 +327,39 @@ export async function verifyRendererRelease(release, rpc, options = {}) {
 export async function verifyDeploymentState(manifest, rpc, block, deployment, options = {}) {
   const contractName = manifest.contractName;
   const expectedImage = deploymentCollectionImage(manifest, deployment);
-  const call = async (signature, type, ...args) => {
-    const data = run(['calldata', signature, ...args]);
-    const result = await rpc('eth_call', [{ to: manifest.contractAddress, data }, block]);
-    if (type === 'address') return '0x' + result.slice(-40);
-    if (type === 'string') return castAbiValues(run(['abi-decode', 'value()(string)', result, '--json']))[0];
-    return BigInt(result).toString();
-  };
+  const call = (method, ...args) => readDmxValue(rpc, manifest.contractAddress, block, method, ...args);
   let metadata;
   if (contractName === 'TarotCards') {
-    assert.equal(await call('owner()', 'address'), manifest.admin);
-    assert.equal(await call('quoteSigner()', 'address'), manifest.quoteSigner);
-    assert.equal(await call('renderer()', 'address'), manifest.renderer);
-    for (const [name, expected] of Object.entries({ INITIAL_CARDS: 777, MAX_CARDS: 999999, RECEIPT_OFFSET: 999999,
-      REDEMPTION_RECEIPT_OFFSET: 1000776, MAX_TOKEN_ID: 2000775, MAX_AUTHORIZATION_LIFETIME: 600 })) {
-      assert.equal(await call(name + '()', 'uint256'), String(expected));
-    }
-    assert.equal(await call('redemptionsPaused()', 'uint256'), '1');
-    assert.equal(await call('mintingPaused()', 'uint256'), '0');
-    assert.equal(await call('supportsInterface(bytes4)', 'uint256', '0x49064906'), '1');
-    assert.equal(await call('receiptTokenId(uint256)', 'uint256', '1'), '1000000');
-    assert.equal(await call('receiptTokenId(uint256)', 'uint256', '777'), '1000776');
-    assert.equal(await call('redemptionReceiptTokenId(uint256)', 'uint256', '1'), '1000777');
-    assert.equal(await call('redemptionReceiptTokenId(uint256)', 'uint256', '999999'), '2000775');
-    assert.equal(await call('name()', 'string'), 'divination machina x');
-    assert.equal(await call('symbol()', 'string'), 'DMX');
-    const domainResult = await rpc('eth_call', [{ to: manifest.contractAddress, data: run(['calldata', 'eip712Domain()']) }, block]);
-    const domain = castAbiValues(run(['abi-decode', 'domain()(bytes1,string,string,uint256,address,bytes32,uint256[])', domainResult, '--json']));
+    assert.equal(await call(cards.owner), manifest.admin);
+    assert.equal(await call(cards.quoteSigner), manifest.quoteSigner);
+    assert.equal(await call(tools.renderer), manifest.renderer);
+    assert.equal(await call(cards.INITIAL_CARDS), 777n);
+    assert.equal(await call(cards.MAX_CARDS), 999999n);
+    assert.equal(await call(cards.RECEIPT_OFFSET), 999999n);
+    assert.equal(await call(tools.REDEMPTION_RECEIPT_OFFSET), 1000776n);
+    assert.equal(await call(tools.MAX_TOKEN_ID), 2000775n);
+    assert.equal(await call(cards.MAX_AUTHORIZATION_LIFETIME), 600n);
+    assert.equal(await call(cards.redemptionsPaused), true);
+    assert.equal(await call(cards.mintingPaused), false);
+    assert.equal(await call(tools.supportsInterface, '0x49064906'), true);
+    assert.equal(await call(tools.receiptTokenId, 1), 1000000n);
+    assert.equal(await call(tools.receiptTokenId, 777), 1000776n);
+    assert.equal(await call(tools.redemptionReceiptTokenId, 1), 1000777n);
+    assert.equal(await call(tools.redemptionReceiptTokenId, 999999), 2000775n);
+    assert.equal(await call(tools.name), 'divination machina x');
+    assert.equal(await call(tools.symbol), 'DMX');
+    const domain = tools.eip712Domain.decodeResult(await rpc('eth_call', [
+      { to: manifest.contractAddress, data: tools.eip712Domain.encode() }, block,
+    ]), { strict: true });
     assert.equal(domain[0], '0x0f');
     assert.equal(domain[1], 'divination machina x');
     assert.equal(domain[2], '1');
-    assert.equal(String(domain[3]), String(manifest.chainId));
-    assert.equal(domain[4].toLowerCase(), manifest.contractAddress);
-    metadata = await resolveCollectionMetadata(await call('contractURI()', 'string'), manifest, expectedImage, options.fetch);
+    assert.equal(domain[3], BigInt(manifest.chainId));
+    assert.equal(domain[4], manifest.contractAddress);
+    metadata = await resolveCollectionMetadata(await call(tools.contractURI), manifest, expectedImage, options.fetch);
   } else {
-    assert.equal(await call('supportsInterface(bytes4)', 'uint256', rendererInterfaceId()), '1');
-    metadata = await resolveCollectionMetadata(await call('contractURI(address)', 'string', manifest.admin), manifest, expectedImage, options.fetch);
+    assert.equal(await call(tools.supportsInterface, rendererInterfaceId()), true);
+    metadata = await resolveCollectionMetadata(await call(tools.rendererContractURI, manifest.admin), manifest, expectedImage, options.fetch);
   }
   return metadata;
 }

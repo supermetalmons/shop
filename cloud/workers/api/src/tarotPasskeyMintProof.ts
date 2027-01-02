@@ -1,13 +1,11 @@
-import { keccak256, toHex, type Hex } from 'viem';
-import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.js';
+import { keccak256, type Hex } from 'viem';
+import { CardsMinted, TarotClaimed, claimed, claim, claimTo } from '../../../../shared/ethereum/tarotCards.generated.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { isTarotClaimToInput, tarotReceiptTokenId } from '../../../../shared/ethereum/tarot.js';
-import { TAROT_CLAIMED_TOPIC } from '../../../../shared/ethereum/tarotCrypto.js';
 import { ethereumAddress, ethereumBlockSnapshot, ethereumRpc, rpcInteger, verifyEthereumBlockSnapshot } from './ethereumRuntime.js';
 import { requireClaimLogs, type TarotContext } from './tarotClaimSupport.js';
 import type { MintObservation, MintSearch, TarotClaimAttempt } from './tarotClaimRelayer.js';
 
-const batchMintTopic = keccak256(toHex('CardsMinted(address,bytes32,uint256[])'));
 const hash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 
 function record(value: unknown): Record<string, unknown> {
@@ -20,12 +18,12 @@ export async function observePasskeyMint(context: TarotContext, attempt: TarotCl
   const rpc = (method:string, params:unknown[]) => ethereumRpc(context,method,params);
   const block = (tag: 'finalized' | number) => ethereumBlockSnapshot(context, tag, { timestamp: true,
     unavailable: () => { throw new Error('Invalid mint observation block'); } });
-  const data = encodeCall('claimed(uint256)',['uint256'],[tokenId]);
+  const data = claimed.encode(tokenId);
   const claimedAt = async (tag:unknown) => {
     const value = await rpc('eth_call',[{to:contractAddress,data},tag]);
     if (value === '0x' && await rpc('eth_getCode',[contractAddress,tag]) === '0x') return false;
-    if (!hash(value) || BigInt(value) > 1n) throw new Error('Invalid historical claim state');
-    return BigInt(value) === 1n;
+    if (!hash(value)) throw new Error('Invalid historical claim state');
+    return claimed.decodeResult(value)[0];
   };
   const finalized = await block('finalized');
   const finalizedRef = {blockHash:finalized.blockHash, requireCanonical:true};
@@ -49,7 +47,7 @@ export async function observePasskeyMint(context: TarotContext, attempt: TarotCl
   if (!await claimedAt({blockHash:minted.blockHash,requireCanonical:true})) return {kind:'search',cursor:{low:0,high:finalized.blockNumber}};
   if (low > 0 && await claimedAt(ethereumHexQuantity(low-1))) return {kind:'search',cursor:{low:0,high:low-1}};
   const logs = await rpc('eth_getLogs',[{address:contractAddress,blockHash:minted.blockHash,
-    topics:[TAROT_CLAIMED_TOPIC,null,encodeAbi(['uint256'],[tokenId]),encodeAbi(['uint256'],[tarotReceiptTokenId(tokenId)])]}]);
+    topics:TarotClaimed.encodeTopics(null, tokenId, tarotReceiptTokenId(tokenId))}]);
   if (!Array.isArray(logs) || logs.length !== 1) throw new Error('Cannot identify finalized NFC mint');
   const log = record(logs[0]);
   if (log.removed === true || !hash(log.transactionHash) || log.blockHash !== minted.blockHash ||
@@ -70,19 +68,18 @@ export async function observePasskeyMint(context: TarotContext, attempt: TarotCl
   if (holder !== recipient) return {kind:'different'};
   for (const value of receipt.logs) {
     const event = record(value);
-    if (typeof event.address !== 'string' || event.address.toLowerCase() !== contractAddress || !Array.isArray(event.topics) || typeof event.topics[0] !== 'string' || event.topics[0].toLowerCase() !== batchMintTopic) continue;
+    if (typeof event.address !== 'string' || event.address.toLowerCase() !== contractAddress || !Array.isArray(event.topics) || typeof event.topics[0] !== 'string' || event.topics[0].toLowerCase() !== CardsMinted.topic) continue;
     if (event.removed === true || event.transactionHash !== transactionHash || event.blockHash !== minted.blockHash || rpcInteger(event.blockNumber) !== low ||
       event.topics.length !== 3 || !event.topics.every(hash) || typeof event.data !== 'string') throw new Error('Invalid batch mint event');
-    const [cards] = decodeReturn(['uint256[]'],event.data);
-    if (!Array.isArray(cards) || encodeAbi(['uint256[]'],[cards]).toLowerCase() !== event.data.toLowerCase()) throw new Error('Invalid batch mint card list');
+    const [cards] = CardsMinted.decodeData(event.data);
+    if (CardsMinted.encodeData(cards) !== event.data.toLowerCase()) throw new Error('Invalid batch mint card list');
     if (cards.includes(BigInt(tokenId))) return {kind:'different'};
   }
   const mint = {transactionHash,blockNumber:low,blockHash:minted.blockHash};
   if (tx.to === null || ethereumAddress(tx.to) !== contractAddress) return {kind:'holder',mint};
   if (rpcInteger(tx.value) !== 0) return {kind:'different'};
   if (!isTarotClaimToInput(tx.input,recipient,tokenId)) {
-    if (typeof tx.input === 'string' && [encodeCall('claim(uint256,uint256,bytes)',[],[]),
-      encodeCall('claimTo(address,uint256,uint256,bytes)',[],[])].includes(tx.input.slice(0,10).toLowerCase() as Hex)) return {kind:'holder',mint};
+    if (typeof tx.input === 'string' && [claim.selector, claimTo.selector].includes(tx.input.slice(0,10).toLowerCase() as Hex)) return {kind:'holder',mint};
     return {kind:'different'};
   }
   return {kind:'executed',execution:{...mint,calldataHash:keccak256(tx.input as Hex)}};

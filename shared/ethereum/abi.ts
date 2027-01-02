@@ -211,6 +211,22 @@ type Encodable<T> = T extends bigint ? bigint | number | string
   : T extends object ? { readonly [K in keyof T]: Encodable<T[K]> }
   : T;
 
+type Arguments<T extends unknown[]> = { [K in keyof T]: Encodable<T[K]> };
+
+export function bindEvent<Indexed extends unknown[], Data extends unknown[]>(
+  topic: Hex, indexed: readonly AbiType[], data: readonly AbiType[],
+) {
+  return {
+    topic,
+    encodeTopics(...args: { [K in keyof Indexed]: Encodable<Indexed[K]> | null }) {
+      if (args.length !== indexed.length) throw new Error('Invalid event topic count');
+      return [topic, ...indexed.map((type, i) => args[i] === null ? null : encodeAbi([type], [args[i]]))];
+    },
+    encodeData(...args: Arguments<Data>): Hex { return encodeAbi(data, args); },
+    decodeData(value: string): Data { return decodeReturn(data, value) as Data; },
+  } as const;
+}
+
 export function bindFunction<Input extends unknown[], Output extends unknown[]>(
   selector: Hex, inputs: readonly (AbiType | Record<string, AbiType>)[], outputs: readonly AbiType[],
 ) {
@@ -222,7 +238,7 @@ export function bindFunction<Input extends unknown[], Output extends unknown[]>(
   });
   return {
     selector,
-    encode(...args: { [K in keyof Input]: Encodable<Input[K]> }): Hex {
+    encode(...args: Arguments<Input>): Hex {
       for (const [index, fields] of structs) {
         const values = args[index] as Record<string, unknown>;
         args[index] = fields.map(name => values[name]);
@@ -238,8 +254,10 @@ export function bindFunction<Input extends unknown[], Output extends unknown[]>(
       }
       return args as Input;
     },
-    decodeResult(data: string): Output {
-      return decodeReturn(outputs, data) as Output;
+    decodeResult(data: string, options?: { strict: boolean }): Output {
+      const values = decodeReturn(outputs, data) as Output;
+      if (options?.strict && encodeAbi(outputs, values) !== data.toLowerCase()) throw new Error('Non-canonical ABI result');
+      return values;
     },
   } as const;
 }

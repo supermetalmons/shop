@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { decodeEventLog, encodeFunctionData, keccak256, parseAbi, parseTransaction, recoverTransactionAddress,
-  toHex, zeroHash } from 'viem';
+import { decodeEventLog, keccak256, parseTransaction, recoverTransactionAddress, zeroHash } from 'viem';
+import { collectionAbi as tokenAbi, saleV2Abi as saleAbi } from '../shared/dmxAbi.ts';
+import { buy, CardsPurchased } from '../../shared/ethereum/dmxSale.generated.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { abandonNativePurchase, nativePurchaseDraft, replacementJournal, withAdminNonceLock } from './adminNonce.mjs';
 import { privateDirectory } from '../tarot/claimLinks.ts';
@@ -12,12 +13,7 @@ import { replacementAddress } from './replacementSupport.mjs';
 import { digest, provider, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { signSepoliaAdmin } from './signing.mjs';
 
-const saleAbi = parseAbi(['function buy(uint256) payable', 'function PRICE() view returns(uint256)',
-  'function remaining() view returns(uint256)', 'function saleOpen() view returns(bool)',
-  'function allocationOrderOf(uint256) view returns(bytes32)', 'event CardsPurchased(address indexed buyer,uint256[] cardIds)']);
-const tokenAbi = parseAbi(['function ownerOf(uint256) view returns(address)']);
-const purchaseTopic = keccak256(toHex('CardsPurchased(address,uint256[])'));
-const callData = encodeFunctionData({abi: saleAbi, functionName: 'buy', args: [1n]});
+const callData = buy.encode(1);
 export const nativeAcceptanceDirectory = resolve(replacementDirectory, 'native-acceptance');
 
 export async function validateNativeAttempt(attempt, plan) {
@@ -45,7 +41,7 @@ export async function validateNativeAttempt(attempt, plan) {
 }
 
 export function nativePurchaseCard(receipt, plan, eligibleIds) {
-  const events = receipt.logs.filter(log => log.address?.toLowerCase() === plan.controller && log.topics?.[0] === purchaseTopic);
+  const events = receipt.logs.filter(log => log.address?.toLowerCase() === plan.controller && log.topics?.[0] === CardsPurchased.topic);
   assert.equal(events.length, 1, 'Expected one native purchase event');
   const event = decodeEventLog({abi: saleAbi, data: events[0].data, topics: events[0].topics});
   assert.equal(event.eventName, 'CardsPurchased');

@@ -1,4 +1,4 @@
-import { decodeReturn, encodeCall } from './abi.ts';
+import { claim, claimTo } from './tarotCards.generated.ts';
 import type { EthereumPreparedTransaction } from './api.ts';
 import { ethereumNetwork, type EthereumNetwork } from './network.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
@@ -16,7 +16,6 @@ export const TAROT_API_PATHS = {
 export const TAROT_RECEIPT_OFFSET = DMX_RECEIPT_OFFSET;
 export const TAROT_AUTHORIZATION_TTL_SECONDS = 600;
 export const TAROT_CHAIN_ID = 11155111;
-const TAROT_CLAIM_FUNCTION = 'claim(uint256,uint256,bytes)';
 
 export type TarotConfig = EthereumNetwork & {
   testnet: boolean; contractAddress: string | null;
@@ -105,21 +104,29 @@ export function resolveTarotConfig(input: {
 
 export function encodeTarotClaim(tokenId: number, deadline: number, signature: string): string {
   if (!isTarotTokenId(tokenId)) throw new Error('Invalid Tarot card ID');
-  return encodeCall(TAROT_CLAIM_FUNCTION, ['uint256', 'uint256', 'bytes'], [tokenId, deadline, signature]);
+  return claim.encode(tokenId, deadline, signature);
+}
+
+export function decodeTarotClaimInput(data: unknown, recipient: string, tokenId: number) {
+  if (typeof data !== 'string' || !data.startsWith('0x') || !isTarotTokenId(tokenId)) return null;
+  try {
+    const args = claimTo.decodeInput(data) ?? claim.decodeInput(data);
+    if (!args) return null;
+    const relayed = args.length === 4;
+    const [wallet, card, deadline, signature] = relayed ? args : [recipient.toLowerCase(), ...args] as const;
+    if (wallet !== recipient.toLowerCase() || card !== BigInt(tokenId) ||
+      deadline > BigInt(Number.MAX_SAFE_INTEGER) || signature.length !== 132) return null;
+    const canonical = relayed ? claimTo.encode(...args) : claim.encode(...args);
+    if (canonical !== data.toLowerCase()) return null;
+    return { relayed, deadline: Number(deadline), signature, data: canonical };
+  } catch { return null; }
 }
 
 export function isTarotClaimToInput(data: unknown, recipient: string, tokenId: number): boolean {
-  if (typeof data !== 'string' || !/^0x[0-9a-f]+$/i.test(data)) return false;
-  try {
-    const [wallet, card, deadline, signature] = decodeReturn(['address','uint256','uint256','bytes'], '0x' + data.slice(10));
-    return wallet === recipient.toLowerCase() && card === BigInt(tokenId) && typeof deadline === 'bigint' &&
-      deadline <= BigInt(Number.MAX_SAFE_INTEGER) && typeof signature === 'string' && /^0x[0-9a-f]{130}$/i.test(signature) &&
-      data.toLowerCase() === encodeTarotClaimTo(recipient,tokenId,Number(deadline),signature).toLowerCase();
-  } catch { return false; }
+  return decodeTarotClaimInput(data, recipient, tokenId)?.relayed === true;
 }
 
 export function encodeTarotClaimTo(recipient: string, tokenId: number, deadline: number, signature: string): string {
   if (!isTarotTokenId(tokenId)) throw new Error('Invalid Tarot card ID');
-  return encodeCall('claimTo(address,uint256,uint256,bytes)', ['address', 'uint256', 'uint256', 'bytes'],
-    [recipient, tokenId, deadline, signature]);
+  return claimTo.encode(recipient, tokenId, deadline, signature);
 }

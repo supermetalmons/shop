@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { dmxRedemptionRoutes as routes } from '../../../../shared/api/dmxRedemption.js';
 import type { ProfileAddress } from '../../../../shared/contracts.js';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as cards from '../../../../shared/ethereum/tarotCards.generated.js';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import { encodeDmxRedeem } from '../../../../shared/ethereum/dmx.js';
 import { DMX_REDEMPTION_MAX_ITEMS, DMX_REDEMPTION_MAX_ORDER_ID, isDmxRedemptionRequestId, isDmxRedemptionTokenId,
@@ -91,12 +91,12 @@ async function signingState(context: DmxRedemptionContext, wallet: string, ids: 
       unavailable: () => { throw new EthereumApiError('unavailable', 'Ethereum block time is unavailable.'); } }),
     dmxFinalizedSnapshot(context),
   ]);
-  const values = await ethereumCallBatch(context, [encodeCall('quoteSigner()', [], []), encodeCall('redemptionsPaused()', [], []),
-    ...ids.map(id => encodeCall('ownerOf(uint256)', ['uint256'], [id]))], head.blockHash);
-  const [signer] = decodeReturn(['address'], values[0]);
-  const [paused] = decodeReturn(['bool'], values[1]);
+  const values = await ethereumCallBatch(context, [cards.quoteSigner.encode(), cards.redemptionsPaused.encode(),
+    ...ids.map(id => cards.ownerOf.encode(id))], head.blockHash);
+  const [signer] = cards.quoteSigner.decodeResult(values[0]);
+  const [paused] = cards.redemptionsPaused.decodeResult(values[1]);
   if (paused) throw new EthereumApiError('unavailable', 'DMX redemptions are temporarily paused.');
-  if (values.slice(2).some(value => decodeReturn(['address'], value)[0] !== wallet)) {
+  if (values.slice(2).some(value => cards.ownerOf.decodeResult(value)[0] !== wallet)) {
     throw new EthereumApiError('permission-denied', 'Only your owned DMX cards can be redeemed.');
   }
   const secret = (context.config.chainId === 1 ? context.env.ETHEREUM_TAROT_MAINNET_SIGNER_SECRET
@@ -139,8 +139,8 @@ async function prepareDmxRedemption(context: DmxRedemptionContext, wallet: strin
     for (let attempt = 0; attempt < 8 && !row; attempt++) {
       const orderId = (crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fff_ffff) || 1;
       const [usedResult] = await withEthereumReadProvider(context, selected =>
-        ethereumCallBatch(selected, [encodeCall('usedRedemptionOrders(uint256)', ['uint256'], [orderId])]));
-      if (decodeReturn(['bool'], usedResult)[0]) continue;
+        ethereumCallBatch(selected, [cards.usedRedemptionOrders.encode(orderId)]));
+      if (cards.usedRedemptionOrders.decodeResult(usedResult)[0]) continue;
       await insertDmxRedemption(db, { chain_id: context.config.chainId, contract_address: contractAddress, order_id: orderId,
         request_id: input.requestId, wallet, address_id: input.addressId, address_json: JSON.stringify(address), token_ids_json: JSON.stringify(ids),
         deadline, created_block: blockNumber, next_block: blockNumber, status: 'prepared', transaction_hash: null,

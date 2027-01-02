@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import deployedInterface from '../fixtures/nft111k-interface.json' with { type: 'json' };
+import dmxInterface from '../fixtures/dmx-interface.json' with { type: 'json' };
 
 const methods = [
   'mintCrates', 'mintCratesDiscounted', 'mintWarehouses', 'claimRelic',
@@ -44,6 +45,8 @@ function canonicalType({ type, components }) {
 function decodedType(parameter) {
   const { type, components } = parameter;
   if (type.endsWith('[]')) return `${decodedType({ ...parameter, type: type.slice(0, -2) })}[]`;
+  const fixed = /^(.+)\[(\d+)\]$/.exec(type);
+  if (fixed) return `Array<${decodedType({ ...parameter, type: fixed[1] })}> & { length: ${fixed[2]} }`;
   if (type === 'tuple') return tuple(components);
   if (/^u?int\d+$/.test(type)) return 'bigint';
   if (/^bytes\d*$/.test(type)) return 'Hex';
@@ -81,17 +84,18 @@ function parameterDeclaration({ type, name, indexed, components }) {
 }
 
 function declaration({ type, name, inputs, outputs, stateMutability, anonymous }) {
-  const head = `${type} ${name}(${inputs.map(parameterDeclaration).join(', ')})`;
+  const head = `${type}${name ? ' ' + name : ''}(${inputs.map(parameterDeclaration).join(', ')})`;
   if (type === 'event') return anonymous ? `${head} anonymous` : head;
   const mutability = stateMutability === 'nonpayable' ? '' : ` ${stateMutability}`;
+  if (type === 'constructor') return head + mutability;
   const returns = outputs.length ? ` returns (${outputs.map(parameterDeclaration).join(', ')})` : '';
   return head + mutability + returns;
 }
 
-function resolve(abi, type, name) {
+function resolve(abi, type, name, contract = 'NFT111K') {
   const matches = abi.filter(entry => entry.type === type && entry.name === name &&
     (name !== 'safeTransferFrom' || entry.inputs.length === 3));
-  if (matches.length !== 1) throw new Error(`Expected exactly one NFT111K ${type} binding for ${name}`);
+  if (matches.length !== 1) throw new Error(`Expected exactly one ${contract} ${type} binding for ${name ?? type}`);
   return matches[0];
 }
 
@@ -100,15 +104,24 @@ function hash(entry) {
 }
 
 function binding(entry) {
-  const { name, inputs, outputs } = entry;
-  return `export const ${name} = /* @__PURE__ */ bindFunction<${tuple(inputs, true)}, ${tuple(outputs)}>(\n` +
+  const { name, inputs, outputs, alias = name } = entry;
+  if (entry.type === 'event') {
+    const indexed = inputs.filter(field => field.indexed);
+    const data = inputs.filter(field => !field.indexed);
+    assert.ok(!entry.anonymous && indexed.every(field => /^(address|bool|u?int\d+|bytes\d+)$/.test(field.type)),
+      `Unsupported event binding: ${name}`);
+    return `export const ${name} = /* @__PURE__ */ bindEvent<${tuple(indexed)}, ${tuple(data)}>(\n` +
+      `  '${hash(entry)}', ${schema(indexed)}, ${schema(data)},\n);`;
+  }
+  return `export const ${alias} = /* @__PURE__ */ bindFunction<${tuple(inputs, true)}, ${tuple(outputs)}>(\n` +
     `  '${hash(entry).slice(0, 10)}', ${schema(inputs, true)}, ${schema(outputs)},\n);`;
 }
 
 function bindings(entries, path) {
   const functions = entries.map(binding);
+  const imports = entries.some(entry => entry.type === 'event') ? 'bindEvent, bindFunction' : 'bindFunction';
   const hexImport = functions.some(fn => fn.includes('Hex')) ? `import type { Hex } from '${path}protocol.ts';\n` : '';
-  return `import { bindFunction } from '${path}abi.ts';\n${hexImport}\n${functions.join('\n')}\n`;
+  return `import { ${imports} } from '${path}abi.ts';\n${hexImport}\n${functions.join('\n')}\n`;
 }
 
 function signatures(functions, logs) {
@@ -135,12 +148,64 @@ export function generateBindings(abi) {
   };
 }
 
+function checkedInterface(abis, contract, declarations = dmxInterface[contract]) {
+  return Object.fromEntries(declarations.map(expected => {
+    const [, type, name] = /^(function|event|constructor)(?: (\w+))?\(/.exec(expected);
+    const entry = resolve(abis[contract], type, name, contract);
+    assert.equal(declaration(entry), expected, `${contract} interface changed: ${expected}`);
+    return [name ?? type, entry];
+  }));
+}
+
+export function generateDmxBindings(abis) {
+  const cards = checkedInterface(abis, 'TarotCards');
+  const renderer = abis.IDMXRenderer.filter(entry => entry.type === 'function');
+  assert.deepEqual(renderer.map(declaration).sort(), dmxInterface.IDMXRenderer.toSorted(), 'IDMXRenderer interface changed');
+  // Solidity excludes the inherited IERC165 method from type(IDMXRenderer).interfaceId.
+  const rendererId = renderer.filter(entry => entry.name !== 'supportsInterface')
+    .reduce((id, entry) => id ^ BigInt(hash(entry).slice(0, 10)), 0n);
+  const surface = [];
+  let sale;
+  for (const contract of ['DMXSaleController', 'DMXSaleControllerV2', 'DMXSaleControllerV3']) {
+    surface.push(...dmxInterface[contract]);
+    sale = checkedInterface(abis, contract, surface);
+  }
+  const passkeyMethods = [cards.safeTransferFrom, cards.ownerOf, cards.supportsInterface].map(declaration);
+  return {
+    'shared/ethereum/tarotCards.generated.ts': bindings([
+      cards.claim, cards.claimTo, cards.claimed, cards.mintTo, cards.mintToAuthorized, cards.redeem,
+      cards.MAX_CARDS, cards.INITIAL_CARDS, cards.RECEIPT_OFFSET, cards.MAX_AUTHORIZATION_LIFETIME,
+      cards.owner, cards.ownerOf, cards.quoteSigner, cards.mintingPaused, cards.redemptionsPaused, cards.usedRedemptionOrders,
+      cards.TarotClaimed, cards.CardsMinted, cards.CardsRedeemed, cards.Transfer,
+    ], './') + `export const passkeyTokenMethods = ${JSON.stringify(passkeyMethods, null, 2)} as const;\n`,
+    'shared/ethereum/dmxSale.generated.ts': bindings([
+      sale.buy, sale.buyDiscounted, sale.collection, sale.PRICE, sale.MAX_QUANTITY, sale.remaining, sale.saleOpen,
+      sale.ownedCards, sale.predecessor, sale.initialCount, sale.discountState, sale.allocationOperator,
+      sale.allocatePaidOrder, sale.allocatedCards, sale.allocationOrderOf,
+      sale.CardsPurchased, sale.DiscountApplied, sale.PaidOrderAllocated,
+    ], './'),
+    'onchain/ethereum/scripts/dmx.generated.ts': bindings([
+      cards.name, cards.symbol, cards.pendingOwner, cards.renderer, cards.contractURI, cards.eip712Domain,
+      cards.MAX_TOKEN_ID, cards.REDEMPTION_RECEIPT_OFFSET, cards.receiptTokenId, cards.redemptionReceiptTokenId,
+      cards.supportsInterface, cards.setRenderer, sale.acceptCollectionOwnership,
+      { ...resolve(renderer, 'function', 'contractURI', 'IDMXRenderer'), alias: 'rendererContractURI' },
+      cards.OwnershipTransferred, cards.RendererUpdated, cards.BatchMetadataUpdate, cards.ContractURIUpdated,
+    ], '../../../shared/ethereum/') +
+      `export const constructorTypes = ${schema(cards.constructor.inputs)} as const;\n` +
+      `export const setRendererSignature = '${signature(cards.setRenderer)}';\n` +
+      `export const rendererInterfaceId = '0x${rendererId.toString(16).padStart(8, '0')}';\n`,
+  };
+}
+
 if (import.meta.main) {
   const project = new URL('../', import.meta.url);
-  const { abi } = JSON.parse(await readFile(new URL('out/NFT111K.sol/NFT111K.json', project), 'utf8'));
+  const readAbi = async name => JSON.parse(await readFile(new URL(`out/${name}.sol/${name}.json`, project), 'utf8')).abi;
+  const abi = await readAbi('NFT111K');
+  const dmx = Object.fromEntries(await Promise.all(Object.keys(dmxInterface).map(async name => [name, await readAbi(name)])));
   const files = {
     'shared/ethereum/abi.generated.ts': `export const nft111KAbi = ${JSON.stringify(abi, null, 2)} as const;\n`,
     ...generateBindings(abi),
+    ...generateDmxBindings(dmx),
   };
   for (const [file, source] of Object.entries(files)) {
     const target = new URL(`../../${file}`, project);

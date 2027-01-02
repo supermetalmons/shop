@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi } from 'viem';
+import { buy, CardsPurchased } from '../../shared/ethereum/dmxSale.generated.ts';
+import { Transfer } from '../../shared/ethereum/tarotCards.generated.ts';
 
-const abi = parseAbi([
-  'function buy(uint256 quantity) payable',
-  'event CardsPurchased(address indexed buyer, uint256[] cardIds)',
-  'event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)',
-]);
 const buyer = '0x' + '33'.repeat(20);
 const hash = '0x' + '44'.repeat(32);
 const blockHash = '0x' + '55'.repeat(32);
@@ -220,10 +216,8 @@ export async function installMockWallet(page, config, cardIds) {
   const sent = [];
   const mined = Promise.withResolvers();
   const receipt = {transactionHash: hash, blockHash, blockNumber: '0x20', status: '0x1', logs: [
-    ...cardIds.map(id => ({address: config.collectionAddress, data: '0x', topics: encodeEventTopics({abi, eventName: 'Transfer',
-      args: {from: config.controllerAddress, to: buyer, tokenId: BigInt(id)}})})),
-    {address: config.controllerAddress, topics: encodeEventTopics({abi, eventName: 'CardsPurchased', args: {buyer}}),
-      data: encodeAbiParameters([{type: 'uint256[]'}], [cardIds.map(BigInt)])},
+    ...cardIds.map(id => ({address: config.collectionAddress, data: '0x', topics: Transfer.encodeTopics(config.controllerAddress, buyer, id)})),
+    {address: config.controllerAddress, topics: CardsPurchased.encodeTopics(buyer), data: CardsPurchased.encodeData(cardIds)},
   ]};
   await page.exposeFunction('dmxMockWalletRequest', async ({method, params}) => {
     switch (method) {
@@ -237,7 +231,7 @@ export async function installMockWallet(page, config, cardIds) {
       case 'eth_getBlockByNumber': return {hash: blockHash, number: params[0] === 'finalized' ? '0x21' : params[0] === 'latest' ? '0x1e' : params[0]};
       case 'eth_sendTransaction':
         assert.equal(params[0].to, config.controllerAddress);
-        assert.equal(params[0].data, encodeFunctionData({abi, functionName: 'buy', args: [BigInt(cardIds.length)]}));
+        assert.equal(params[0].data, buy.encode(cardIds.length));
         assert.equal(BigInt(params[0].value), BigInt(config.priceWei) * BigInt(cardIds.length));
         sent.push(hash);
         return hash;

@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
-import { encodeDeployData, encodeFunctionData, getContractAddress, keccak256, parseAbi, parseTransaction,
+import { encodeDeployData, encodeFunctionData, getContractAddress, keccak256, parseTransaction,
   recoverTransactionAddress, zeroAddress } from 'viem';
+import { saleV1Abi as oldControllerAbi } from '../shared/dmxAbi.ts';
 import { perTxCap, totalCap, transactionGasCap } from './deployment.mjs';
 import { replacementFees, readAttempts } from './releaseRecovery.mjs';
 import { DMX_SEPOLIA_SALE_RELAYER } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
+export { oldControllerAbi };
 export const replacementSteps = ['close', 'deploy', 'nominate', 'accept', 'allocator', 'open'];
-export const oldControllerAbi = parseAbi([
-  'function collection() view returns (address)', 'function owner() view returns (address)',
-  'function pendingOwner() view returns (address)', 'function PRICE() view returns (uint256)',
-  'function MAX_QUANTITY() view returns (uint256)', 'function remaining() view returns (uint256)',
-  'function saleOpen() view returns (bool)', 'function setSaleOpen(bool)',
-  'function transferCollectionOwnership(address)',
-]);
-export const custodyAbi = parseAbi(['function balanceOf(address) view returns(uint256)']);
 
 export function replacementGasCap(name) {
   return name === 'deploy' ? 32_000_000n : transactionGasCap;

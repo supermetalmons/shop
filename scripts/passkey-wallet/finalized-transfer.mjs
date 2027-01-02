@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import { decodeFunctionData, encodeEventTopics, encodeFunctionData, parseAbi, parseAbiItem, toHex, zeroAddress } from 'viem';
+import { decodeFunctionData, encodeEventTopics, encodeFunctionData, getAbiItem, parseAbi, toHex, zeroAddress } from 'viem';
+import { collectionAbi } from '../shared/dmxAbi.ts';
 import { passkeySafeAbi, passkeySafeTransfer } from '../../shared/passkeySafe.ts';
 import { isTarotClaimToInput } from '../../shared/ethereum/tarot.ts';
 import { raceWithSignal } from '../../shared/raceWithSignal.ts';
 import { canonicalAttempt } from '../dmx-sale/releaseRecovery.mjs';
 
-const transferEvent = parseAbiItem('event Transfer(address indexed from,address indexed to,uint256 indexed tokenId)');
-const claimedEvent = parseAbiItem('event TarotClaimed(address indexed wallet,uint256 indexed tokenId,uint256 indexed receiptTokenId)');
-const ownerAbi = parseAbi(['function ownerOf(uint256) view returns (address)']);
+const transferEvent = getAbiItem({abi: collectionAbi, name: 'Transfer'});
 const [successTopic] = encodeEventTopics({ abi: parseAbi(['event ExecutionSuccess(bytes32 indexed txHash,uint256 payment)']), eventName:'ExecutionSuccess' });
 
 function hasCollectionEvent(receipt, collection, topics) {
@@ -24,7 +23,7 @@ function hasCollectionEvent(receipt, collection, topics) {
 
 function hasTransfer(receipt, collection, token, from, to) {
   return hasCollectionEvent(receipt, collection, encodeEventTopics({
-    abi:[transferEvent], eventName:'Transfer', args:{from, to, tokenId:BigInt(token)}
+    abi:collectionAbi, eventName:'Transfer', args:{from, to, tokenId:BigInt(token)}
   }));
 }
 
@@ -82,7 +81,7 @@ export async function verifiedTransferReceipt(client, scope) {
   assert.ok(
     hasTransfer(mint.receipt, collection, token, zeroAddress, holder) &&
       hasTransfer(mint.receipt, collection, receipt, zeroAddress, holder) &&
-      hasCollectionEvent(mint.receipt, collection, encodeEventTopics({abi:[claimedEvent], eventName:'TarotClaimed',
+      hasCollectionEvent(mint.receipt, collection, encodeEventTopics({abi:collectionAbi, eventName:'TarotClaimed',
         args:{wallet:holder, tokenId:BigInt(token), receiptTokenId:BigInt(receipt)}})),
     'Recorded mint did not issue the pair to this holder'
   );
@@ -101,7 +100,7 @@ export async function finalizedReceiptProof(client, scope) {
   const sent = await verifiedTransferReceipt(client, scope);
   if (!sent) return null;
   const blockNumber = BigInt(sent.blockNumber);
-  const owner = id => client.readContract({ address: scope.collection, abi: ownerAbi, functionName: 'ownerOf', args: [BigInt(id)], blockNumber });
+  const owner = id => client.readContract({ address: scope.collection, abi: collectionAbi, functionName: 'ownerOf', args: [BigInt(id)], blockNumber });
   const [card, receipt] = await Promise.all([owner(scope.token), owner(scope.receipt)]);
   assert.equal((await client.getBlock({ blockNumber })).hash, sent.blockHash, 'Finalized transfer block changed; check the RPC before resuming');
   assert.equal(card.toLowerCase(), scope.recipient.toLowerCase());
@@ -130,7 +129,7 @@ export async function observeSubmittedTransfer(client, scope, { mintTx, operatio
         const proof = await finalizedReceiptProof(client, { ...scope, mintTx, transferTx: report.body.transactionHash });
         if (proof) return proof;
       } else if (['prepared', 'pending'].includes(report.body.state)) {
-        const owner = await client.readContract({address:scope.collection, abi:ownerAbi, functionName:'ownerOf', args:[BigInt(scope.token)]});
+        const owner = await client.readContract({address:scope.collection, abi:collectionAbi, functionName:'ownerOf', args:[BigInt(scope.token)]});
         if (owner.toLowerCase() === scope.holder.toLowerCase()) return null;
       }
     }

@@ -6,8 +6,9 @@ import { extname, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { createPublicClient, custom, http, parseAbi } from 'viem';
+import { createPublicClient, custom, http } from 'viem';
 import { mainnet, sepolia } from 'viem/chains';
+import { collectionAbi as nft } from '../shared/dmxAbi.ts';
 import { admin, root } from '../dmx-sale/sepolia.mjs';
 import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { tarotReceiptTokenId } from '../../shared/ethereum/tarot.ts';
@@ -20,10 +21,6 @@ import { finalizedNfcTransfer, observeSubmittedTransfer, verifiedTransferReceipt
 import { authenticatorKeychain } from './authenticator-keychain.mjs';
 
 const origin = 'https://mons.shop';
-const nft = parseAbi([
-  'function ownerOf(uint256) view returns (address)',
-  'function claimed(uint256) view returns (bool)'
-]);
 const args = parseArgs({ options: { 'live-card': { type: 'string' }, manifest: { type: 'string' }, 'mainnet-local':{type:'boolean'},
   'keychain-service': { type: 'string' }, 'keychain-account': { type: 'string' } } }).values;
 const live = args['live-card'] !== undefined;

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {existsSync, lstatSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {parseArgs, parseEnv} from 'node:util';
-import {createPublicClient, encodeFunctionData, http, keccak256, parseAbi, parseTransaction, recoverTransactionAddress, zeroAddress} from 'viem';
+import {createPublicClient, encodeFunctionData, http, keccak256, parseTransaction, recoverTransactionAddress, zeroAddress} from 'viem';
 import {mainnet, sepolia} from 'viem/chains';
+import { collectionAbi, saleV3Abi as activationAbi } from '../shared/dmxAbi.ts';
 import mainnetCollection from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
 import sepoliaCollection from '../../releases/dmx-sepolia-v3/collection-deployment.json' with {type: 'json'};
 import mainnetController from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
@@ -20,17 +21,7 @@ import {withMainnetNonce} from '../dmx-sale/adminNonce.mjs';
 import {signMainnetAdmin, signSepoliaAdmin} from '../dmx-sale/signing.mjs';
 
 const activationGasCap = 200_000n;
-export const activationAbi = parseAbi([
-  'function owner() view returns(address)', 'function pendingOwner() view returns(address)',
-  'function collection() view returns(address)', 'function quoteSigner() view returns(address)',
-  'function renderer() view returns(address)', 'function mintingPaused() view returns(bool)',
-  'function redemptionsPaused() view returns(bool)', 'function MAX_BATCH_SIZE() view returns(uint256)',
-  'function MAX_AUTHORIZATION_LIFETIME() view returns(uint256)', 'function saleOpen() view returns(bool)',
-  'function PRICE() view returns(uint256)', 'function allocationOperator() view returns(address)',
-  'function predecessor() view returns(address)', 'function initialCount() view returns(uint256)',
-  'function pricingRevision() view returns(uint256)',
-  'function setRedemptionsPaused(bool)',
-]);
+export { activationAbi };
 export const activationData = encodeFunctionData({abi: activationAbi, functionName: 'setRedemptionsPaused', args: [false]});
 
 export function activationPin(network, mainnetRelease = mainnetController) {
@@ -81,7 +72,7 @@ export async function readActivationState(client, pin, blockTag = 'latest') {
     client.getCode({address: pin.collection, blockNumber: block.number}),
     client.getCode({address: pin.controller, blockNumber: block.number}),
     client.multicall({allowFailure: false, blockNumber: block.number, contracts: [
-      ...tokenFields.map(functionName => ({address: pin.collection, abi: activationAbi, functionName})),
+      ...tokenFields.map(functionName => ({address: pin.collection, abi: collectionAbi, functionName})),
       ...saleFields.map(functionName => ({address: pin.controller, abi: activationAbi, functionName})),
     ]}),
   ]);
