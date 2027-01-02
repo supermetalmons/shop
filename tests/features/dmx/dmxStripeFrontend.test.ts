@@ -13,7 +13,8 @@ import { dmxGuestSessionTestHooks, currentDmxGuestSubject, ensureDmxGuestSession
 import { logoutSolanaSessions } from '../../../src/lib/logoutSolanaSessions.ts';
 import { scheduleRouteReload } from '../../../src/lib/routeLoading.ts';
 import { clearStaffWalletSession, saveStaffWalletSession } from '../../../src/lib/staffWalletSession.ts';
-import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted, saveStripeCheckoutMarkers, type StripeCheckoutMarkerStorage } from '../../../src/lib/stripeCheckoutMarkers.ts';
+import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted, saveStripeCheckoutMarkers } from '../../../src/lib/stripeCheckoutMarkers.ts';
+import { dmxStripeMarkerStorage as markerStorage } from '../../../src/lib/dmxStripeCheckoutMarkers.ts';
 import { createBrowserLockManager } from '../../helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from '../../helpers/frontendDom.ts';
 
@@ -37,11 +38,6 @@ const config: DmxSaleConfig = {chainId: 11155111, collectionAddress: `0x${'11'.r
   remaining: 499, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 125}};
 const clients = new Set<QueryClient>();
 const redirects: string[] = [];
-const markerStorage: StripeCheckoutMarkerStorage = {
-  getItem: key => dom.window.localStorage.getItem(`dmx:${key}`),
-  setItem: (key, value) => dom.window.localStorage.setItem(`dmx:${key}`, value),
-  removeItem: key => dom.window.localStorage.removeItem(`dmx:${key}`),
-};
 
 afterEach(async () => {
   cleanup();
@@ -282,6 +278,190 @@ for (const staff of [false, true]) test(`card checkout uses anonymous Stripe pro
     ({sessionId, authSubject, quantity, status})), [{sessionId: SESSION, authSubject: SUBJECT, quantity: 3, status: 'started'}]);
   assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].operationId, operationId);
   assert.equal(dom.window.localStorage.getItem('monsStripeCheckoutMarkers:v2'), null);
+});
+
+for (const once of [true, false]) test(`DMX preserves earlier checkouts when storage fails ${once ? 'once' : 'throughout checkout'}`, async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker('cs_test_earlier');
+  const {result} = mountCheckout();
+  const lookups = () => f.requests.filter(request => request.path === ORDER_PATH).at(-1)?.body.sessionIds;
+  await waitFor(() => assert.deepEqual(lookups(), ['cs_test_earlier']));
+  seedMarker('cs_test_other', OTHER_SUBJECT);
+  const get = dom.window.Storage.prototype.getItem;
+  let failures = once ? 1 : Infinity;
+  const read = mock.method(dom.window.Storage.prototype, 'getItem', function(this: Storage, key: string) {
+    if (key.startsWith('dmx:') && failures-- > 0) throw new Error('Storage unavailable');
+    return get.call(this, key);
+  });
+  await act(async () => { await result.current.start(1); });
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  read.mock.restore();
+  assert.deepEqual(redirects, [CHECKOUT_URL]);
+  assert.equal(result.current.hasSavedOrders, true);
+  assert.deepEqual(lookups(), [SESSION, 'cs_test_earlier']);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(m => m.sessionId).sort(),
+    [...(once ? [SESSION] : []), 'cs_test_earlier', 'cs_test_other']);
+  f.state.orders = [{sessionId: SESSION, quantity: 1, state: 'allocating'}];
+  const kept = loadStripeCheckoutMarkers(markerStorage).filter(m => m.sessionId !== 'cs_test_earlier');
+  saveStripeCheckoutMarkers(kept, markerStorage);
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  await waitFor(() => assert.deepEqual(result.current.orders.map(order => order.sessionId), [SESSION]));
+  assert.deepEqual(lookups(), [SESSION]);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(m => m.sessionId).sort(), [SESSION, 'cs_test_other']);
+  saveStripeCheckoutMarkers([], markerStorage);
+  await act(async () => window.dispatchEvent(new dom.window.Event('storage')));
+  assert.equal(result.current.hasSavedOrders, false);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+});
+
+test('DMX stays on the shop when both marker stores are full and retries the same checkout', async t => {
+  const f = fixture();
+  seedSession();
+  const {view} = f.mount();
+  const checkout = await view.findByRole('button', {name: /Checkout.*\$1\.25/});
+  const full = t.mock.method(dom.window.Storage.prototype, 'setItem', () => { throw new DOMException('Full', 'QuotaExceededError'); });
+  fireEvent.click(checkout);
+  await waitFor(() => assert.ok(f.toasts.length || redirects.length));
+  assert.deepEqual(redirects, []);
+  assert.ok(f.toasts.includes('Could not save your checkout. Free up browser storage or close other shop tabs, then try again.'));
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+  assert.equal(dom.window.sessionStorage.length, 0);
+  full.mock.restore();
+  fireEvent.click(await view.findByRole('button', {name: /Checkout.*\$1\.25/}));
+  await waitFor(() => assert.deepEqual(redirects, [CHECKOUT_URL]));
+  const ids = f.requests.filter(req => req.path === '/api/checkout/session').map(req => req.headers.get(STRIPE_CHECKOUT_OPERATION_HEADER));
+  assert.ok(ids[0]);
+  assert.deepEqual(ids, [ids[0], ids[0]]);
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].operationId, ids[0]);
+});
+
+async function startTabCheckout(t: TestContext, method: 'getItem' | 'setItem' = 'setItem') {
+  const f = fixture();
+  seedSession();
+  const first = mountCheckout();
+  const blocked = t.mock.method(markerStorage, method, () => { throw new Error('Storage unavailable'); });
+  await act(async () => { await first.result.current.start(1); });
+  assert.deepEqual(redirects, [CHECKOUT_URL]);
+  first.unmount();
+  const operationId = f.requests.find(req => req.path === '/api/checkout/session')!.headers.get(STRIPE_CHECKOUT_OPERATION_HEADER);
+  assert.ok(operationId);
+  return {f, blocked, operationId};
+}
+
+for (const method of ['getItem', 'setItem'] as const) test(`DMX preserves the order through Stripe and reload after ${method} fails`, async t => {
+  const {f, blocked} = await startTabCheckout(t, method);
+  blocked.mock.restore();
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+  seedMarker('cs_test_another_guest', OTHER_SUBJECT);
+  captureNavigation(redirects);
+  f.state.orders = [{sessionId: SESSION, quantity: 1, state: 'allocating'}];
+  const returned = mountReturningCheckout();
+  await waitForOrderState(returned.client, 'allocating');
+  assert.equal(window.location.search, '');
+  returned.unmount();
+  captureNavigation(redirects);
+  const reload = mountCheckout();
+  await waitFor(() => assert.equal(reload.client.isFetching(), 0));
+  assert.deepEqual(reload.result.current.orders.map(order => order.sessionId), [SESSION]);
+  assert.equal(orderPollDelay(reload.client), 10_000);
+  const saved = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(saved.find(marker => marker.sessionId === SESSION)?.status, 'completed');
+  assert.ok(saved.some(marker => marker.authSubject === OTHER_SUBJECT));
+  assert.equal(dom.window.sessionStorage.length, 0);
+  assert.equal(f.requests.filter(req => req.path === '/api/checkout/session').length, 1);
+});
+
+for (const success of [false, true]) test(`a tab-only DMX ${success ? 'payment' : 'cancellation'} survives reload before shared storage recovers`, async t => {
+  const {f, blocked, operationId} = await startTabCheckout(t);
+  const search = success ? `stripe_checkout=success&session_id=${SESSION}` : `stripe_checkout=cancel&dmx_checkout=${operationId}`;
+  f.state.orders = [{sessionId: SESSION, quantity: 1, state: 'awaiting_payment'}];
+  dom.reconfigure({url: `https://mons.shop${ROUTE}?${search}`});
+  captureNavigation(redirects);
+  const returned = mountCheckout();
+  await waitForOrderState(returned.client, 'awaiting_payment');
+  assert.equal(window.location.search, '');
+  assert.equal(orderPollDelay(returned.client), success ? 10_000 : false);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+  returned.unmount();
+  captureNavigation(redirects);
+  const reload = mountCheckout();
+  await waitForOrderState(reload.client, 'awaiting_payment');
+  assert.equal(reload.result.current.hasSavedOrders, success);
+  assert.equal(orderPollDelay(reload.client), success ? 10_000 : false);
+  blocked.mock.restore();
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(marker.status, success ? 'completed' : 'started');
+  assert.equal(Boolean(marker.cancelledAt), !success);
+  assert.equal(dom.window.sessionStorage.length, 0);
+});
+
+function blockTabReads(t: TestContext) {
+  const get = dom.window.Storage.prototype.getItem;
+  return t.mock.method(dom.window.Storage.prototype, 'getItem', function(this: Storage, key: string) {
+    if (this === dom.window.sessionStorage) throw new Error('Tab storage unavailable');
+    return get.call(this, key);
+  });
+}
+
+for (const retry of ['focus', 'next start', 'focus after start']) test(`a failed tab read recovers the earlier checkout on ${retry}`, async t => {
+  const {f, blocked} = await startTabCheckout(t);
+  const read = blockTabReads(t);
+  captureNavigation(redirects);
+  const next = mountCheckout();
+  if (retry !== 'focus after start') read.mock.restore();
+  const later = 'cs_test_later';
+  f.state.checkout = {id: later, url: `https://checkout.stripe.com/c/pay/${later}`, livemode: false};
+  f.state.orders = [SESSION, later].map(sessionId => ({sessionId, quantity: 1, state: 'allocating'}));
+  if (retry === 'focus') {
+    await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+    await waitForOrderState(next.client, 'allocating');
+  }
+  await act(async () => { await next.result.current.start(1); });
+  if (retry === 'focus after start') {
+    assert.deepEqual(redirects, [CHECKOUT_URL]);
+    read.mock.restore();
+    await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+    await waitForOrderState(next.client, 'allocating');
+    await waitForOrderState(next.client, 'allocating', later);
+    await act(async () => { await next.result.current.start(1); });
+    const requests = f.requests.filter(req => req.path === '/api/checkout/session');
+    assert.equal(requests[2].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER), requests[1].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER));
+  }
+  assert.deepEqual(redirects, [CHECKOUT_URL, f.state.checkout.url]);
+  next.unmount();
+  blocked.mock.restore();
+  captureNavigation(redirects);
+  const reload = mountCheckout();
+  await waitForOrderState(reload.client, 'allocating', later);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(row => row.sessionId).sort(), [SESSION, later]);
+  assert.equal(dom.window.sessionStorage.length, 0);
+});
+
+async function unmountDuringCheckout(f: ReturnType<typeof fixture>, first: ReturnType<typeof mountCheckout>) {
+  const gate = Promise.withResolvers<void>();
+  f.state.checkoutWait = gate.promise;
+  let launch!: Promise<void>;
+  act(() => { launch = first.result.current.start(1); });
+  await waitFor(() => assert.ok(f.requests.some(req => req.path === '/api/checkout/session')));
+  first.unmount();
+  return () => act(async () => { gate.resolve(); await launch; });
+}
+
+test('a late checkout response survives a failed write after its page unmounts', async t => {
+  const f = fixture();
+  seedSession();
+  const finish = await unmountDuringCheckout(f, mountCheckout());
+  const next = mountCheckout();
+  const blocked = t.mock.method(markerStorage, 'setItem', () => { throw new Error('Storage full'); });
+  await finish();
+  assert.deepEqual(redirects, []);
+  blocked.mock.restore();
+  f.state.orders = [{sessionId: SESSION, quantity: 1, state: 'allocating'}];
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  await waitForOrderState(next.client, 'allocating');
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].sessionId, SESSION);
 });
 
 for (const repriced of [false, true]) test(`double clicks are guarded and an uncertain retry ${repriced ? 'rotates after repricing' : 'keeps the operation ID'}`, async () => {
@@ -1330,6 +1510,26 @@ for (const [first, same] of [['success', false], ['cancel', false], ['cancel', t
   });
 }
 
+test('a cancellation after success still hides an unpaid checkout when guest validation is delayed', async () => {
+  const f = fixture();
+  const guest = Promise.withResolvers<void>();
+  f.state.guestWait = guest.promise;
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  const {client, result} = mountCheckout();
+  try {
+    await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+    await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  } finally { await act(async () => guest.resolve()); }
+  await waitForOrderState(client, 'awaiting_payment');
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.ok(marker.completedAt && marker.cancelledAt);
+  assert.deepEqual(result.current.orders, []);
+  assert.equal(result.current.reveal, null);
+  assert.equal(orderPollDelay(client), false);
+});
+
 test('Back and Forward recover cancellation then success for one mounted DMX checkout', async () => {
   const f = fixture();
   seedSession();
@@ -1389,6 +1589,129 @@ for (const success of [true, false]) test(`a remount during guest validation pic
   assert.equal(Boolean(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt), !success);
   await waitFor(() => assert.equal(result.current.hasSavedOrders, success));
   assert.equal(orderPollDelay(client), success ? 10_000 : false);
+});
+
+test('a late checkout response cannot replay a cancellation over a payment awaiting guest validation', async t => {
+  const f = fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  const later = 'cs_test_later';
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}, {sessionId: later, quantity: 1, state: 'expired'}];
+  const blocked = t.mock.method(markerStorage, 'getItem', () => { throw new Error('Storage unavailable'); });
+  const first = mountCheckout();
+  await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  await waitFor(() => assert.equal(first.client.isFetching(), 0));
+  f.state.checkout = {id: later, url: `https://checkout.stripe.com/c/pay/${later}`, livemode: false};
+  const finish = await unmountDuringCheckout(f, first);
+
+  dmxGuestSessionTestHooks.resetValidation();
+  const guest = Promise.withResolvers<void>();
+  f.state.guestWait = guest.promise;
+  const {client, result} = mountReturningCheckout();
+  blocked.mock.restore();
+  await finish();
+  await act(async () => guest.resolve());
+  await waitForOrderState(client, 'awaiting_payment');
+  assert.deepEqual(result.current.orders.map(order => order.sessionId), [SESSION]);
+  assert.equal(orderPollDelay(client), 10_000);
+  const saved = loadStripeCheckoutMarkers(markerStorage);
+  assert.ok(saved.some(marker => marker.sessionId === later));
+  const paid = saved.find(marker => marker.sessionId === SESSION);
+  assert.equal(paid?.status, 'completed');
+  assert.equal(paid?.cancelledAt, undefined);
+});
+
+test('a markerless cancellation cannot affect an order that appears after remount', async () => {
+  fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  const first = mountCheckout();
+  await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  await waitFor(() => assert.equal(first.client.isFetching(), 0));
+  first.unmount();
+  seedMarker(SESSION, SUBJECT, {operationId});
+  const next = mountCheckout();
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  assert.equal(next.result.current.hasSavedOrders, true);
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt, undefined);
+});
+
+test('a delayed cancellation preserves a checkout discovered on remount while storage is unreadable', async t => {
+  const f = fixture();
+  seedSession();
+  const gate = Promise.withResolvers<void>();
+  f.state.guestWait = gate.promise;
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  const first = mountCheckout();
+  await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  first.unmount();
+  const later = 'cs_test_other_tab';
+  seedMarker(later);
+  f.state.orders = [SESSION, later].map(sessionId => ({sessionId, quantity: 2, state: 'awaiting_payment'}));
+  const {result, client} = mountCheckout(first.client);
+  const blocked = t.mock.method(markerStorage, 'getItem', () => { throw new Error('Storage unavailable'); });
+  await act(async () => gate.resolve());
+  await waitFor(() => assert.equal(client.isFetching(), 0));
+  assert.deepEqual(result.current.orders.map(order => order.sessionId), [later]);
+  assert.equal(orderPollDelay(client), 10_000);
+  blocked.mock.restore();
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  const saved = loadStripeCheckoutMarkers(markerStorage);
+  assert.ok(saved.find(marker => marker.sessionId === SESSION)?.cancelledAt);
+  assert.equal(saved.find(marker => marker.sessionId === later)?.cancelledAt, undefined);
+});
+
+async function cancelWithFullStorage(t: TestContext) {
+  const f = fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  const checkout = mountCheckout();
+  await waitForOrderState(checkout.client, 'awaiting_payment');
+  const writes = t.mock.method(markerStorage, 'setItem', () => { throw new Error('Storage full'); });
+  await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  assert.equal(orderPollDelay(checkout.client), false);
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt, undefined);
+  writes.mock.restore();
+  return {f, ...checkout};
+}
+
+for (const focus of [false, true]) test(`payment supersedes a tab cancellation recovered during guest validation ${focus ? 'with' : 'without'} focus`, async t => {
+  const {f, unmount} = await cancelWithFullStorage(t);
+  unmount();
+  captureNavigation(redirects);
+  dmxGuestSessionTestHooks.resetValidation();
+  const gate = Promise.withResolvers<void>();
+  f.state.guestWait = gate.promise;
+  const read = blockTabReads(t);
+  const {client, result} = mountReturningCheckout();
+  read.mock.restore();
+  if (focus) await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  await act(async () => gate.resolve());
+  await waitForOrderState(client, 'awaiting_payment');
+  assert.equal(orderPollDelay(client), 10_000);
+  assert.equal(result.current.hasSavedOrders, true);
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(marker.status, 'completed');
+  assert.equal(marker.cancelledAt, undefined);
+  assert.equal(dom.window.sessionStorage.length, 0);
+});
+
+test('DMX replays a failed cancellation write and a later payment in order after a read outage', async t => {
+  const {client} = await cancelWithFullStorage(t);
+  const reads = t.mock.method(markerStorage, 'getItem', () => { throw new Error('Storage unavailable'); });
+  await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+  await waitForOrderState(client, 'awaiting_payment');
+  assert.equal(orderPollDelay(client), 10_000);
+  reads.mock.restore();
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(marker.status, 'completed');
+  assert.equal(marker.cancelledAt, undefined);
+  assert.equal(orderPollDelay(client), 10_000);
 });
 
 test('a valid payment after a clock correction supersedes an earlier cancellation', async t => {

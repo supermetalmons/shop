@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Keypair, PublicKey, SystemProgram, VersionedTransaction, type AccountInfo, type Connection } from '@solana/web3.js';
+import { Keypair, PublicKey, SolanaJSONRPCError, SystemProgram, VersionedTransaction, type AccountInfo, type Connection } from '@solana/web3.js';
 import bs58 from 'bs58';
 import {
   assertPreorderCollectionMetadata,
@@ -208,15 +208,16 @@ function fixture(t: TestContext) {
       assert.ok(address.equals(CORE_PROGRAM));
       return { ...account, owner: SystemProgram.programId, executable: state.executable };
     },
-    getAccountInfoAndContext: async (_address: PublicKey, options: { commitment?: string; minContextSlot?: number }) => {
+    getMultipleAccountsInfoAndContext: async (keys: PublicKey[], options: { commitment?: string; minContextSlot?: number }) => {
       assert.equal(options.commitment, 'finalized');
       state.accountReads.push(options);
-      return { context: { slot: state.finalizedSlot }, value: state.collectionVisible ? state.account : null };
+      return { context: { slot: state.finalizedSlot }, value: keys.map(() => state.collectionVisible ? state.account : null) };
     },
     getEpochInfo: async (commitment: string) => {
       assert.equal(commitment, 'finalized');
       return { blockHeight: state.height, absoluteSlot: state.finalizedSlot };
     },
+    isBlockhashValid: async () => ({ context: { slot: state.finalizedSlot }, value: state.height <= 200 }),
     getSignatureStatuses: async () => ({
       context: { slot: state.finalizedSlot },
       value: [state.signatureStatus === null ? null : {
@@ -532,6 +533,56 @@ test('an interrupted finalized mint recovers its original address without keys o
   assert.ok(existsSync(f.recordPath));
 });
 
+for (const history of ['unavailable', 'legacy'] as const) {
+  test(`preorder recovery with ${history} history requires the original finalized collection`, async t => {
+    const f = fixture(t);
+    f.state.confirmationError = new Error('confirmation timed out');
+    await assert.rejects(f.run, /timed out/);
+    const pending = readFileSync(f.journalPath, 'utf8');
+    t.mock.method(f.rpc, 'getSignatureStatuses', async () => {
+      if (history === 'unavailable') throw new SolanaJSONRPCError({code: -32011, message: 'History unavailable'});
+      return {context: {slot: 500}, value: [{slot: 490, err: null, confirmations: null}]};
+    });
+    f.state.height = 210;
+    f.state.collectionVisible = false;
+    await assert.rejects(f.run, /history|unresolved/i);
+    f.state.collectionVisible = true;
+    f.state.account = collectionAccount(f.config, {name: 'Different collection'});
+    await assert.rejects(f.run, /name or metadata/);
+    assert.equal(readFileSync(f.journalPath, 'utf8'), pending);
+    assert.equal(existsSync(f.recordPath), false);
+    f.state.account = f.account;
+    assert.equal((await f.run())?.collectionMint, f.collection.publicKey.toBase58());
+    assert.equal(existsSync(f.journalPath), false);
+    assert.equal(f.state.prompts, 1);
+    assert.equal(f.state.sends, 1);
+  });
+}
+
+test('preorder recovery cannot use a stale collection even when the saved address is present', async t => {
+  const f = fixture(t);
+  f.state.confirmationError = new Error('confirmation timed out');
+  await assert.rejects(f.run, /timed out/);
+  const pending = readFileSync(f.journalPath, 'utf8');
+  f.rpc.getEpochInfo = async () => ({ blockHeight: 210, absoluteSlot: 510 });
+  for (const status of [null, 'confirmed', 'finalized'] as const) {
+    f.state.signatureStatus = status;
+    await assert.rejects(f.run, /stale/i);
+    assert.equal(f.state.accountReads.at(-1)?.minContextSlot, 510);
+    assert.equal(readFileSync(f.journalPath, 'utf8'), pending);
+    assert.equal(existsSync(f.recordPath), false);
+  }
+  f.state.finalizedSlot = 510;
+  f.state.signatureStatus = null;
+  assert.equal((await f.run())?.finalizedSlot, 510);
+  writeFileSync(f.journalPath, pending);
+  f.rpc.getEpochInfo = async () => ({ blockHeight: 211, absoluteSlot: 511 });
+  await assert.rejects(f.run, /stale/i);
+  assert.equal(readFileSync(f.journalPath, 'utf8'), pending);
+  assert.equal(f.state.sends, 1);
+  assert.equal(f.state.prompts, 1);
+});
+
 test('an existing verified deployment is a no-op without keys or new transactions', async (t) => {
   const f = fixture(t);
   const original = await f.run();
@@ -567,6 +618,19 @@ test('a confirmed transaction still blocks replacement even after the blockhash 
   assert.equal(f.state.generated, 1);
   assert.equal(f.state.sends, 1);
   assert.ok(existsSync(f.journalPath));
+});
+
+test('preorder recovery keeps the saved transaction when the height and blockhash disagree', async t => {
+  const f = fixture(t);
+  f.state.confirmationError = new Error('confirmation timed out');
+  await assert.rejects(f.run, /timed out/);
+  const pending = readFileSync(f.journalPath, 'utf8');
+  Object.assign(f.state, { collectionVisible: false, signatureStatus: null, height: 201 });
+  f.rpc.isBlockhashValid = async () => ({ context: { slot: f.state.finalizedSlot }, value: true });
+  await assert.rejects(f.run, /pending|unresolved/i);
+  assert.equal(readFileSync(f.journalPath, 'utf8'), pending);
+  assert.equal(f.state.generated, 1);
+  assert.equal(f.state.prompts, 1);
 });
 
 test('an expired missing transaction can start over only after finalized account absence', async (t) => {

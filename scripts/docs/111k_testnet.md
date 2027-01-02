@@ -85,7 +85,11 @@ Re-mined claims awaiting three confirmations show “Confirming” in fulfillmen
 
 Each pass selects up to 20 deliveries and 20 claims. The scheduler orders each group by the later of the last update and the last receipt check, oldest first. The same statement that selects the page copies `updated_at_ms` into `check_version_ms` and increments `selection_revision` for every selected row. While the versions match, the receipt stays eligible even if a late acknowledgement reaches the 64-block threshold and the pass ends before the lookup starts. Only starting a lookup advances `checked_at_ms`.
 
-An HTTP confirmation returns pending if the scheduler selected a new version during its lookup. If a check was already pending when the confirmation began, the confirmation carries it forward to the new version. The scheduled lookup can then confirm or retire the receipt on a later pass.
+An HTTP confirmation returns pending with zero confirmations if a newer delivery or claim supersedes it during lookup or publication. If a check was already pending when the confirmation began, the confirmation carries it forward to the new version. The scheduled lookup can then confirm or retire the receipt on a later pass.
+
+The stored order owner must match the wallet on the original delivery quote, even after the crate receipt changes hands. If a stored order conflicts with the confirmed delivery or claim, the scheduler logs `invalid-order-identity` with the order ID and leaves the order unchanged. Check the owner, chain and contract before correcting any data.
+
+Discovery normally advances while the receipt stays eligible for retry. If a replacement delivery cannot retire a different order because of an identity conflict, discovery retries from the replacement block so later claims follow the correct order.
 
 When two passes compete to check the same receipt, the pass that loses requests a follow-up by advancing the selection revision. If that revision changes during a lookup, the confirmation preserves the newer request even when the other pass runs out of statements. These rechecks keep their ordinary queue position so untouched receipts can advance. If a newer lookup has already started, the change to `checked_at_ms` prevents the older result from overwriting it.
 

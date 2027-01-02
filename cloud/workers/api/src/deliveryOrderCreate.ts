@@ -8,6 +8,8 @@ import type {
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from '../../../../shared/fulfillmentSources.js';
 import type { CommerceDocumentData, commerceFieldValue } from './commerceRepositoryTypes.js';
+import type { DeliveryIrlClaim } from './deliveryReceiptTypes.js';
+import type { EthereumClaimRow } from './ethereumCommerceStore.js';
 
 type ServerTimestamp = ReturnType<typeof commerceFieldValue.serverTimestamp>;
 type ReadyOrderTimestamps = { createdAt: ServerTimestamp; processedAt: ServerTimestamp };
@@ -71,30 +73,43 @@ export type StripeDeliveryOrderFields<Address extends Record<string, unknown> = 
 
 export type StripeDeliveryOrderCreate = StripeDeliveryOrderFields & ReadyOrderTimestamps;
 
-export type DmxRedemptionDeliveryOrderCreate = {
+type EthereumOrderFields = {
   dropId: string;
-  source: typeof DMX_REDEMPTION_DELIVERY_ORDER_SOURCE;
-  fulfillmentMode: 'dmx_physical';
-  dmxRedemption: DmxRedemptionProof;
   deliveryId: number;
   owner: string;
   status: 'ready_to_ship';
-  testnet: boolean;
-  chainId: 1 | 11155111;
   contractAddress: string;
-  requestId: string;
   addressId: string;
   addressSnapshot: ProfileAddress;
   itemIds: string[];
-  items: Array<{ kind: 'dude'; refId: number; tokenId: string; assetId: string }>;
-  quantity: number;
-  deliveryFeeWei: '0';
   deliverySignature: string;
   receiptsMinted: number;
   receiptTxs: string[];
   receiptTokenIds: string[];
   createdAt: ReturnType<typeof commerceFieldValue.timestamp>;
   processedAt: ServerTimestamp;
+};
+
+export type DmxRedemptionDeliveryOrderCreate = EthereumOrderFields & {
+  source: typeof DMX_REDEMPTION_DELIVERY_ORDER_SOURCE;
+  fulfillmentMode: 'dmx_physical';
+  dmxRedemption: DmxRedemptionProof;
+  testnet: boolean;
+  chainId: 1 | 11155111;
+  requestId: string;
+  items: Array<{ kind: 'dude'; refId: number; tokenId: string; assetId: string }>;
+  quantity: number;
+  deliveryFeeWei: '0';
+};
+
+export type EthereumDeliveryOrderCreate = EthereumOrderFields & {
+  source: 'ethereum';
+  testnet: true;
+  chainId: number;
+  receiptOwner: string;
+  items: Array<{ kind: 'box' | 'dude' | 'relic'; refId: number; tokenId: string; assetId: string }>;
+  deliveryFeeWei: string;
+  irlClaims: Array<DeliveryIrlClaim & { receiptTokenId: string; status: EthereumClaimRow['status'] }>;
 };
 
 type AdminDeliveryOrderFields = {
@@ -136,4 +151,4 @@ export type AdminPackDeliveryOrderCreate = AdminPackDeliveryOrderFields & ReadyO
 export type AdminCardDeliveryOrderCreate = AdminCardDeliveryOrderFields & ReadyOrderTimestamps;
 
 export type DeliveryOrderCreate = PreparedDeliveryOrderCreate | StripeDeliveryOrderCreate |
-  AdminPackDeliveryOrderCreate | AdminCardDeliveryOrderCreate | DmxRedemptionDeliveryOrderCreate;
+  AdminPackDeliveryOrderCreate | AdminCardDeliveryOrderCreate | DmxRedemptionDeliveryOrderCreate | EthereumDeliveryOrderCreate;

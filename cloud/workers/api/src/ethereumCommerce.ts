@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseProfileAddress } from '../../../../shared/profileD1.js';
 import { ethereumCommerceRoutes as routes } from '../../../../shared/api/ethereumCommerce.js';
 import { validatedResult } from './httpResponse.js';
 import { decodeEventLogs, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
@@ -20,16 +21,20 @@ import {
   ethereumReceipt, ethereumTokenInfos, type EthereumTokenInfo,
 } from './ethereumRead.js';
 import { matchesSha256Hex, sha256Hex } from './sessionSecrets.js';
-import { D1CommerceRepository, commerceFieldValue, commerceKeys } from './commerceRepository.js';
+import { CommerceWriteConflict, D1CommerceRepository, commerceFieldValue, commerceKeys, type CommerceUnitOfWork } from './commerceRepository.js';
+import { createDeliveryOrder, readDeliveryOrder, updateDeliveryOrder, type DeliveryOrderDocument, type DeliveryOrderKey } from './deliveryOrderStore.js';
+import { commerceTimestamp } from './commerceTransactions.js';
+import { isObject } from './commerceRepositorySupport.js';
+import type { EthereumOrderClaim } from './deliveryOrderUpdates.js';
 import { blockingEthereumCheckout, inspectEthereumCheckoutFailures, requireResolvedEthereumCheckoutFailures } from './ethereumCheckoutAttempts.js';
 import { requireEthereumDeliveryConfigId, resolveEthereumDeliveryConfig } from './ethereumDeliveryConfig.js';
 import {
   acknowledgeEthereumClaim, acknowledgePublishedEthereumDelivery, acknowledgeRetiredEthereumDelivery,
   deleteRetiredEthereumClaims, findEthereumCheckoutQuote, findEthereumClaim, findEthereumDelivery,
   findEthereumDeliveryRequest, findEthereumOrderClaims, findEthereumReceiptClaim, findEthereumReceiptClaims,
-  insertEthereumClaims, insertEthereumDeliveryQuote, matchesEthereumClaimState, recordEthereumClaimConfirmation,
-  recordEthereumDeliveryConfirmation, renewEthereumDeliveryQuote, retireEthereumDeliveryState,
-  type EthereumClaimInput, type EthereumClaimRow, type EthereumDeliveryRow,
+  insertEthereumClaims, insertEthereumDeliveryQuote, recordEthereumClaimConfirmation,
+  recordEthereumDeliveryConfirmation, recheckEthereumClaimOrder, renewEthereumDeliveryQuote, retireEthereumDeliveryState,
+  type EthereumClaimInput, type EthereumClaimRow, type EthereumClaimWithOrder, type EthereumDeliveryRow,
 } from './ethereumCommerceStore.js';
 import { hasExpiredEthereumCheckout, isEthereumCheckoutAvailable } from './ethereumCheckoutStore.js';
 
@@ -48,31 +53,72 @@ export async function ethereumDeliveryOrderUsed(context: EthereumContext, orderI
   return nft.usedDeliveryOrders.decodeResult(result)[0];
 }
 
-export async function retireEthereumDelivery(context: EthereumContext, row: EthereumDeliveryRow): Promise<boolean> {
+export async function retireEthereumDelivery(context: EthereumContext, row: EthereumDeliveryRow, replacement?: EthereumDeliveryRow): Promise<boolean> {
   const used = await ethereumDeliveryOrderUsed(context, row.order_id);
   const status = used ? 'pending' : 'prepared';
-  if (!await retireEthereumDeliveryState(context.env.COMMERCE_DB, row, status, context.nowMs)) return false;
+  if (!await retireEthereumDeliveryState(context.env.COMMERCE_DB, row, status, context.nowMs, replacement)) return false;
   const retiredAtMs = Math.max(context.nowMs, row.updated_at_ms + 1);
-  const projected = await projectPendingEthereumDelivery(context, { ...row, status,
+  const projection = await projectPendingEthereumDelivery(context, { ...row, status,
     published_at_ms: null, updated_at_ms: retiredAtMs });
-  if (!projected || used) return false;
+  if (used || projection === 'superseded') return false;
   return acknowledgeRetiredEthereumDelivery(context.env.COMMERCE_DB, row, retiredAtMs);
 }
 
-async function projectPendingEthereumDelivery(context: EthereumContext, row: EthereumDeliveryRow): Promise<boolean> {
-  const repository = new D1CommerceRepository(context.env.COMMERCE_DB);
+type OrderRow = EthereumDeliveryRow | EthereumClaimRow;
+
+function expectEthereumRow(unit: CommerceUnitOfWork, row: OrderRow) {
+  unit.expectEthereumState({
+    chainId: row.chain_id, contractAddress: row.contract_address, status: row.status, transactionHash: row.transaction_hash,
+    blockNumber: row.block_number, blockHash: row.block_hash, updatedAtMs: row.updated_at_ms,
+    ...('receipt_id' in row ? { kind: 'claim' as const, id: row.receipt_id, orderId: row.order_id, claimId: row.claim_id }
+      : { kind: 'delivery' as const, id: String(row.order_id) }),
+  });
+}
+
+export class EthereumOrderIdentityConflict extends EthereumApiError {
+  constructor(readonly orderId: number) {
+    super('failed-precondition', 'Delivery order identity conflict.');
+  }
+}
+
+async function withEthereumOrder(context: EthereumContext, row: EthereumDeliveryRow | EthereumClaimWithOrder,
+  project: (unit: CommerceUnitOfWork, key: DeliveryOrderKey, order: DeliveryOrderDocument | null) => Promise<void | 'missing'>) {
+  const db = context.env.COMMERCE_DB;
+  const repository = new D1CommerceRepository(db);
   const key = commerceKeys.deliveryOrder(context.config.dropId, String(row.order_id));
-  return repository.run(context.nowMs, async (unit) => {
-    const existing = await unit.get(key);
-    const current = await loadEthereumDelivery(context, row.order_id);
-    if (current.status !== row.status || current.transaction_hash !== row.transaction_hash ||
-      current.block_number !== row.block_number || current.block_hash !== row.block_hash ||
-      current.updated_at_ms !== row.updated_at_ms) return false;
-    unit.expectEthereumState({ kind: 'delivery', chainId: row.chain_id, contractAddress: row.contract_address,
-      id: String(row.order_id), status: row.status, transactionHash: row.transaction_hash,
-      blockNumber: row.block_number, blockHash: row.block_hash, updatedAtMs: row.updated_at_ms });
-    if (existing) await unit.update(key, { status: 'processing', irlClaims: [] });
-    return true;
+  const apply = () => repository.run(context.nowMs, async unit => {
+    const order = await readDeliveryOrder({ repository, signal: context.signal }, key, unit);
+    if (order && (order.data.source !== 'ethereum' || order.data.chainId !== row.chain_id ||
+      order.data.contractAddress !== row.contract_address || !row.wallet || order.data.owner !== row.wallet)) {
+      throw new EthereumOrderIdentityConflict(row.order_id);
+    }
+    expectEthereumRow(unit, row);
+    return project(unit, key, order);
+  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await apply() ?? 'applied';
+    } catch (error) {
+      if (!(error instanceof CommerceWriteConflict)) throw error;
+      context.signal.throwIfAborted();
+      const current = 'receipt_id' in row
+        ? await findEthereumReceiptClaim(db, row.chain_id, row.contract_address, row.receipt_id)
+        : await findEthereumDelivery(db, row.chain_id, row.contract_address, row.order_id);
+      if (!current || current.updated_at_ms !== row.updated_at_ms || current.order_id !== row.order_id ||
+        current.status !== row.status || current.transaction_hash !== row.transaction_hash ||
+        current.block_number !== row.block_number || current.block_hash !== row.block_hash ||
+        'claim_id' in row && (!('claim_id' in current) || current.claim_id !== row.claim_id)) return 'superseded';
+      if (attempt > 0) throw error;
+    }
+  }
+}
+
+function projectPendingEthereumDelivery(context: EthereumContext, row: EthereumDeliveryRow) {
+  return withEthereumOrder(context, row, async (unit, key, existing) => {
+    if (!existing) return;
+    const { status, irlClaims } = existing.data;
+    if (status === 'processing' && Array.isArray(irlClaims) && !irlClaims.length) return;
+    await updateDeliveryOrder(unit, key, { status: 'processing', irlClaims: [] });
   });
 }
 
@@ -222,110 +268,92 @@ function randomClaimCode(): string {
   return Array.from(bytes, (byte) => (byte & 15).toString(16)).join('').toUpperCase();
 }
 
-async function ensureCrateClaims(context: EthereumContext, row: EthereumDeliveryRow): Promise<EthereumClaimRow[]> {
-  const crates = deliveryItems(row).filter((item) => item.kind === 'crate');
-  if (!crates.length) return [];
-  const receiptIds = crates.map((item) => ethereumReceiptTokenId('crate', item.displayId));
-  const loadClaims = async () => {
-    const claims = await findEthereumReceiptClaims(context.env.COMMERCE_DB, row.chain_id, row.contract_address, receiptIds);
-    return new Map(claims.map((claim) => [claim.receipt_id, claim]));
-  };
-  let claims = await loadClaims();
-  const conflictingOrders = new Set([...claims.values()].filter((claim) => claim.order_id !== row.order_id).map((claim) => claim.order_id));
+async function ensureCrateClaims(context: EthereumContext, row: EthereumDeliveryRow, items: EthereumDeliveryItem[]) {
+  const db = context.env.COMMERCE_DB;
+  const crates = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind !== 'crate') continue;
+    const id = ethereumReceiptTokenId(item.kind, item.displayId);
+    if (crates.has(id)) throw new EthereumApiError('unavailable', 'Duplicate crate in delivery.');
+    crates.set(id, item.displayId);
+  }
+  const existing = crates.size ? await findEthereumReceiptClaims(db, row.chain_id, row.contract_address, [...crates.keys()]) : [];
+  const assigned = new Set(existing.map(claim => claim.receipt_id));
+  const conflictingOrders = new Set(existing.filter(claim => claim.order_id !== row.order_id).map(claim => claim.order_id));
   for (const orderId of conflictingOrders) {
     const previous = await loadEthereumDelivery(context, orderId);
-    if (!await retireEthereumDelivery(context, previous)) continue;
-    const conflicts = [...claims.values()].filter((claim) => claim.order_id === orderId);
-    const deleted = await deleteRetiredEthereumClaims(context.env.COMMERCE_DB, conflicts, previous, row,
+    if (!await retireEthereumDelivery(context, previous, row)) continue;
+    const conflicts = existing.filter((claim) => claim.order_id === orderId);
+    const deleted = await deleteRetiredEthereumClaims(db, conflicts, previous, row,
       Math.max(context.nowMs, previous.updated_at_ms + 1));
-    deleted.forEach((changed, index) => { if (changed) claims.delete(conflicts[index].receipt_id); });
+    deleted.forEach((changed, index) => { if (changed) assigned.delete(conflicts[index].receipt_id); });
   }
   const inserts: EthereumClaimInput[] = [];
-  for (const item of crates) {
-    const receiptId = ethereumReceiptTokenId('crate', item.displayId);
-    if (claims.has(receiptId)) continue;
+  for (const [receiptId, crateId] of crates) {
+    if (assigned.has(receiptId)) continue;
     const code = randomClaimCode();
     const claimId = `0x${await sha256Hex(crypto.randomUUID())}`;
-    inserts.push({ receiptId, crateId: item.displayId, codeHash: await sha256Hex(code), code, claimId });
+    inserts.push({ receiptId, crateId, codeHash: await sha256Hex(code), code, claimId });
   }
-  if (inserts.length) {
-    await insertEthereumClaims(context.env.COMMERCE_DB, row, inserts, context.nowMs);
-    claims = await loadClaims();
-  }
-  return crates.map((item, index) => {
-    const claim = claims.get(receiptIds[index]);
-    if (!claim || claim.order_id !== row.order_id || claim.crate_id !== item.displayId) {
-      throw new EthereumApiError('failed-precondition', 'Physical crate records conflict. Contact support.');
-    }
-    return claim;
-  });
+  if (inserts.length) await insertEthereumClaims(db, row, inserts, context.nowMs);
+  return crates;
 }
 
-async function publishEthereumOrder(context: EthereumContext, row: EthereumDeliveryRow, claims: EthereumClaimRow[], receiptIds: string[]): Promise<void> {
-  const repository = new D1CommerceRepository(context.env.COMMERCE_DB);
-  const key = commerceKeys.deliveryOrder(context.config.dropId, String(row.order_id));
-  const items = deliveryItems(row);
-  await repository.run(context.nowMs, async (unit) => {
-    const existing = await unit.get(key);
-    const current = await loadEthereumDelivery(context, row.order_id);
-    if (current.status !== 'confirmed' || current.transaction_hash !== row.transaction_hash ||
-      current.block_hash !== row.block_hash || current.updated_at_ms !== row.updated_at_ms) {
-      throw new EthereumApiError('unavailable', 'The delivery confirmation changed. Try again.');
-    }
-    const currentClaims = await findEthereumOrderClaims(context.env.COMMERCE_DB, row);
-    if (currentClaims.length !== claims.length) throw new EthereumApiError('unavailable', 'The delivery claims changed. Try again.');
-    const irlClaims = currentClaims.map((claim) => ({ code: claim.code, boxId: claim.crate_id,
-      boxAssetId: ethereumAssetId(row.chain_id, row.contract_address, String(111111 + claim.crate_id)),
+async function publishEthereumOrder(context: EthereumContext, row: EthereumDeliveryRow, items: EthereumDeliveryItem[], receiptIds: string[]) {
+  const signature = row.transaction_hash;
+  if (!signature) throw new EthereumApiError('unavailable', 'Missing delivery transaction.');
+  const crates = await ensureCrateClaims(context, row, items);
+  const projection = await withEthereumOrder(context, row, async (unit, key, existing) => {
+    const claims = await findEthereumOrderClaims(context.env.COMMERCE_DB, row);
+    if (claims.length !== crates.size || claims.some(claim => crates.get(claim.receipt_id) !== claim.crate_id)) return 'missing';
+    const irlClaims = claims.map((claim) => ({ code: claim.code, boxId: claim.crate_id,
+      boxAssetId: ethereumAssetId(row.chain_id, row.contract_address, ethereumMetadataTokenId('crate', claim.crate_id)),
       receiptTokenId: claim.receipt_id, dudeIds: physicalCrateArtworkIds(claim.crate_id), status: claim.status }));
-    unit.expectEthereumState({ kind: 'delivery', chainId: row.chain_id, contractAddress: row.contract_address,
-      id: String(row.order_id), status: row.status, transactionHash: row.transaction_hash,
-      blockNumber: row.block_number, blockHash: row.block_hash, updatedAtMs: row.updated_at_ms });
-    for (const claim of currentClaims) {
-      unit.expectEthereumState({ kind: 'claim', chainId: claim.chain_id, contractAddress: claim.contract_address,
-        id: claim.receipt_id, orderId: claim.order_id, claimId: claim.claim_id, status: claim.status,
-        transactionHash: claim.transaction_hash, blockNumber: claim.block_number, blockHash: claim.block_hash,
-        updatedAtMs: claim.updated_at_ms });
-    }
+    for (const claim of claims) expectEthereumRow(unit, claim);
+    const confirmation = { irlClaims, deliverySignature: signature, receiptTxs: [signature] };
     if (existing) {
-      if (existing.data.source !== 'ethereum' || existing.data.owner !== row.wallet || existing.data.contractAddress !== row.contract_address) {
-        throw new EthereumApiError('failed-precondition', 'Delivery order identity conflict.');
-      }
       if (existing.data.status === 'processing' || JSON.stringify(existing.data.irlClaims) !== JSON.stringify(irlClaims) ||
         existing.data.deliverySignature !== row.transaction_hash) {
-        await unit.update(key, { irlClaims, deliverySignature: row.transaction_hash,
-          receiptTxs: row.transaction_hash ? [row.transaction_hash] : [],
+        await updateDeliveryOrder(unit, key, { ...confirmation,
           ...(existing.data.status === 'processing' ? { status: 'ready_to_ship', processedAt: commerceFieldValue.serverTimestamp() } : {}) });
       }
       return;
     }
-    await unit.create(key, {
+    const addressSnapshot = parseProfileAddress(JSON.parse(row.address_json));
+    if (addressSnapshot.id !== row.address_id) throw new EthereumApiError('unavailable', 'Delivery address identity conflict.');
+    const kinds = { crate: 'box', relic: 'relic', artwork: 'dude' } as const;
+    const orderItems = items.map(item => ({
+      assetId: ethereumAssetId(row.chain_id, row.contract_address, item.tokenId), tokenId: item.tokenId,
+      kind: kinds[item.kind], refId: item.displayId,
+    }));
+    await createDeliveryOrder(unit, key, {
       dropId: context.config.dropId, source: 'ethereum', testnet: true,
       chainId: row.chain_id, contractAddress: row.contract_address,
       deliveryId: row.order_id, owner: row.wallet, receiptOwner: row.wallet,
-      status: 'ready_to_ship', addressId: row.address_id, addressSnapshot: JSON.parse(row.address_json),
-      itemIds: items.map((item) => ethereumAssetId(row.chain_id, row.contract_address, item.tokenId)),
-      items: items.map((item) => ({ assetId: ethereumAssetId(row.chain_id, row.contract_address, item.tokenId),
-        tokenId: item.tokenId, kind: item.kind === 'crate' ? 'box' : item.kind === 'relic' ? 'relic' : 'dude', refId: item.displayId })),
-      deliveryFeeWei: row.fee_wei, deliverySignature: row.transaction_hash,
-      receiptsMinted: receiptIds.length, receiptTxs: row.transaction_hash ? [row.transaction_hash] : [], receiptTokenIds: receiptIds,
-      irlClaims,
-      createdAt: commerceFieldValue.timestamp(Math.floor(row.created_at_ms / 1000), (row.created_at_ms % 1000) * 1_000_000),
+      status: 'ready_to_ship', addressId: row.address_id, addressSnapshot,
+      itemIds: orderItems.map(item => item.assetId), items: orderItems, deliveryFeeWei: row.fee_wei,
+      ...confirmation, receiptsMinted: receiptIds.length, receiptTokenIds: receiptIds,
+      createdAt: commerceTimestamp(row.created_at_ms),
       processedAt: commerceFieldValue.serverTimestamp(),
     });
   });
+  if (projection === 'missing') throw new EthereumApiError('failed-precondition', 'Physical crate records conflict. Contact support.');
+  return projection;
 }
 
-export function requireMatchingDelivery(event: Extract<EthereumDecodedEvent, { name: 'DeliveryRedeemed' }>, row: EthereumDeliveryRow): void {
-  const expectedReceipts = deliveryReceiptIds(deliveryItems(row));
+export function requireMatchingDelivery(event: Extract<EthereumDecodedEvent, { name: 'DeliveryRedeemed' }>, row: EthereumDeliveryRow) {
+  const items = deliveryItems(row);
+  const expectedReceipts = deliveryReceiptIds(items);
   if (event.wallet !== row.wallet || event.fee !== row.fee_wei || JSON.stringify(event.tokenIds) !== row.token_ids_json ||
     JSON.stringify(event.receiptIds) !== JSON.stringify(expectedReceipts) || event.configId !== row.config_id) {
     throw new EthereumApiError('permission-denied', 'The transaction does not match this delivery order.');
   }
+  return items;
 }
 
 type VerifiedReceipt<Row> = Awaited<ReturnType<typeof ethereumReceipt>> & { row: Row; scheduledCheck?: true };
 
-function confirmationVersions(row: EthereumDeliveryRow | EthereumClaimRow, nowMs: number, scheduledCheck = false) {
+function confirmationVersions(row: OrderRow, nowMs: number, scheduledCheck = false) {
   const updatedAtMs = Math.max(nowMs, row.updated_at_ms + 1);
   // Only the scheduled lookup can consume a check still waiting on the selected page.
   const keepCheck = !scheduledCheck && row.check_version_ms === row.updated_at_ms;
@@ -340,7 +368,7 @@ export async function confirmEthereumDelivery(context: EthereumContext, orderId:
   const events = decodeEventLogs(receipt.logs, row.contract_address).filter((event) => event.name === 'DeliveryRedeemed' && event.orderId === orderId);
   if (events.length !== 1 || events[0].name !== 'DeliveryRedeemed') throw new EthereumApiError('permission-denied', 'The transaction does not contain this delivery order.');
   const event = events[0];
-  requireMatchingDelivery(event, row);
+  const items = requireMatchingDelivery(event, row);
   const ready = confirmations >= context.config.confirmationBlocks;
   const blockNumber = rpcInteger(receipt.blockNumber);
   const current: EthereumDeliveryRow = { ...row, status: ready ? 'confirmed' : 'pending', transaction_hash: transactionHash,
@@ -349,12 +377,14 @@ export async function confirmEthereumDelivery(context: EthereumContext, orderId:
   if (!await recordEthereumDeliveryConfirmation(context.env.COMMERCE_DB, row, current)) {
     return { status: 'pending', confirmations: 0, orderId };
   }
+  const projection = ready ? await publishEthereumOrder(context, current, items, event.receiptIds)
+    : await projectPendingEthereumDelivery(context, current);
+  if (projection === 'superseded') return { status: 'pending', confirmations: 0, orderId };
   if (ready) {
-    await publishEthereumOrder(context, current, await ensureCrateClaims(context, current), event.receiptIds);
     const acknowledged = await acknowledgePublishedEthereumDelivery(context.env.COMMERCE_DB, current,
       context.nowMs, blockNumber + confirmations - 1);
     if (!acknowledged) return { status: 'pending', confirmations: 0, orderId };
-  } else if (!await projectPendingEthereumDelivery(context, current)) return { status: 'pending', confirmations: 0, orderId };
+  }
   return { status: ready ? 'confirmed' : 'pending', confirmations, orderId };
 }
 
@@ -388,6 +418,28 @@ async function prepareEthereumClaim(request: Request, context: EthereumContext):
   });
 }
 
+function isOrderClaim(value: unknown): value is EthereumOrderClaim {
+  return isObject(value) && Number.isSafeInteger(value.boxId) && typeof value.code === 'string' &&
+    (value.receiptTokenId === undefined || typeof value.receiptTokenId === 'string') &&
+    (value.status === 'available' || value.status === 'pending' || value.status === 'claimed');
+}
+
+export async function projectEthereumClaim(context: EthereumContext, row: EthereumClaimWithOrder) {
+  const projection = await withEthereumOrder(context, row, async (unit, key, order) => {
+    const claims = order?.data.irlClaims;
+    if (!Array.isArray(claims) || !claims.every(isOrderClaim)) return 'missing';
+    const matches = claims.filter(claim => claim.boxId === row.crate_id || claim.receiptTokenId === row.receipt_id);
+    const claim = matches[0];
+    if (matches.length !== 1 || claim.boxId !== row.crate_id || claim.code !== row.code ||
+      claim.receiptTokenId !== undefined && claim.receiptTokenId !== row.receipt_id) return 'missing';
+    if (claim.status !== row.status) {
+      await updateDeliveryOrder(unit, key, { irlClaims: claims.map(item => item === claim ? { ...claim, status: row.status } : item) });
+    }
+  });
+  if (projection === 'missing') await recheckEthereumClaimOrder(context.env.COMMERCE_DB, row);
+  return projection;
+}
+
 export async function confirmEthereumClaim(context: EthereumContext, claimId: string, transactionHash: string,
   verified?: VerifiedReceipt<EthereumClaimRow>): Promise<{ status: 'pending' | 'confirmed'; confirmations: number }> {
   const contract = requireEthereumContract(context);
@@ -409,29 +461,14 @@ export async function confirmEthereumClaim(context: EthereumContext, claimId: st
     JSON.stringify(event.receiptIds) !== JSON.stringify(expectedIds)) throw new EthereumApiError('permission-denied', 'The transaction does not match this crate claim.');
   const ready = confirmations >= context.config.confirmationBlocks;
   const blockNumber = rpcInteger(receipt.blockNumber);
-  const status = ready ? 'claimed' : 'pending';
-  const currentClaim: EthereumClaimRow = { ...row, contract_address: contract, claim_id: claimId, status,
+  const currentClaim = await recordEthereumClaimConfirmation(context.env.COMMERCE_DB, row, {
+    ...row, contract_address: contract, claim_id: claimId, status: ready ? 'claimed' : 'pending',
     transaction_hash: transactionHash, block_number: blockNumber, block_hash: receipt.blockHash,
-    verified_at_block: null, ...confirmationVersions(row, context.nowMs, verified?.scheduledCheck) };
-  if (!await recordEthereumClaimConfirmation(context.env.COMMERCE_DB, row, currentClaim)) {
-    return { status: 'pending', confirmations: 0 };
-  }
-  const repository = new D1CommerceRepository(context.env.COMMERCE_DB);
-  const key = commerceKeys.deliveryOrder(context.config.dropId, String(row.order_id));
-  const projected = await repository.run(context.nowMs, async (unit) => {
-    const order = await unit.get(key);
-    if (!order) return false;
-    if (!await matchesEthereumClaimState(context.env.COMMERCE_DB, currentClaim)) return false;
-    unit.expectEthereumState({ kind: 'claim', chainId: row.chain_id, contractAddress: contract,
-      id: row.receipt_id, orderId: row.order_id, claimId, status, transactionHash,
-      blockNumber, blockHash: receipt.blockHash, updatedAtMs: currentClaim.updated_at_ms });
-    const claims = Array.isArray(order.data.irlClaims) ? order.data.irlClaims : [];
-    await unit.update(key, { irlClaims: claims.map((claim) => claim && typeof claim === 'object' && !Array.isArray(claim) &&
-      claim.boxId === row.crate_id && claim.code === row.code
-      ? { ...claim, status } : claim) });
-    return true;
+    ...confirmationVersions(row, context.nowMs, verified?.scheduledCheck),
   });
-  if (!projected) return { status: 'pending', confirmations: 0 };
+  if (!currentClaim) return { status: 'pending', confirmations: 0 };
+  const projection = await projectEthereumClaim(context, currentClaim);
+  if (projection !== 'applied') return { status: 'pending', confirmations: projection === 'missing' ? confirmations : 0 };
   if (ready) {
     const acknowledged = await acknowledgeEthereumClaim(context.env.COMMERCE_DB, currentClaim, blockNumber + confirmations - 1);
     if (!acknowledged) return { status: 'pending', confirmations: 0 };

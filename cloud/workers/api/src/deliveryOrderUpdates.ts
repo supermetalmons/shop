@@ -2,6 +2,7 @@ import type { commerceFieldValue } from './commerceRepositoryTypes.js';
 import type { FulfillmentUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { ApiErrorCode } from './dataAccess.js';
 import type { DeliveryCloseUpdate, DeliveryProcessingUpdate, DeliveryReadyUpdate } from './deliveryReceiptTypes.js';
+import type { EthereumDeliveryOrderCreate } from './deliveryOrderCreate.js';
 
 type DeleteField = ReturnType<typeof commerceFieldValue.delete>;
 type ServerTimestamp = ReturnType<typeof commerceFieldValue.serverTimestamp>;
@@ -44,5 +45,13 @@ export type DeliveryReceiptClaimUpdates = {
   [Field in keyof DeliveryReceiptClaimFields as `stripeReceiptClaimsByBoxId.box_${number}.${Field}`]-?: Exclude<DeliveryReceiptClaimFields[Field], undefined>;
 } & { dropId?: string };
 
-export type DeliveryOrderUpdates = FulfillmentUpdates | DeliveryOwnerMergeUpdate | DeliveryProcessingUpdate |
+export type EthereumOrderClaim = Pick<EthereumDeliveryOrderCreate['irlClaims'][number], 'boxId' | 'code' | 'status'> & {
+  receiptTokenId?: string;
+};
+
+type EthereumOrderUpdate = { status: 'processing'; irlClaims: [] } | { irlClaims: EthereumOrderClaim[] } |
+  (Pick<EthereumDeliveryOrderCreate, 'irlClaims' | 'deliverySignature' | 'receiptTxs'> &
+    Partial<Pick<EthereumDeliveryOrderCreate, 'status' | 'processedAt'>>);
+
+export type DeliveryOrderUpdates = EthereumOrderUpdate | FulfillmentUpdates | DeliveryOwnerMergeUpdate | DeliveryProcessingUpdate |
   DeliveryReadyUpdate | DeliveryCloseUpdate | DeliveryReceiptClaimUpdates | PreparedDeliveryRecoveryUpdate;

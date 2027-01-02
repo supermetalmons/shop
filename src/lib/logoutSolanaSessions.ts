@@ -1,13 +1,13 @@
 import { logoutAnonymousSession } from './anonymousSession';
 import { logoutStaffWalletSession, readStaffWalletSession } from './staffWalletSession';
 import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
-import { loadStripeCheckoutMarkers } from './stripeCheckoutMarkers';
+import { readStripeCheckoutMarkers } from './stripeCheckoutMarkers';
 import { dmxStripeMarkerStorage } from './dmxStripeCheckoutMarkers';
 import { ensureDmxGuestSession } from './dmxGuestSession';
 
 const DEFAULT_RUNTIME = {
   logoutAnonymousSession: () => logoutAnonymousSession(async session => {
-    if (!session || !loadStripeCheckoutMarkers(dmxStripeMarkerStorage).some(marker =>
+    if (!session || !readStripeCheckoutMarkers(dmxStripeMarkerStorage)?.some(marker =>
       isDmxStripeDropId(marker.dropId) && marker.authSubject === session.subject)) return;
     const guest = await ensureDmxGuestSession(true);
     if (guest.subject !== session.subject) throw new Error('Your card order session changed. Reload before signing out.');

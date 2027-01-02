@@ -9,6 +9,7 @@ import { LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL } from '../shared/dropMediaDefaults.
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
 import { DMX_STRIPE_QUOTE_HEADER, dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { resolveTarotConfig, tarotReceiptTokenId, TAROT_API_PATHS } from '../shared/ethereum/tarot.ts';
+import type { StripeCheckoutMarker } from '../src/lib/stripeCheckoutMarkers.ts';
 import { TOAST_VISIBLE_MS } from '../src/shop/ui/feedback.ts';
 
 const origin = 'https://shop.invalid';
@@ -89,7 +90,7 @@ async function shopPage(t: TestContext, mobile = false) {
   const session = { subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 };
   await page.addInitScript(session => localStorage.setItem('monsAnonymousSession:v1', JSON.stringify(session)), session);
   await page.routeWebSocket('**/*', socket => socket.close());
-  const mockRequests = () => page.route('**/*', async route => {
+  const mockRequests = (target = page) => target.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (route.request().resourceType() === 'image') {
       const card = /^\/nft\/dmx\/(clean|heroes)\/\d+\.webp$/.test(url.pathname);
@@ -1989,6 +1990,139 @@ for (const [from, path] of visits) test(`Forward from ${from} recovers an uncons
 const dmxMarkerKey = 'dmx:' + markerKey;
 const orderUrl = origin + '/api/checkout/dmx/orders';
 const guestUrl = origin + '/api/auth/dmx/session';
+
+async function holdDmxMarkers(page: Page) {
+  const holder = await page.context().newPage();
+  await holder.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await holder.goto(origin);
+  await holder.evaluate(key => new Promise<void>(held => {
+    void navigator.locks.request(key, () => new Promise(() => held()));
+  }), dmxMarkerKey);
+  return holder;
+}
+
+async function waitForDmxWriters(holder: Page, count: number) {
+  await holder.evaluate(async ({ key, count }) => {
+    const deadline = performance.now() + 5_000;
+    while (performance.now() < deadline) {
+      const { pending = [] } = await navigator.locks.query();
+      if (new Set(pending.filter(lock => lock.name === key).map(lock => lock.clientId)).size === count) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error(`Expected ${count} tabs to queue their recovery on the DMX marker lock.`);
+  }, { key: dmxMarkerKey, count });
+}
+
+async function fillStorage(page: Page, area: 'sessionStorage' | 'localStorage') {
+  await page.evaluate(area => {
+    const storage = window[area];
+    storage.setItem('quota', 'x'.repeat(1 << 20));
+    for (let step = 1 << 22; step; step >>= 1) {
+      try { storage.setItem(String(step), 'x'.repeat(step)); }
+      catch (error) { if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) throw error; }
+    }
+  }, area);
+}
+
+test('DMX retries the same checkout after a lock timeout with full tab storage', async t => {
+  const { page, checkout, attempts } = await checkoutPage(t, mainnetDmx.dropId);
+  const holder = await holdDmxMarkers(page);
+  await fillStorage(page, 'sessionStorage');
+  await checkout.click();
+  await waitForDmxWriters(holder, 1);
+  await page.getByText('Could not save your checkout.', { exact: false }).waitFor();
+  assert.equal(page.url(), origin + '/' + mainnetDmx.dropId);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), dmxMarkerKey), null);
+  await holder.close();
+  await checkout.click();
+  await page.waitForURL(stripe + 'cs_live_0');
+  assert.equal(attempts.length, 2);
+  const { operationId } = attempts[0];
+  assert.ok(operationId);
+  assert.equal(attempts[1].operationId, operationId);
+  await page.goto(origin + '/' + mainnetDmx.dropId);
+  const [saved] = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), dmxMarkerKey);
+  assert.equal(saved.operationId, operationId);
+  assert.equal(saved.sessionId, 'cs_live_0');
+});
+
+for (const status of ['success', 'cancel']) for (const full of [false, true]) {
+  test(`DMX preserves a ${status} return across reload while locked (${full ? 'full' : 'available'} tab storage)`, async t => {
+    const { page } = await shopPage(t);
+    const holder = await holdDmxMarkers(page);
+    const { dropId } = mainnetDmx;
+    if (full) {
+      await page.route(origin + '/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+      await page.goto(origin);
+      await fillStorage(page, 'sessionStorage');
+    }
+    await page.addInitScript(() => {
+      if (location.search) history.replaceState({ retained: true }, '');
+    });
+    const operationId = '123e4567-e89b-42d3-a456-426614174010';
+    const sessionId = 'cs_live_return';
+    const marker = { sessionId, authSubject: subject, dropId, operationId, createdAt: Date.now(), status: 'started',
+      ...(status === 'success' ? { cancelledAt: Date.now() } : {}) };
+    await holder.evaluate(({ key, marker }) => localStorage.setItem(key, JSON.stringify([marker])), { key: dmxMarkerKey, marker });
+    await page.route(orderUrl, route => route.fulfill({ json: { orders: [] } }));
+    await page.goto(origin + '/' + dropId + '?stripe_checkout=' + status + '&session_id=' + sessionId + '&dmx_checkout=' + operationId);
+    await waitForDmxWriters(holder, 1);
+    assert.equal(page.url(), origin + '/' + dropId);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await holder.close();
+    await page.waitForFunction(({ key, status }) => {
+      const [saved] = JSON.parse(localStorage.getItem(key)!);
+      return status === 'success' ? saved.status === 'completed' && saved.completedAt && !saved.cancelledAt : saved.cancelledAt;
+    }, { key: dmxMarkerKey, status });
+    assert.equal(page.url(), origin + '/' + dropId);
+    assert.deepEqual(await page.evaluate(() => history.state), { retained: true });
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('dmxPending:'))), false);
+  });
+}
+
+for (const sameCheckout of [true, false]) {
+  test(`simultaneous DMX recovery preserves ${sameCheckout ? 'payment over cancellation' : 'both networks’ checkouts'}`, async t => {
+    const { page, mockRequests } = await shopPage(t);
+    await page.route(origin + '/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+    await page.goto(origin);
+    const network = sameCheckout ? mainnetDmx : dmxStripeNetwork(11155111);
+    const operationId = '123e4567-e89b-42d3-a456-426614174010';
+    const started = { authSubject: subject, createdAt: Date.now(), status: 'started', quantity: 1 };
+    const payment = { ...started, dropId: mainnetDmx.dropId, sessionId: 'cs_live_paid', operationId };
+    const markers = sameCheckout ? [payment] : [payment, { ...started, dropId: network.dropId, sessionId: 'cs_test_other' }];
+    await page.evaluate(({ key, markers }) => localStorage.setItem(key, JSON.stringify(markers)), { key: dmxMarkerKey, markers });
+    await fillStorage(page, 'localStorage');
+
+    const returns = [
+      { network: mainnetDmx, status: 'success', query: 'session_id=' + payment.sessionId },
+      sameCheckout ? { network, status: 'cancel', query: 'dmx_checkout=' + operationId }
+        : { network, status: 'success', query: 'session_id=cs_test_other' },
+    ];
+    const tabs = await Promise.all(returns.map(async ({ network: { chainId, dropId }, status, query }) => {
+      const tab = await page.context().newPage();
+      tab.setDefaultTimeout(5_000);
+      await tab.routeWebSocket('**/*', socket => socket.close());
+      await mockRequests(tab);
+      await tab.route(orderUrl, route => route.fulfill({ json: { orders: [] } }));
+      await tab.goto(origin + '/' + dropId + '?stripe_checkout=' + status + '&' + query);
+      const key = `dmxPending:${chainId}:${markerKey}`;
+      await tab.waitForFunction(({ key, status, subject }) => {
+        const [queued] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+        return queued?.status === status && queued.subject === subject;
+      }, { key, status, subject });
+      return { tab, key };
+    }));
+
+    const holder = await holdDmxMarkers(page);
+    await page.evaluate(() => localStorage.removeItem('quota'));
+    await waitForDmxWriters(holder, 2);
+    await holder.close();
+    await Promise.all(tabs.map(({ tab, key }) => tab.waitForFunction(key => !sessionStorage.getItem(key), key)));
+    const saved: StripeCheckoutMarker[] = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), dmxMarkerKey);
+    assert.deepEqual(saved.map(row => row.sessionId).sort(), markers.map(row => row.sessionId).sort());
+    assert.ok(saved.every(row => row.status === 'completed' && row.completedAt && !row.cancelledAt), JSON.stringify(saved));
+  });
+}
 
 test('a touch buyer can dismiss a failed vending reveal and read the checkout notice', async t => {
   const { page } = await shopPage(t, true);

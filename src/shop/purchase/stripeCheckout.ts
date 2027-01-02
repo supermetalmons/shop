@@ -11,7 +11,7 @@ type CheckoutLaunch = {
   request: Parameters<CreateSession>[0];
   prepare?: () => Promise<void>;
   createSession: CreateSession;
-  remember: (session: CheckoutSession, operationId: string, active: boolean) => void;
+  remember: (session: CheckoutSession, operationId: string, isActive: () => boolean) => void | Promise<void>;
   redirect: (session: CheckoutSession) => void;
 };
 
@@ -22,17 +22,6 @@ const busy: CheckoutView = { busy: true };
 
 // Stopping a document redirect can also abort another drop's pending POST.
 const pendingSessions = new Set<Promise<CheckoutSession>>();
-
-async function recordSession(request: Promise<CheckoutSession>, remember: (session: CheckoutSession) => void) {
-  pendingSessions.add(request);
-  try {
-    const session = await request;
-    remember(session);
-    return session;
-  } finally {
-    pendingSessions.delete(request);
-  }
-}
 
 export function createStripeCheckout(owner: 'drop' | 'storefront') {
   let state: StripeCheckoutState = { phase: 'idle' };
@@ -99,12 +88,14 @@ export function createStripeCheckout(owner: 'drop' | 'storefront') {
       if (!isCurrent()) return;
       const operation = stripeCheckoutOperationState(previous, request, authSubject);
       send({ type: 'request', attempt, operation });
-      const response = createSession(operation.request, operation.operationId, subject => {
+      const recording = createSession(operation.request, operation.operationId, subject => {
         if (!send({ type: 'credential', attempt, subject })) throw new Error('Checkout cancelled.');
+      }).then(async session => {
+        await remember(session, operation.operationId, () => !!notify && isCurrent());
+        return session;
       });
-      const session = await recordSession(response, value => {
-        remember(value, operation.operationId, !!notify && isCurrent());
-      });
+      pendingSessions.add(recording);
+      const session = await recording.finally(() => pendingSessions.delete(recording));
       if (!isCurrent()) return;
       timer = setTimeout(() => send({ type: 'timeout', attempt }), SHOW_STOP_WAITING_MS);
       if (pendingSessions.size) {

@@ -28,7 +28,8 @@ import { assertReceiptPoolRpcGenesisHash } from './shared/receiptPoolConfig.ts';
 import { normalizeAndValidateDropId, resolveDropAssetUrl } from './shared/deploymentRegistry.ts';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from './shared/operationLocations.ts';
-import { writeDurableFile } from './shared/durableFile.ts';
+import { writeDurableJsonJournal, writeJsonOnce } from './shared/durableJsonJournal.ts';
+import { currentFinalizedSlot, readFinalizedAccounts, recoverAccountCreation } from './shared/solanaAttempt.ts';
 import { acquireDeploymentLock } from './shared/deploymentLock.ts';
 import {
   loadPreorderCollectionConfig,
@@ -126,18 +127,6 @@ async function validateHostedMetadata(config: PreparedPreorderCollectionConfig, 
   assertPreorderCollectionMetadata(config, await response.json());
 }
 
-function writePublicRecord(filePath: string, record: unknown): void {
-  const content = `${JSON.stringify(record, null, 2)}\n`;
-  if (existsSync(filePath)) {
-    if (readFileSync(filePath, 'utf8') === content) return;
-    throw new Error(`Conflicting preorder deployment file; refusing to overwrite: ${filePath}`);
-  }
-  const directory = path.dirname(filePath);
-  mkdirSync(directory, { recursive: true });
-  writeDurableFile({ filePath, source: content, mode: 'create',
-    verificationMessage: `Preorder deployment file verification failed: ${filePath}` });
-}
-
 function requireBase58(value: unknown, bytes: number, label: string): string {
   if (typeof value === 'string') {
     try {
@@ -159,9 +148,10 @@ function readPublicRecord(
   filePath: string,
   config: PreparedPreorderCollectionConfig,
   kind: 'deployment' | 'journal',
+  source: string | undefined,
 ): PreorderCollectionDeployment | PreorderCollectionJournal | null {
-  if (!existsSync(filePath)) return null;
-  const value: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+  if (source === undefined) return null;
+  const value: unknown = JSON.parse(source);
   if (!isRecord(value) || value.version !== 1 || !isRecord(value.config)) {
     throw new Error(`Invalid preorder ${kind}: ${filePath}`);
   }
@@ -234,58 +224,43 @@ export async function runPreorderCollectionDeployment(
     const program = await connection.getAccountInfo(CORE_PROGRAM, 'finalized');
     if (!program?.executable) throw new Error('Metaplex Core program is unavailable on the selected RPC');
 
-    const existing = readPublicRecord(recordPath, config, 'deployment') as PreorderCollectionDeployment | null;
-    const journal = readPublicRecord(journalPath, config, 'journal') as PreorderCollectionJournal | null;
+    const read = (file: string) => existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+    const existing = readPublicRecord(recordPath, config, 'deployment', read(recordPath)) as PreorderCollectionDeployment | null;
+    const journalSource = read(journalPath);
+    const journal = readPublicRecord(journalPath, config, 'journal', journalSource) as PreorderCollectionJournal | null;
     if (existing) {
       if (journal && (journal.collectionMint !== existing.collectionMint || journal.transactionSignature !== existing.transactionSignature)) {
         throw new Error('Preorder journal conflicts with the completed deployment record');
       }
-      const result = await connection.getAccountInfoAndContext(new PublicKey(existing.collectionMint), {
-        commitment: 'finalized', minContextSlot: existing.finalizedSlot,
-      });
-      if (result.context.slot < existing.finalizedSlot) throw new Error('RPC returned stale collection state for the completed deployment');
-      validatePreorderCollectionAccount({ config, account: result.value, collectionMint: existing.collectionMint });
+      const minimum = Math.max(existing.finalizedSlot, await currentFinalizedSlot(connection));
+      const state = await readFinalizedAccounts(connection, [new PublicKey(existing.collectionMint)], minimum);
+      validatePreorderCollectionAccount({ config, account: state.accounts[0], collectionMint: existing.collectionMint });
       if (journal) rmSync(journalPath);
       printDeployment(existing, recordPath, deps.log);
       return existing;
     }
 
+    mkdirSync(path.dirname(recordPath), { recursive: true });
+    const finish = (attempt: PreorderCollectionJournal, state: Awaited<ReturnType<typeof readFinalizedAccounts>>) => {
+      const { collectionMint, transactionSignature, createdAt } = attempt;
+      validatePreorderCollectionAccount({ config, account: state.accounts[0], collectionMint });
+      const deployment: PreorderCollectionDeployment = {
+        version: 1, config: configuration, collectionMint, transactionSignature, deployedAt: createdAt, finalizedSlot: state.slot,
+      };
+      writeJsonOnce(recordPath, deployment);
+      rmSync(journalPath);
+      printDeployment(deployment, recordPath, deps.log);
+      return deployment;
+    };
+
     if (journal) {
-      const epoch = await connection.getEpochInfo('finalized');
-      if (!Number.isSafeInteger(epoch.blockHeight) || !Number.isSafeInteger(epoch.absoluteSlot)) {
-        throw new Error('RPC did not return a finalized block height and slot; preserving preorder journal');
-      }
-      const result = await connection.getAccountInfoAndContext(new PublicKey(journal.collectionMint), {
-        commitment: 'finalized', minContextSlot: epoch.absoluteSlot,
-      });
-      if (result.context.slot < epoch.absoluteSlot) throw new Error('RPC returned stale collection state; preserving preorder journal');
-      if (result.value) {
-        validatePreorderCollectionAccount({ config, account: result.value, collectionMint: journal.collectionMint });
-        const recovered: PreorderCollectionDeployment = {
-          version: 1, config: configuration, collectionMint: journal.collectionMint,
-          transactionSignature: journal.transactionSignature, deployedAt: journal.createdAt, finalizedSlot: result.context.slot,
-        };
-        writePublicRecord(recordPath, recovered);
-        rmSync(journalPath);
-        deps.log('Recovered the original finalized collection.');
-        printDeployment(recovered, recordPath, deps.log);
-        return recovered;
-      }
-      const statuses = await connection.getSignatureStatuses([journal.transactionSignature], { searchTransactionHistory: true });
-      const status = statuses.value[0];
-      if (status && !status.err) {
-        throw new Error(`Previous deployment transaction has landed but its finalized collection is unavailable; preserving ${journalPath}`);
-      }
-      if (epoch.blockHeight! <= journal.lastValidBlockHeight || (status && status.confirmationStatus !== 'finalized')) {
-        throw new Error(`Previous deployment is still unresolved. Wait for finalized expiry before retrying; preserving ${journalPath}`);
-      }
-      deps.log('Previous transaction expired without creating a collection; preparing a fresh deployment.');
+      const state = await recoverAccountCreation(connection, [new PublicKey(journal.collectionMint)], 'preorder collection', journal);
+      if (state) return finish(journal, state);
     }
 
     await validateHostedMetadata(config, deps.fetch);
-    mkdirSync(path.dirname(recordPath), { recursive: true });
     const probe = path.join(path.dirname(recordPath), `.${randomUUID()}.probe`);
-    writePublicRecord(probe, { writable: true });
+    writeJsonOnce(probe, { writable: true });
     rmSync(probe);
     deps.log(`Config: ${configPath}`);
     deps.log(`Cluster: ${config.solanaCluster}`);
@@ -358,26 +333,16 @@ export async function runPreorderCollectionDeployment(
       version: 1, config: configuration, collectionMint: collection.publicKey.toBase58(), transactionSignature,
       blockhash: blockhash.blockhash, lastValidBlockHeight: blockhash.lastValidBlockHeight, createdAt: deps.now().toISOString(),
     };
-    if (journal) rmSync(journalPath);
-    writePublicRecord(journalPath, nextJournal);
+    writeDurableJsonJournal({
+      filePath: journalPath, value: nextJournal, expectedSource: journalSource,
+      changedMessage: 'Preorder journal changed during recovery.', verificationMessage: 'Could not verify the preorder journal.',
+    });
     try {
       const signature = await connection.sendRawTransaction(transaction.serialize(), { skipPreflight: false, maxRetries: 3 });
       if (signature !== transactionSignature) throw new Error('RPC returned an unexpected transaction signature');
       const confirmation = await connection.confirmTransaction({ ...blockhash, signature }, 'finalized');
       if (confirmation.value.err) throw new Error(`Collection creation failed: ${JSON.stringify(confirmation.value.err)}`);
-      const result = await connection.getAccountInfoAndContext(collection.publicKey, {
-        commitment: 'finalized', minContextSlot: confirmation.context.slot,
-      });
-      if (result.context.slot < confirmation.context.slot) throw new Error('RPC returned stale collection state after finalization');
-      validatePreorderCollectionAccount({ config, account: result.value, collectionMint: collection.publicKey.toBase58() });
-      const deployment: PreorderCollectionDeployment = {
-        version: 1, config: configuration, collectionMint: collection.publicKey.toBase58(), transactionSignature,
-        deployedAt: nextJournal.createdAt, finalizedSlot: result.context.slot,
-      };
-      writePublicRecord(recordPath, deployment);
-      rmSync(journalPath);
-      printDeployment(deployment, recordPath, deps.log);
-      return deployment;
+      return finish(nextJournal, await readFinalizedAccounts(connection, [collection.publicKey], confirmation.context.slot));
     } catch (error) {
       deps.log(`Deployment may have been submitted. Keep ${journalPath} and rerun the same command to recover ${nextJournal.collectionMint}.`);
       throw error;

@@ -14,7 +14,8 @@ import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../..
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
-import { findEthereumDelivery, findEthereumOrderClaims, insertEthereumDeliveryQuote } from '../src/ethereumCommerceStore.ts';
+import { findEthereumDelivery, findEthereumOrderClaims, insertEthereumDeliveryQuote,
+  recordEthereumClaimConfirmation } from '../src/ethereumCommerceStore.ts';
 import { ETHEREUM_CHECKOUT_PATHS as checkoutPaths } from '../../../../shared/ethereum/checkout.ts';
 import { buildEthereumRevealRegistration } from '../../../../scripts/ops/ethereumRevealControl.ts';
 
@@ -595,6 +596,11 @@ test('native Ethereum reconciliation records only the highest-priority page thro
     const claims = await findEthereumOrderClaims(observedDb, delivery);
     assert.deepEqual(claims.map(claim => claim.order_id), [500]);
     const orderSql = queries.at(-1)!;
+    const next = { ...claims[0], updated_at_ms: claims[0].updated_at_ms + 1 };
+    const confirmed = await recordEthereumClaimConfirmation(db, claims[0], next);
+    assert.equal(confirmed?.wallet, delivery.wallet);
+    assert.equal(confirmed?.updated_at_ms, next.updated_at_ms);
+    assert.equal(await recordEthereumClaimConfirmation(db, claims[0], next), null);
     const cleanupSql = queries.find(query => query.startsWith('DELETE FROM ethereum_delivery_checkouts'));
     assert.ok(cleanupSql);
     const cleanup = () => db.prepare(cleanupSql).bind(31337, contract, 1000).all<{ deleted: number }>();

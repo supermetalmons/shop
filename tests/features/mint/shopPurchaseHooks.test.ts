@@ -17,6 +17,7 @@ const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { useHeaderWallet } = await import('../../../src/shop/account/useHeaderWallet.ts');
+const { useStripeCheckoutLaunch } = await import('../../../src/hooks/useStripeCheckoutLaunch.ts');
 const { useShopActionContinuation } = await import('../../../src/shop/account/useShopActionContinuation.ts');
 const { useShopActionHandlers } = await import('../../../src/shop/useShopActionHandlers.ts');
 const { useWalletTransactions } = await import('../../../src/shop/commerce/useWalletTransactions.ts');
@@ -679,7 +680,36 @@ test('stopping a stalled redirect releases reload protection and only retries th
   assert.notEqual(operations[4], operations[3]);
 });
 
-test('a checkout abandoned before the response cannot redirect or unlock a newer checkout', async () => {
+for (const leaving of [false, true]) {
+  test(`Stripe waits for marker persistence ${leaving ? 'without redirecting an unmounted drop' : 'before redirecting'}`, async () => {
+    const { drop, events } = harness();
+    const saving = deferred<void>();
+    const release = deferred<void>();
+    const { result, unmount } = renderHook(() => useStripeCheckoutLaunch(drop.dropId));
+    let launch!: Promise<void>;
+    await act(async () => {
+      launch = result.current.launch({
+        authSubject: 'buyer', request: { dropId: drop.dropId, quantity: 1 },
+        createSession: async () => ({ id: 'cs_test_saved', url: 'https://checkout.stripe.com/test', livemode: false, authSubject: 'buyer' }),
+        async remember(_session, _operation, isActive) {
+          saving.resolve();
+          await release.promise;
+          events.push('saved');
+          if (isActive()) events.push('published');
+        },
+        redirect: () => events.push('redirect'),
+      }).then(() => { events.push('finished'); });
+      await saving.promise;
+    });
+    assert.deepEqual(events, []);
+    assert.equal(result.current.busy, true);
+    if (leaving) unmount();
+    await act(async () => { release.resolve(); await launch; });
+    assert.deepEqual(events, leaving ? ['saved', 'finished'] : ['saved', 'published', 'redirect', 'finished']);
+  });
+}
+
+for (const stage of ['response', 'marker write']) test(`a checkout abandoned during the ${stage} cannot redirect or unlock a newer checkout`, async () => {
   const { options, runtime } = harness();
   const first = deferred<void>();
   const operations: string[] = [];
@@ -688,11 +718,14 @@ test('a checkout abandoned before the response cannot redirect or unlock a newer
   runtime.createStripeCheckoutSession = async (_, operationId) => {
     const id = 'cs_test_' + operations.length;
     operations.push(operationId);
-    if (id === 'cs_test_0') await first.promise;
+    if (stage === 'response' && id === 'cs_test_0') await first.promise;
     return { id, url: 'https://checkout.stripe.com/' + id, livemode: false, authSubject: 'buyer' };
   };
   runtime.redirect = url => redirects.push(url);
-  options.rememberCheckoutStarted = marker => saved.push(marker.sessionId);
+  options.rememberCheckoutStarted = async marker => {
+    if (stage === 'marker write' && marker.sessionId === 'cs_test_0') await first.promise;
+    saved.push(marker.sessionId);
+  };
   const visit = (path: string) => {
     window.history.pushState(null, '', path);
     window.dispatchEvent(new window.Event('mons:navigate'));
@@ -700,7 +733,7 @@ test('a checkout abandoned before the response cannot redirect or unlock a newer
   visit('/card_nft_2');
   const { result } = renderHook(() => useShopPurchaseActions({ ...options, authSubject: 'buyer' }, runtime));
   let abandoned!: Promise<void>;
-  act(() => { abandoned = result.current.handleStripePayment(1); });
+  await act(async () => { abandoned = result.current.handleStripePayment(1); });
   act(() => visit('/'));
   assert.equal(result.current.stripePaymentBusy, false);
   act(() => visit('/card_nft_2'));

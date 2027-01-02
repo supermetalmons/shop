@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { Connection, PublicKey, type Commitment } from '@solana/web3.js';
+import { Connection, PublicKey, SolanaJSONRPCError, type Commitment } from '@solana/web3.js';
 import {
   assertMplCoreCollectionHasUpdateDelegates,
   buildCreateMplCoreCollectionV2Ix,
@@ -53,7 +53,8 @@ import {
   BOX_MINTER_SPLIT_PAYMENTS_V1_MAGIC,
   BOX_MINTER_SPLIT_PAYMENTS_V1_VERSION,
 } from '../../../shared/boxMinterConfigCodec.ts';
-import { validateReceiptPoolDeployment } from '../../../scripts/shared/receiptPoolDeployment.ts';
+import { recoverAccountCreation } from '../../../scripts/shared/solanaAttempt.ts';
+import { receiptPoolAccountKeys, validateReceiptPoolDeployment } from '../../../scripts/shared/receiptPoolDeployment.ts';
 import { DEPLOYMENT_DROPS, RECEIPT_POOL_DEPLOYMENTS } from '../../../shared/deploymentRegistry.ts';
 import {
   MONS_SHOP_RECEIPTS_POOL_ID,
@@ -62,7 +63,6 @@ import {
   requireReceiptPoolSpec,
 } from '../../../scripts/shared/receiptPoolConfig.ts';
 import {
-  classifyReceiptPoolJournalRetry,
   completeReceiptPoolJournal,
   RECEIPT_POOL_FINALIZED_COMMITMENT,
   runReceiptPoolDeployment,
@@ -520,12 +520,17 @@ test('receipt pool validation rejects registry drift before RPC and uses the req
   const spec = requireReceiptPoolSpec(MONS_SHOP_RECEIPTS_POOL_ID);
   const deployment = RECEIPT_POOL_DEPLOYMENTS[`${solanaCluster}:${spec.receiptPoolId}`];
   const commitments: Array<Commitment | undefined> = [];
+  const read = (addresses: PublicKey[], config: { commitment?: Commitment }) => {
+    assert.equal(addresses[0].toBase58(), deployment.collectionMint);
+    assert.equal(addresses[1].toBase58(), deployment.receiptsMerkleTree);
+    commitments.push(config.commitment);
+    return [null, null, null];
+  };
   const connection = {
-    getMultipleAccountsInfo: async (addresses: PublicKey[], config: { commitment?: Commitment }) => {
-      assert.equal(addresses[0].toBase58(), deployment.collectionMint);
-      assert.equal(addresses[1].toBase58(), deployment.receiptsMerkleTree);
-      commitments.push(config.commitment);
-      return [null, null, null];
+    getMultipleAccountsInfo: read,
+    getMultipleAccountsInfoAndContext: (keys: PublicKey[], options: { commitment?: Commitment; minContextSlot: number }) => {
+      assert.equal(options.minContextSlot, 42);
+      return { context: { slot: 42 }, value: read(keys, options) };
     },
   } as unknown as Connection;
 
@@ -538,7 +543,7 @@ test('receipt pool validation rejects registry drift before RPC and uses the req
   assert.deepEqual(commitments, []);
 
   await assert.rejects(validateReceiptPoolDeployment(args), /Missing receipt pool collection/);
-  await assert.rejects(validateReceiptPoolDeployment({ ...args, commitment: RECEIPT_POOL_FINALIZED_COMMITMENT }),
+  await assert.rejects(validateReceiptPoolDeployment({ ...args, commitment: RECEIPT_POOL_FINALIZED_COMMITMENT, minContextSlot: 42 }),
     /Missing receipt pool collection/);
   assert.deepEqual(commitments, ['confirmed', 'finalized']);
 });
@@ -1802,43 +1807,64 @@ test('receipt pool completion survives branch changes and preserves a conflictin
   assert.equal(readFileSync(journalPath, 'utf8'), 'pending');
 });
 
-test('receipt pool journal retries recover atomically and regenerate only after expiry', () => {
-  assert.equal(
-    classifyReceiptPoolJournalRetry({
-      collectionExists: true,
-      treeExists: true,
-      currentBlockHeight: 10,
-      lastValidBlockHeight: 20,
-    }),
-    'recover',
-  );
-  assert.equal(
-    classifyReceiptPoolJournalRetry({
-      collectionExists: true,
-      treeExists: false,
-      currentBlockHeight: 10,
-      lastValidBlockHeight: 20,
-    }),
-    'partial',
-  );
-  assert.equal(
-    classifyReceiptPoolJournalRetry({
-      collectionExists: false,
-      treeExists: false,
-      currentBlockHeight: 20,
-      lastValidBlockHeight: 20,
-    }),
-    'wait_for_expiry',
-  );
-  assert.equal(
-    classifyReceiptPoolJournalRetry({
-      collectionExists: false,
-      treeExists: false,
-      currentBlockHeight: 21,
-      lastValidBlockHeight: 20,
-    }),
-    'regenerate',
-  );
+test('receipt pool retries require consistent signature, blockhash and finalized account reads', async t => {
+  const connection = new Connection('https://fixture.example.com');
+  const keys = receiptPoolAccountKeys(RECEIPT_POOL_DEPLOYMENTS[`devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`]);
+  const journal = { transactionSignature: 'saved', blockhash: 'original', lastValidBlockHeight: 20 };
+  const recover = () => recoverAccountCreation(connection, keys, 'receipt pool', journal);
+  let height = 20, slot = 42, hashSlot = 42, valid = false, present = 0, history = 0;
+  mockMethod(t, connection, 'getEpochInfo', async () => ({ blockHeight: height, absoluteSlot: 42 }));
+  mockMethod(t, connection, 'getSignatureStatuses', async (ids, options) => {
+    assert.deepEqual(ids, [journal.transactionSignature]);
+    assert.ok(options?.searchTransactionHistory);
+    history++;
+    return { context: { slot: hashSlot }, value: [null] };
+  });
+  mockMethod(t, connection, 'isBlockhashValid', async (hash, options) => {
+    assert.equal(hash, journal.blockhash);
+    assert.deepEqual(options, { commitment: 'finalized', minContextSlot: 42 });
+    return { context: { slot: hashSlot }, value: valid };
+  });
+  mockMethod(t, connection, 'getMultipleAccountsInfoAndContext', async (addresses, options) => {
+    assert.equal(addresses.length, 3);
+    assert.equal(typeof options === 'object' && options.commitment, 'finalized');
+    return { context: { slot }, value: addresses.map((_, i) => i < present ? {} : null) };
+  });
+  await assert.rejects(recover(), /unresolved/);
+  height++;
+  slot--;
+  await assert.rejects(recover(), /stale/);
+  slot++;
+  valid = true;
+  await assert.rejects(recover(), /unresolved/);
+  valid = false;
+  history = 0;
+  assert.equal(await recover(), null);
+  assert.equal(history, 2);
+  hashSlot++;
+  await assert.rejects(recover(), /stale/);
+  present = 2;
+  await assert.rejects(recover(), /Partial receipt pool/);
+  present = 3;
+  slot--;
+  await assert.rejects(recover(), /stale/);
+  slot++;
+  assert.equal((await recover())?.slot, 42);
+  const legacy = { slot: 41, confirmations: null, err: null };
+  for (const status of [{ ...legacy, err: 'AccountInUse' }, { ...legacy, confirmations: -1 }, { ...legacy, slot: 43 }]) {
+    mockMethod(t, connection, 'getSignatureStatuses', async () => ({ context: { slot: 43 }, value: [status] }));
+    await assert.rejects(recover(), /signature history is invalid/);
+  }
+  mockMethod(t, connection, 'getSignatureStatuses', async () => {
+    throw new SolanaJSONRPCError({ code: -32005, message: 'Node unhealthy' });
+  });
+  await assert.rejects(recover(), /Node unhealthy/);
+  mockMethod(t, connection, 'getSignatureStatuses', async () => {
+    throw new SolanaJSONRPCError({ code: -32011, message: 'History unavailable' });
+  });
+  assert.equal((await recover())?.accounts.length, 3);
+  present = 0;
+  await assert.rejects(recover(), /History unavailable/);
 });
 
 test('receipt pool deployment validates cluster identity and finalization before commit', async () => {

@@ -49,10 +49,11 @@ import {
 } from './shared/miNoteDropManifest.ts';
 import { verifyTwoConfigGateForDeployment } from './verify-two-config-programs.ts';
 import {
-  buildTwoConfigDelegateUpdateInstruction, inspectTwoConfigJournalTransaction, validateTwoConfigJournalTransaction,
+  buildTwoConfigDelegateUpdateInstruction, validateTwoConfigJournalTransaction,
   type TwoConfigDeploymentCluster as Cluster, type TwoConfigDeploymentStep as StepKind,
   type TwoConfigDeploymentPlan, type TwoConfigJournalTransaction,
 } from './shared/twoConfigDeployment.ts';
+import { currentFinalizedSlot, inspectFinalizedAttempt, readFinalizedAccounts } from './shared/solanaAttempt.ts';
 import { resolveMiNoteCollectionDelegates } from './shared/miNoteMintResources.ts';
 import { writeDurableJsonJournal } from './shared/durableJsonJournal.ts';
 
@@ -320,29 +321,17 @@ function validateStepAccounts(step: StepKind, accounts: readonly (AccountInfo<Bu
   return true;
 }
 
-async function readStep(connection: Connection, step: StepKind, context: DeploymentContext, journal: DeploymentJournal, minContextSlot: number) {
-  const addresses = stepAddresses(step, context.plan, journal);
-  if (!addresses.length) return { ready: false, slot: minContextSlot };
-  const result = await connection.getMultipleAccountsInfoAndContext(addresses.map(value => new PublicKey(value)), {
-    commitment: 'finalized', minContextSlot,
-  });
-  if (result.context.slot < minContextSlot) throw new Error('RPC returned stale finalized deployment state.');
-  return { ready: validateStepAccounts(step, result.value, context, journal), slot: result.context.slot };
-}
-
 async function assertDelegateUpdatePreservesCollection(connection: Connection, transaction: VersionedTransaction,
   context: DeploymentContext, journal: DeploymentJournal, minContextSlot: number) {
-  const result = await connection.getMultipleAccountsInfoAndContext([new PublicKey(context.plan.collection)], {
-    commitment: 'finalized', minContextSlot,
-  });
-  if (result.context.slot < minContextSlot) throw new Error('RPC returned stale finalized deployment state.');
-  const current = inspectCollection(result.value[0], context.plan, context.collectionConfig, journal.collection);
+  const { accounts, slot } = await readFinalizedAccounts(connection, [new PublicKey(context.plan.collection)], minContextSlot);
+  const current = inspectCollection(accounts[0], context.plan, context.collectionConfig, journal.collection);
   const data = TransactionMessage.decompile(transaction.message).instructions[1].data;
   const delegates = Array.from({ length: data.readUInt32LE(2) }, (_, index) =>
     new PublicKey(data.subarray(6 + index * 32, 38 + index * 32)).toBase58());
   if (current.delegates.some(delegate => !delegates.includes(delegate))) {
     throw new Error('Collection delegates changed after review; rerun to prepare and simulate a fresh update.');
   }
+  return slot;
 }
 
 async function buildStepInstructions(connection: Connection, step: StepKind, context: DeploymentContext, journal: DeploymentJournal) {
@@ -504,12 +493,15 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
   const steps: StepKind[] = ['delegates', 'mint-config', 'operations-config', 'receipt-tree', 'lookup-table'];
   let finalizedSlot = Math.max(manifest.chain.slot, journal.finalizedSlot ?? 0,
     ...journal.transactions.map(entry => entry.finalizedSlot ?? 0));
+  const readStep = async (step: StepKind, minimum = finalizedSlot) => {
+    const keys = stepAddresses(step, plan, journal).map(address => new PublicKey(address));
+    if (!keys.length) return { ready: false, slot: finalizedSlot };
+    const { accounts, slot } = await readFinalizedAccounts(connection, keys, Math.max(minimum, finalizedSlot));
+    finalizedSlot = slot;
+    return { ready: validateStepAccounts(step, accounts, context, journal), slot };
+  };
   const states = [];
-  for (const step of steps) {
-    const state = await readStep(connection, step, context, journal, finalizedSlot);
-    finalizedSlot = Math.max(finalizedSlot, state.slot);
-    states.push({ step, ready: state.ready });
-  }
+  for (const step of steps) states.push({ step, ready: (await readStep(step)).ready });
   const validationRow = buildDeploymentRow(context, manifest, journal.lookupTable?.address || '');
   const registered = registry.drops[plan.dropId];
   if (registered && !isDeepStrictEqual(registered, validationRow)) throw new Error('An existing logical registry row conflicts with the deployment journal and recipe.');
@@ -539,49 +531,50 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
       if (!isDeepStrictEqual(freshPlan, plan)) throw new Error('Shared-program source changed after review.');
       await deps.verifyManifest(manifest);
       await deps.verifyGate({ cluster: plan.cluster, rpcUrl });
-      for (const role of ['delegates', 'mint-config', 'operations-config'] as const) {
-        const state = await readStep(connection, role, context, journal, finalizedSlot);
-        finalizedSlot = Math.max(finalizedSlot, state.slot);
-      }
+      for (const role of ['delegates', 'mint-config', 'operations-config'] as const) await readStep(role);
+    };
+    const submit = async (entry: TwoConfigJournalTransaction, transaction: VersionedTransaction) => {
+      const signature = await connection.sendRawTransaction(transaction.serialize(), { skipPreflight: false, maxRetries: 3, minContextSlot: finalizedSlot });
+      if (signature !== entry.signature) throw new Error('RPC returned an unexpected transaction signature; preserve the recovery journal.');
+      const { blockhash, lastValidBlockHeight, step } = entry;
+      const confirmation = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, 'finalized');
+      if (confirmation.value.err) throw new Error(`${step} failed; preserve the recovery journal: ${JSON.stringify(confirmation.value.err)}`);
+      const verified = await readStep(step, confirmation.context.slot);
+      if (!verified.ready) throw new Error(`${step} finalized state is incomplete.`);
+      entry.status = 'finalized';
+      entry.finalizedSlot = verified.slot;
+      persist();
     };
     await revalidate();
     if (!journalSource) persist();
 
-    for (const step of steps) {
-      const unresolved = journal.transactions.find(entry => entry.status === 'signed');
-      if (unresolved) {
-        const transaction = validateTwoConfigJournalTransaction(unresolved, plan.authority);
-        assertRecoveryTransactionMatchesPlan(transaction, unresolved, context, journal);
-        if (!isDeepStrictEqual(unresolved.resources, stepAddresses(unresolved.step, plan, journal))) throw new Error('Unresolved transaction resource addresses differ from the recovery journal.');
-        const outcome = await inspectTwoConfigJournalTransaction(connection, unresolved);
-        const effect = await readStep(connection, unresolved.step, context, journal, Math.max(finalizedSlot, outcome.slot || 0));
-        finalizedSlot = Math.max(finalizedSlot, effect.slot);
-        if (outcome.status === 'finalized' && !effect.ready) throw new Error('Finalized transaction has not produced the expected accounts; preserve the journal.');
-        if (effect.ready) {
-          unresolved.status = outcome.status === 'finalized' ? 'finalized' : 'state-verified';
-          unresolved.finalizedSlot = effect.slot;
-          persist();
-        } else if (outcome.status === 'expired' || outcome.status === 'failed') {
-          unresolved.status = outcome.status;
-          persist();
-        } else {
-          deps.log(`Recovering ${unresolved.step} with the original signature ${unresolved.signature}; resources ${unresolved.resources.join(', ')}.`);
-          if (!await confirm(`Recover ${unresolved.step} by resending the same signed transaction ${unresolved.signature} on ${plan.cluster}? Type y: `)) throw new Error('Cancelled; the public recovery journal is retained.');
-          await revalidate();
-          if (unresolved.step === 'delegates') await assertDelegateUpdatePreservesCollection(connection, transaction, context, journal, finalizedSlot);
-          const signature = await connection.sendRawTransaction(transaction.serialize(), { skipPreflight: false, maxRetries: 3 });
-          if (signature !== unresolved.signature) throw new Error('RPC returned a different recovery transaction signature.');
-          const confirmation = await connection.confirmTransaction({ signature, blockhash: unresolved.blockhash, lastValidBlockHeight: unresolved.lastValidBlockHeight }, 'finalized');
-          if (confirmation.value.err) throw new Error(`Recovery transaction failed; preserve the journal: ${JSON.stringify(confirmation.value.err)}`);
-          const verified = await readStep(connection, unresolved.step, context, journal, confirmation.context.slot);
-          if (!verified.ready) throw new Error('Recovered transaction state is not ready.');
-          unresolved.status = 'finalized'; unresolved.finalizedSlot = verified.slot;
-          finalizedSlot = Math.max(finalizedSlot, verified.slot); persist();
-        }
+    const unresolved = journal.transactions.find(entry => entry.status === 'signed');
+    if (unresolved) {
+      const transaction = validateTwoConfigJournalTransaction(unresolved, plan.authority);
+      assertRecoveryTransactionMatchesPlan(transaction, unresolved, context, journal);
+      const { step, signature, resources } = unresolved;
+      if (!isDeepStrictEqual(resources, stepAddresses(step, plan, journal))) throw new Error('Unresolved transaction resources differ from the plan.');
+      const inspect = async () => inspectFinalizedAttempt(connection, unresolved, minimum => readStep(step, minimum),
+        await readStep(step, await currentFinalizedSlot(connection)), state => state.ready, step, { allowLegacyStatus: true });
+      let outcome = await inspect();
+      if (outcome.status === 'pending') {
+        deps.log(`Recovering ${step} with the original signature ${signature}; resources ${resources.join(', ')}.`);
+        if (!await confirm(`Recover ${step} by resending the same signed transaction ${signature} on ${plan.cluster}? Type y: `)) throw new Error('Cancelled; the public recovery journal is retained.');
+        await revalidate();
+        outcome = await inspect();
       }
-      const existing = await readStep(connection, step, context, journal, finalizedSlot);
-      finalizedSlot = Math.max(finalizedSlot, existing.slot);
-      if (existing.ready) continue;
+      if (outcome.status === 'pending') {
+        if (step === 'delegates') finalizedSlot = await assertDelegateUpdatePreservesCollection(connection, transaction, context, journal, finalizedSlot);
+        await submit(unresolved, transaction);
+      } else {
+        unresolved.status = outcome.status === 'failed' && outcome.state.ready ? 'state-verified' : outcome.status;
+        unresolved.finalizedSlot = outcome.state.slot;
+        persist();
+      }
+    }
+
+    for (const step of steps) {
+      if ((await readStep(step)).ready) continue;
       if (step === 'lookup-table') {
         const recentSlot = await connection.getSlot('finalized');
         const [, address] = AddressLookupTableProgram.createLookupTable({ authority: new PublicKey(plan.authority), payer: new PublicKey(plan.authority), recentSlot });
@@ -601,9 +594,10 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
       if (!simulation.value.accounts || !validateStepAccounts(step, simulation.value.accounts.map(simulationAccount), context, journal)) {
         throw new Error(`${step} simulation did not produce the exact expected state.`);
       }
-      const before = await connection.getMultipleAccountsInfoAndContext(resources.map(value => new PublicKey(value)), { commitment: 'finalized', minContextSlot: finalizedSlot });
+      const before = await readFinalizedAccounts(connection, resources.map(value => new PublicKey(value)), finalizedSlot);
+      finalizedSlot = before.slot;
       const simulatedFunding = simulation.value.accounts.map(simulationAccount).reduce((total, account, index) =>
-        total + Math.max(0, (account?.lamports || 0) - (before.value[index]?.lamports || 0)), 0);
+        total + Math.max(0, (account?.lamports || 0) - (before.accounts[index]?.lamports || 0)), 0);
       const fee = (await connection.getFeeForMessage(transaction.message, 'finalized')).value;
       if (!Number.isSafeInteger(fee) || Number(fee) < 0) throw new Error('RPC did not return a valid transaction fee.');
       deps.log(`${step}: simulation passed; payer ${plan.authority}; cluster ${plan.cluster}; fee ${fee} lamports; simulated account funding ${simulatedFunding} lamports (rent estimate ${rentLamports}); resources ${resources.join(', ')}.`);
@@ -613,7 +607,7 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
         if (signer.publicKey.toBase58() !== plan.authority) throw new Error('Signer does not match the existing collection authority.');
       }
       await revalidate();
-      if (step === 'delegates') await assertDelegateUpdatePreservesCollection(connection, transaction, context, journal, finalizedSlot);
+      if (step === 'delegates') finalizedSlot = await assertDelegateUpdatePreservesCollection(connection, transaction, context, journal, finalizedSlot);
       if (await connection.getBlockHeight('finalized') > blockhash.lastValidBlockHeight) throw new Error('Transaction expired during confirmation; rerun to simulate a fresh transaction.');
       transaction.sign([signer]);
       const entry: TwoConfigJournalTransaction = {
@@ -622,32 +616,20 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
         resources, signedAt: deps.now().toISOString(), status: 'signed',
       };
       journal.transactions.push(entry); persist();
-      const signature = await connection.sendRawTransaction(transaction.serialize(), { skipPreflight: false, maxRetries: 3 });
-      if (signature !== entry.signature) throw new Error('RPC returned an unexpected transaction signature; preserve the recovery journal.');
-      const confirmation = await connection.confirmTransaction({ ...blockhash, signature }, 'finalized');
-      if (confirmation.value.err) throw new Error(`${step} failed; preserve the recovery journal: ${JSON.stringify(confirmation.value.err)}`);
-      const verified = await readStep(connection, step, context, journal, confirmation.context.slot);
-      if (!verified.ready) throw new Error(`${step} finalized state is incomplete.`);
-      entry.status = 'finalized'; entry.finalizedSlot = verified.slot;
-      finalizedSlot = Math.max(finalizedSlot, verified.slot); persist();
+      await submit(entry, transaction);
     }
 
     await revalidate();
     for (const step of steps) {
-      const state = await readStep(connection, step, context, journal, finalizedSlot);
-      if (!state.ready) throw new Error(`Cannot register the drop before ${step} is finalized.`);
-      finalizedSlot = Math.max(finalizedSlot, state.slot);
+      if (!(await readStep(step)).ready) throw new Error(`Cannot register the drop before ${step} is finalized.`);
     }
     const row = buildDeploymentRow(context, manifest, journal.lookupTable!.address);
-    const collectionState = await connection.getMultipleAccountsInfoAndContext([new PublicKey(plan.collection)], {
-      commitment: 'finalized', minContextSlot: finalizedSlot,
-    });
-    if (!Number.isSafeInteger(collectionState.context.slot) || collectionState.context.slot < finalizedSlot ||
-      collectionState.value.length !== 1 || !validateStepAccounts('delegates', collectionState.value, context, journal)) {
+    const collectionState = await readFinalizedAccounts(connection, [new PublicKey(plan.collection)], finalizedSlot);
+    if (!validateStepAccounts('delegates', collectionState.accounts, context, journal)) {
       throw new Error('Cannot record collection delegates without current finalized state.');
     }
-    finalizedSlot = collectionState.context.slot;
-    const collectionDelegates = inspectCollection(collectionState.value[0], plan, collectionConfig, journal.collection).delegates.sort();
+    finalizedSlot = collectionState.slot;
+    const collectionDelegates = inspectCollection(collectionState.accounts[0], plan, collectionConfig, journal.collection).delegates.sort();
     const previousRecordSource = existsSync(recordPath) ? readFileSync(recordPath, 'utf8') : undefined;
     const previousRecord = previousRecordSource === undefined ? undefined : JSON.parse(previousRecordSource);
     if (previousRecordSource !== undefined) {

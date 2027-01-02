@@ -17,6 +17,7 @@ import { ethereumCallBatch, ethereumConfig, ethereumRelicInterfaceAvailable, typ
 import { ethereumInventoryItems, ethereumTokenInfos, type EthereumLog, type EthereumReceipt } from '../src/ethereumRead.ts';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
+import type { EthereumDeliveryOrderCreate } from '../src/deliveryOrderCreate.ts';
 import { planReadyToShipNotifications } from '../src/readyToShipNotifications.ts';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../../../../shared/fulfillmentAccess.ts';
 import { requireShipStationDrop } from '../src/shipstation/common.ts';
@@ -2724,7 +2725,7 @@ for (const kind of ['delivery', 'claim'] as const) {
   for (const stage of ['lookup', 'repeat lookup', 'acknowledgement'] as const) test(`a late ${kind} ${stage} cannot hide an orphan beyond the statement budget`, { timeout: 5_000 }, async t => {
     const f = fixture();
     t.after(f.close);
-    const position = kind === 'delivery' ? 10 : 14;
+    const position = kind === 'delivery' ? 11 : 15;
     const { orderId, hash, row, version, run, finish } = await pendingOrphanConfirmation(f, kind, position, stage);
     if (kind === 'delivery') {
       f.state.usedOrders.add(10_000);
@@ -2884,7 +2885,7 @@ for (const kind of ['delivery', 'claim'] as const) {
     test(`a ${kind} cut off by the ${limit} gets the next full phase budget`, async context => {
       const f = fixture();
       try {
-        const count = limit === 'time-limit' ? 4 : kind === 'delivery' ? 10 : 9;
+        const count = limit === 'time-limit' ? 4 : kind === 'delivery' ? 11 : 13;
         const table = await seedOrphanedReceipts(f, kind, count);
         for (let i = 1; i < count; i++) {
           if (kind === 'delivery') f.state.usedOrders.add(9999 + i);
@@ -3065,23 +3066,23 @@ test('repeated overlapping claim pages let untouched receipts advance past defer
 test('a competing check on the last delivery statement uses the reserved recheck', { timeout: 5_000 }, async t => {
   const f = fixture();
   t.after(f.close);
-  await seedOrphanedReceipts(f, 'delivery', 10);
+  await seedOrphanedReceipts(f, 'delivery', 11);
   f.state.head = 164;
-  f.state.usedOrders.add(10_000).add(10_001);
-  const barrier = pauseReceiptScheduling(f, 'ethereum_delivery_quotes', 'before admission', 10);
+  f.state.usedOrders.add(10_000).add(10_001).add(10_002);
+  const barrier = pauseReceiptScheduling(f, 'ethereum_delivery_quotes', 'before admission', 11);
   const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => NOW });
   const pass = run();
   await barrier.paused;
   f.commerce.database.prepare(`UPDATE ethereum_delivery_quotes SET checked_at_ms = ?, updated_at_ms = ?,
-    verified_at_block = 164 WHERE order_id = 10009`).run(NOW + 1, NOW + 1);
+    verified_at_block = 164 WHERE order_id = 10010`).run(NOW + 1, NOW + 1);
   barrier.resume();
   assert.equal((await pass).stopReason, 'item-limit');
-  const queued = f.quoteRow(10_009);
+  const queued = f.quoteRow(10_010);
   assert.equal(queued.resume_check, 0);
   assert.equal(queued.check_version_ms, queued.updated_at_ms);
   assert.equal(queued.selection_revision, 2);
   await run();
-  assert.equal(f.quoteRow(10_009).transaction_hash, null);
+  assert.equal(f.quoteRow(10_010).transaction_hash, null);
 });
 
 test('a stalled receipt priority write does not block event discovery', async context => {
@@ -3106,6 +3107,29 @@ test('a stalled receipt priority write does not block event discovery', async co
   } finally { f.close(); }
 });
 
+for (const remined of [false, true]) {
+  test(`an overlapping delivery confirmation defers to the newer ${remined ? 'reconfirmation' : 'pending lookup'}`, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const { prepared, authentication } = remined ? await f.confirmed() : await f.prepared();
+    const { orderId } = prepared;
+    const confirm = () => f.request(paths.deliveryConfirm, { orderId, transactionHash: HASH }, authentication.token);
+    f.state.head = 103;
+    f.setReceipt(HASH, [{ ...f.deliveryLog(prepared), blockNumber: '0x67', blockHash: blockHash(103) }], 103);
+    const read = pauseCommerceBatch(f, () => f.quoteRow(orderId).status === 'pending');
+    const first = confirm();
+    await read.paused;
+    if (remined) f.state.head += 2;
+    const latest = await confirm().finally(read.resume);
+    assert.equal(latest.body.status, remined ? 'confirmed' : 'pending');
+    const original = await first;
+    assert.equal(original.response.status, 200);
+    assert.deepEqual(original.body, { status: 'pending', confirmations: 0, orderId });
+    assert.equal(f.quoteRow(orderId).status, latest.body.status);
+    assert.equal(f.order(orderId)?.status, remined ? 'ready_to_ship' : undefined);
+  });
+}
+
 test('a re-mined delivery loses fulfillment readiness until it regains three confirmations', async () => {
   const f = fixture();
   try {
@@ -3126,6 +3150,184 @@ test('a re-mined delivery loses fulfillment readiness until it regains three con
     assert.equal(f.order(first.prepared.orderId)!.status, 'ready_to_ship');
     assert.equal((f.order(first.prepared.orderId)!.irlClaims as Record<string, unknown>[])[0].code, claim.code);
   } finally { f.close(); }
+});
+
+test('claim confirmation requires one matching order entry and leaves an applied order unchanged', async () => {
+  const f = fixture();
+  try {
+    const { prepared, claim, authentication } = await confirmedCrateClaim(f);
+    const repository = new D1CommerceRepository(f.env.COMMERCE_DB);
+    const key = commerceKeys.deliveryOrder('111k_devnet', String(prepared.orderId));
+    const [entry] = (await repository.get(key))!.data.irlClaims as EthereumDeliveryOrderCreate['irlClaims'];
+    const confirm = () => f.request(paths.claimConfirm, { claimId: claim.claimId, transactionHash: CLAIM_HASH }, authentication.token);
+    for (const irlClaims of [[], [entry, entry], [{ ...entry, code: 'other' }], [{ ...entry, receiptTokenId: '2000002' }]]) {
+      await repository.run(NOW, unit => unit.update(key, { irlClaims }));
+      const before = await repository.get(key);
+      assert.equal((await confirm()).body.status, 'pending');
+      assert.equal(f.claimRow().verified_at_block, null);
+      assert.deepEqual(await repository.get(key), before);
+    }
+    await repository.run(NOW, unit => unit.update(key, { irlClaims: [entry] }));
+    const restored = await repository.get(key);
+    assert.equal((await confirm()).body.status, 'confirmed');
+    assert.equal(f.claimRow().verified_at_block, f.state.head);
+    assert.deepEqual(await repository.get(key), restored);
+  } finally { f.close(); }
+});
+
+for (const issue of ['missing', 'duplicated', 'numeric receipt', 'text box', 'object instead of array', 'invalid sibling'] as const) {
+  test(`order claim recovery rechecks the original delivery before acknowledgement (${issue})`, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const { prepared } = await confirmedCrateClaim(f);
+    const repository = new D1CommerceRepository(f.env.COMMERCE_DB);
+    const key = commerceKeys.deliveryOrder('111k_devnet', String(prepared.orderId));
+    const [claim] = (await repository.get(key))!.data.irlClaims as EthereumDeliveryOrderCreate['irlClaims'];
+    const orphaned = issue === 'missing';
+    const irlClaims = {
+      missing: [], duplicated: [claim, claim],
+      'numeric receipt': [{ ...claim, receiptTokenId: Number(claim.receiptTokenId) }],
+      'text box': [{ ...claim, boxId: String(claim.boxId) }],
+      'object instead of array': { first: claim },
+      'invalid sibling': [claim, 'invalid'],
+    }[issue];
+    await repository.run(NOW, unit => unit.update(key, { irlClaims }));
+    f.state.head = 300;
+    f.commerce.database.prepare('UPDATE ethereum_delivery_quotes SET verified_at_block = ?').run(f.state.head);
+    if (orphaned) {
+      f.state.receipts.delete(CLAIM_HASH);
+      f.state.logs = [];
+    } else {
+      f.commerce.database.prepare('UPDATE ethereum_crate_claims SET verified_at_block = ?').run(f.state.head);
+    }
+    const reconcile = () => reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+    await reconcile();
+    assert.equal(f.claimRow().transaction_hash, CLAIM_HASH);
+    assert.equal(f.claimRow().verified_at_block, null);
+    assert.deepEqual(f.order(prepared.orderId)!.irlClaims, irlClaims);
+    assert.equal(f.commerce.database.prepare('SELECT next_block FROM ethereum_reconciliation_cursor').get()!.next_block, f.state.head + 1);
+    f.state.calls.length = 0;
+    await reconcile();
+    assert.ok(f.state.calls.some(call => call.method === 'eth_getTransactionReceipt' && call.params[0] === HASH));
+    await reconcile();
+    assert.equal(f.claimRow().transaction_hash, orphaned ? null : CLAIM_HASH);
+    assert.equal(f.claimRow().verified_at_block, orphaned ? null : f.state.head);
+    assert.deepEqual(f.order(prepared.orderId)!.irlClaims, [{ ...claim, status: orphaned ? 'available' : 'claimed' }]);
+  });
+}
+
+for (const [kind, field] of [['delivery', 'chain'], ['claim', 'chain'], ['claim', 'owner']] as const) {
+  test(`a conflicting ${kind} order ${field} cannot stall discovery or acknowledge the bad order`, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const errors = t.mock.method(console, 'error', () => {});
+    const { prepared } = await confirmedCrateClaim(f);
+    const repository = new D1CommerceRepository(f.env.COMMERCE_DB);
+    const key = commerceKeys.deliveryOrder('111k_devnet', String(prepared.orderId));
+    await repository.run(NOW, unit => unit.update(key, field === 'owner' ? { owner: OTHER_WALLET } : { chainId: '31337' }));
+    const badOrder = await repository.get(key);
+    f.state.head = 300;
+    f.commerce.database.exec('UPDATE ethereum_delivery_quotes SET verified_at_block = 300; UPDATE ethereum_crate_claims SET verified_at_block = 300');
+    if (kind === 'delivery') {
+      f.commerce.database.exec("UPDATE ethereum_delivery_quotes SET status = 'prepared', published_at_ms = NULL, transaction_hash = NULL");
+      f.state.logs = f.state.logs.filter(log => log.transactionHash !== CLAIM_HASH);
+    }
+    const next = await f.prepared(['7'], crypto.randomUUID());
+    const hash = blockHash(8000);
+    const log = { ...f.deliveryLog(next.prepared, ['7'], ['1000007'], hash), blockNumber: ethereumHexQuantity(250), blockHash: blockHash(250) };
+    f.setReceipt(hash, [log], 250);
+    f.state.logs.push(log);
+    const conflictedHash = kind === 'delivery' ? HASH : CLAIM_HASH;
+    const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) f.commerce.database.exec('DELETE FROM ethereum_reconciliation_cursor');
+      f.state.calls.length = 0;
+      const summary = await run();
+      assert.ok(summary.deferred > 0);
+      assert.equal(f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === conflictedHash).length, 1);
+      assert.equal(f.commerce.database.prepare('SELECT next_block FROM ethereum_reconciliation_cursor').get()!.next_block, 301);
+      assert.equal(f.order(next.prepared.orderId)?.status, 'ready_to_ship');
+      assert.deepEqual(await repository.get(key), badOrder);
+      const row = kind === 'delivery' ? f.quoteRow(prepared.orderId) : f.claimRow();
+      assert.equal(row.transaction_hash, conflictedHash);
+      assert.equal(row.verified_at_block, null);
+    }
+    assert.ok(errors.mock.calls.some(({ arguments: [log] }) =>
+      log?.errorCode === 'invalid-order-identity' && log.orderId === String(prepared.orderId)));
+    await repository.run(NOW, unit => unit.update(key, field === 'owner' ? { owner: WALLET } : { chainId: 31337 }));
+    await run();
+    assert.equal((kind === 'delivery' ? f.quoteRow(prepared.orderId) : f.claimRow()).verified_at_block, 300);
+  });
+}
+
+test('a transferred receipt can be claimed only against the original buyer’s delivery order', async t => {
+  const f = fixture();
+  t.after(f.close);
+  t.mock.method(console, 'error', () => {});
+  const { prepared } = await f.confirmed();
+  const holder = await f.session(OTHER_KEY);
+  const receiptId = '2000001';
+  f.state.tokens.set(receiptId, { kind: 5, displayId: 1, owner: OTHER_WALLET });
+  const claim = await f.request<EthereumClaimPrepareResponse>(paths.claimPrepare,
+    { receiptId, code: f.claimRow().code }, holder.token);
+  assert.equal(claim.response.status, 200);
+  const log = { ...f.claimLog(claim.body), blockNumber: '0xc8', blockHash: blockHash(200) };
+  log.topics[2] = topicAddress(OTHER_WALLET);
+  f.setReceipt(CLAIM_HASH, [log], 200);
+  f.state.logs.push(log);
+  f.state.head = 300;
+  const repo = new D1CommerceRepository(f.env.COMMERCE_DB);
+  const key = commerceKeys.deliveryOrder('111k_devnet', String(prepared.orderId));
+  const setOwner = (owner: string) => repo.run(NOW, unit => unit.update(key, { owner }));
+  const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => NOW });
+  await setOwner(OTHER_WALLET);
+  const mismatched = await repo.get(key);
+  await run();
+  assert.equal(f.quoteRow(prepared.orderId).verified_at_block, null);
+  assert.equal(f.claimRow().verified_at_block, null);
+  assert.deepEqual(await repo.get(key), mismatched);
+  await setOwner(WALLET);
+  await run();
+  assert.equal(f.claimRow().verified_at_block, 300);
+  assert.equal((f.order(prepared.orderId)!.irlClaims as EthereumDeliveryOrderCreate['irlClaims'])[0].status, 'claimed');
+});
+
+test('discovery accepts a single legacy claim alongside unrelated valid claims', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const { prepared } = await confirmedCrateClaim(f);
+  const key = commerceKeys.deliveryOrder('111k_devnet', String(prepared.orderId));
+  const [{ code, boxId, status }] = f.order(prepared.orderId)!.irlClaims as EthereumDeliveryOrderCreate['irlClaims'];
+  await new D1CommerceRepository(f.env.COMMERCE_DB).run(NOW, unit => unit.update(key, {
+    irlClaims: [{ code, boxId, status }, { code: 'other', boxId: 2, receiptTokenId: '2000002', status: 'available' }],
+  }));
+  f.state.head = 300;
+  f.commerce.database.exec('UPDATE ethereum_delivery_quotes SET verified_at_block = 300; UPDATE ethereum_crate_claims SET verified_at_block = 300');
+  f.state.calls.length = 0;
+  await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+  assert.ok(f.state.calls.some(call => call.method === 'eth_getLogs'));
+  assert.ok(!f.state.calls.some(call => call.method === 'eth_getTransactionReceipt'));
+});
+
+test('a reorg check superseding an in-flight claim returns pending without rescheduling the delivery', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const { prepared, claim, authentication } = await confirmedCrateClaim(f);
+  const barrier = pauseCommerceBatch(f, () => f.claimRow().verified_at_block === null);
+  const response = f.request(paths.claimConfirm, { claimId: claim.claimId, transactionHash: CLAIM_HASH }, authentication.token);
+  await barrier.paused;
+  f.state.receipts.delete(CLAIM_HASH);
+  f.state.logs = [];
+  f.state.tokens.delete(claim.receiptId);
+  try {
+    await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+  } finally { barrier.resume(); }
+  const result = await response;
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(result.body, { status: 'pending', confirmations: 0 });
+  assert.equal(f.claimRow().verified_at_block, null);
+  const quote = f.quoteRow(prepared.orderId);
+  assert.notEqual(quote.check_version_ms, quote.updated_at_ms);
 });
 
 test('a re-mined claim projects pending until three confirmations and recovers a failed projection', async () => {
@@ -3171,9 +3373,13 @@ test('a pending claim projection cannot overwrite a concurrent reconfirmation', 
     const confirmed = await f.request(paths.claimConfirm, { claimId: first.claim.claimId, transactionHash: CLAIM_HASH }, first.authentication.token);
     assert.equal(confirmed.body.status, 'confirmed');
     const canonical = f.claimRow();
+    const order = f.order(first.prepared.orderId);
     barrier.resume();
-    assert.equal((await pending).response.status, 503);
+    const result = await pending;
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(result.body, { status: 'pending', confirmations: 0 });
     assert.deepEqual(f.claimRow(), canonical);
+    assert.deepEqual(f.order(first.prepared.orderId), order);
     assert.equal((f.order(first.prepared.orderId)!.irlClaims as Record<string, unknown>[])[0].status, 'claimed');
   } finally { f.close(); }
 });
@@ -3865,10 +4071,10 @@ test('a stalled claim invalidation leaves discovery time and cannot invalidate t
         return (sql: string) => {
           const statement = target.prepare(sql);
           if (!sql.includes('UPDATE ethereum_crate_claims SET updated_at_ms = MAX')) return statement;
-          return { bind: (...values: unknown[]) => ({ run: async () => {
+          return { bind: (...values: unknown[]) => ({ first: async () => {
             started.resolve();
             await release.promise;
-            return statement.bind(...values).run();
+            return statement.bind(...values).first();
           } }) };
         };
       },
@@ -4051,6 +4257,65 @@ test('stale claim projection cannot mark a new canonical order claim as claimed'
   } finally { f.close(); }
 });
 
+for (const scenario of ['confirming against the retired order', 'an interrupted replacement', 'repairing the previous identity']) {
+  test(`discovery replays a canonical claim after ${scenario}`, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => NOW });
+    const first = await f.confirmed();
+    const { body: claim } = await f.request<EthereumClaimPrepareResponse>(paths.claimPrepare,
+      { receiptId: '2000001', code: f.claimRow().code }, first.authentication.token);
+    const interrupted = scenario === 'an interrupted replacement';
+    const conflict = scenario === 'repairing the previous identity';
+    const key = commerceKeys.deliveryOrder('111k_devnet', String(first.prepared.orderId));
+    const setChain = (chainId: number | string) => new D1CommerceRepository(f.env.COMMERCE_DB).run(NOW, unit => unit.update(key, { chainId }));
+    if (conflict) {
+      t.mock.method(console, 'error', () => {});
+      await setChain('31337');
+    }
+    orphanCrateDelivery(f);
+    if (!interrupted) await run();
+    const { prepared, authentication } = await f.prepared(['111112'], crypto.randomUUID());
+    const hash = blockHash(8010);
+    const delivery = { ...f.deliveryLog(prepared, ['111112'], ['2000001'], hash), blockNumber: '0x67', blockHash: blockHash(103) };
+    const replay = { ...f.claimLog(claim), blockNumber: '0x68', blockHash: blockHash(104) };
+    f.setReceipt(hash, [delivery], 103);
+    f.setReceipt(CLAIM_HASH, [replay], 104);
+    f.state.logs = [delivery, replay];
+    f.state.tokens.delete('111112');
+    f.state.usedOrders.add(prepared.orderId);
+    f.state.head = 106;
+    if (interrupted) {
+      f.failures.deliveryRetirementAck = true;
+      const result = await f.request(paths.deliveryConfirm, { orderId: prepared.orderId, transactionHash: hash }, authentication.token);
+      assert.equal(result.response.status, 503);
+      assert.equal(f.quoteRow(prepared.orderId).published_at_ms, null);
+    } else {
+      const result = await f.request(paths.claimConfirm, { claimId: claim.claimId, transactionHash: CLAIM_HASH }, authentication.token);
+      if (conflict) assert.equal(result.response.status, 409);
+      else assert.equal(result.body.status, 'pending');
+      assert.equal(f.claimRow().verified_at_block, null);
+    }
+    f.state.head = 300;
+    if (interrupted) {
+      await assert.rejects(run(), /Injected delivery retirement acknowledgement failure/);
+      f.failures.deliveryRetirementAck = false;
+    }
+    if (conflict) {
+      assert.ok((await run()).deferred > 0);
+      assert.equal(f.commerce.database.prepare('SELECT next_block FROM ethereum_reconciliation_cursor').get()!.next_block, 103);
+      await setChain(31337);
+    }
+    await run();
+    assert.equal(f.claimRow().order_id, prepared.orderId);
+    assert.equal(f.claimRow().status, 'claimed');
+    assert.equal(f.claimRow().transaction_hash, CLAIM_HASH);
+    assert.equal(f.claimRow().verified_at_block, f.state.head);
+    assert.equal((f.order(prepared.orderId)!.irlClaims as EthereumDeliveryOrderCreate['irlClaims'])[0].status, 'claimed');
+    assert.equal((await run()).attempted, 0);
+  });
+}
+
 test('canonical replay of an old claim authorization updates the current receipt identity and skips completed replay', async () => {
   const f = fixture();
   try {
@@ -4094,22 +4359,47 @@ test('canonical replay of an old claim authorization updates the current receipt
   } finally { f.close(); }
 });
 
-test('a stale delivery confirmation cannot recreate claims after a replacement order wins', async () => {
+for (const stage of ['lookup', 'claim lookup', 'publication']) test(`a delivery superseded during ${stage} cannot change the replacement order or its claims`, async t => {
   const f = fixture();
   try {
     const first = await f.confirmed();
-    const barrier = pauseRpc(f, (payload) => payload.method === 'eth_getBlockByNumber' && payload.params[0] === '0x64');
-    const stale = f.request(paths.deliveryConfirm,
-      { orderId: first.prepared.orderId, transactionHash: HASH }, first.authentication.token);
+    const { orderId } = first.prepared;
+    const pauseClaimLookup = () => {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const prepare = f.env.COMMERCE_DB.prepare.bind(f.env.COMMERCE_DB);
+      const read = t.mock.method(f.env.COMMERCE_DB, 'prepare', (sql: string) => {
+        const statement = prepare(sql);
+        if (!sql.includes('FROM ethereum_crate_claims') || !sql.includes('receipt_id IN')) return statement;
+        read.mock.restore();
+        return { bind: (...values: unknown[]) => ({ all: async (): Promise<D1Result> => {
+          reached.resolve();
+          await release.promise;
+          return statement.bind(...values).all();
+        } }) };
+      });
+      return { paused: reached.promise, resume: release.resolve };
+    };
+    const barrier = stage === 'lookup'
+      ? pauseRpc(f, (payload) => payload.method === 'eth_getBlockByNumber' && payload.params[0] === '0x64')
+      : stage === 'claim lookup' ? pauseClaimLookup()
+      : pauseCommerceBatch(f, () => f.quoteRow(orderId).published_at_ms === null);
+    const stale = f.request(paths.deliveryConfirm, { orderId, transactionHash: HASH }, first.authentication.token);
     await barrier.paused;
     orphanCrateDelivery(f);
     const next = await replaceCrateDelivery(f);
+    const replacement = f.order(next.prepared.orderId);
+    const quote = f.quoteRow(next.prepared.orderId);
+    assert.equal(replacement?.status, 'ready_to_ship');
     const claim = f.claimRow();
     barrier.resume();
-    assert.equal((await stale).body.status, 'pending');
+    const result = await stale;
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(result.body, { status: 'pending', confirmations: 0, orderId });
     assert.deepEqual(f.claimRow(), claim);
-    assert.equal(f.quoteRow(first.prepared.orderId).status, 'prepared');
-    assert.equal(f.order(next.prepared.orderId)!.status, 'ready_to_ship');
+    assert.equal(f.quoteRow(orderId).status, 'prepared');
+    assert.deepEqual(f.order(next.prepared.orderId), replacement);
+    assert.deepEqual(f.quoteRow(next.prepared.orderId), quote);
   } finally { f.close(); }
 });
 

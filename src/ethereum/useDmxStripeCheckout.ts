@@ -6,8 +6,6 @@ import { createStripeCheckoutSession } from '../api/commerce';
 import { ProfileApiError } from '../api/transport';
 import { useStripeCheckoutLaunch } from '../hooks/useStripeCheckoutLaunch';
 import { currentDmxGuestSubject, subscribeDmxGuestSession, ensureDmxGuestSession } from '../lib/dmxGuestSession';
-import { dmxStripeMarkerStorage as markerStorage } from '../lib/dmxStripeCheckoutMarkers';
-import { rememberStripeCheckoutStarted } from '../lib/stripeCheckoutMarkers';
 import { useDmxCheckoutReturns } from './useDmxCheckoutReturns';
 import { DMX_LOOKUP_LIMIT, useDmxOrderHistory, useDmxShipmentRecheck } from './useDmxOrderHistory';
 import { dmxSaleConfigKey } from './dmxSale';
@@ -47,7 +45,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     });
     return () => { cancelled = true; };
   }, [chainId]);
-  const { markers, setMarkers, pending, payment, revealSession, dismissReveal } = useDmxCheckoutReturns(chainId);
+  const { markers, rememberMarker, setMarkers, pending, payment, revealSession, dismissReveal } = useDmxCheckoutReturns(chainId);
   const returnSession = payment?.sessionId;
   const buyerMarkers = useMemo(() => markers.filter(marker =>
     marker.authSubject === authSubject && marker.dropId === dropId && isDmxStripeSessionId(marker.sessionId, chainId)), [markers, authSubject, dropId, chainId]);
@@ -178,13 +176,13 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
             onCredential?.(subject);
           });
         },
-        remember(checkout, operationId, active) {
+        async remember(checkout, operationId, isActive) {
           if (checkout.livemode !== network.livemode || !isDmxStripeSessionId(checkout.id, chainId)) {
             throw new Error('This checkout returned an unexpected payment mode.');
           }
-          const saved = rememberStripeCheckoutStarted({ sessionId: checkout.id, dropId,
-            authSubject: checkout.authSubject, createdAt: Date.now(), quantity, operationId }, markerStorage);
-          if (active) setMarkers(saved);
+          const saved = await rememberMarker({ sessionId: checkout.id, dropId,
+            authSubject: checkout.authSubject, createdAt: Date.now(), quantity, operationId });
+          if (isActive()) setMarkers(saved);
         },
         redirect(checkout) {
           if (currentDmxGuestSubject() !== checkout.authSubject) throw new Error('Your checkout session changed. Choose Checkout again.');
@@ -200,7 +198,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     } finally {
       stopWatchingSale?.();
     }
-  }, [launch, authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal]);
+  }, [launch, authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal, rememberMarker]);
   const hasSavedOrders = orders.length > 0 || sessions.some(id =>
     !markersBySession.get(id)?.cancelledAt && orderFor(id)?.state !== 'expired');
   const missingOrder = Boolean(omittedReturn || unresolved || hasSavedOrders && !orders.length && !deliveries.length);

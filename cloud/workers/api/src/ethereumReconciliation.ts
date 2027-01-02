@@ -2,9 +2,9 @@ import { decodeEventLogs, ETHEREUM_EVENT_TOPICS, type EthereumDecodedEvent } fro
 import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import {
-  confirmEthereumClaim, confirmEthereumDelivery, retireEthereumDelivery,
+  confirmEthereumClaim, confirmEthereumDelivery, EthereumOrderIdentityConflict, projectEthereumClaim, retireEthereumDelivery,
 } from './ethereumCommerce.js';
-import type { EthereumClaimRow, EthereumDeliveryRow } from './ethereumCommerceStore.js';
+import { claimWithOrderColumns, type EthereumClaimRow, type EthereumClaimWithOrder, type EthereumDeliveryRow } from './ethereumCommerceStore.js';
 import {
   ethereumCall, ethereumConfig, ethereumRpc, rpcInteger,
   type EthereumContext, type EthereumEnvironment,
@@ -15,12 +15,19 @@ import { reconcileEthereumCheckoutAttempt } from './ethereumCheckout.js';
 import type { EthereumCheckoutAttemptRow } from './ethereumCheckoutStore.js';
 import { cleanupExpiredEthereumCheckouts } from './ethereumCheckoutCleanup.js';
 import { ethereum111kWritesAllowed } from './ethereumControl.js';
-import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from './commerceRepository.js';
+import { CommerceWriteConflict } from './commerceRepository.js';
 import { createTimedAbortScope, isSignalCancellationError, raceWithSignal } from './boundedRequest.js';
-import { emptyReconciliationResult, recordReconciliationOutcome, reportReconciliationResult, type ReconciliationOptions, type ReconciliationResult } from './reconciliationResult.js';
+import { emptyReconciliationResult, recordReconciliationOutcome, reportReconciliationFailure, reportReconciliationResult,
+  type ReconciliationOptions, type ReconciliationResult } from './reconciliationResult.js';
 
 const REORG_WINDOW_BLOCKS = 64;
 const RECENT_RECONCILIATION_TIMEOUT_MS = 30_000;
+
+function reportOrderConflict(error: unknown): error is EthereumOrderIdentityConflict {
+  if (!(error instanceof EthereumOrderIdentityConflict)) return false;
+  reportReconciliationFailure('ethereum', { orderId: String(error.orderId) }, error, 'invalid-order-identity');
+  return true;
+}
 
 type QueryBudget = { remaining: number; exhausted: boolean; limited: boolean };
 
@@ -166,41 +173,20 @@ async function retireEthereumClaim(context: EthereumContext, row: EthereumClaimR
   const update = context.env.COMMERCE_DB.prepare(`UPDATE ethereum_crate_claims SET updated_at_ms = MAX(updated_at_ms + 1, ?),
     status = ?, verified_at_block = ?
     WHERE chain_id = ? AND contract_address = ? AND receipt_id = ? AND order_id = ? AND claim_id = ?
-      AND status = ? AND transaction_hash IS ? AND block_number IS ? AND block_hash IS ? AND updated_at_ms = ? AND checked_at_ms = ?`)
+      AND status = ? AND transaction_hash IS ? AND block_number IS ? AND block_hash IS ? AND updated_at_ms = ? AND checked_at_ms = ?
+    RETURNING ${claimWithOrderColumns}`)
     .bind(context.nowMs, retire ? 'available' : row.status, verifiedAtBlock,
       row.chain_id, row.contract_address, row.receipt_id, row.order_id, row.claim_id,
       row.status, row.transaction_hash, row.block_number, row.block_hash, row.updated_at_ms, row.checked_at_ms);
   context.signal.throwIfAborted();
-  const updated = await raceWithSignal(update.run(), context.signal);
-  if (!retire || updated.meta.changes !== 1) return false;
-  const retiredAtMs = Math.max(context.nowMs, row.updated_at_ms + 1);
-  const repository = new D1CommerceRepository(context.env.COMMERCE_DB);
-  const key = commerceKeys.deliveryOrder(context.config.dropId, String(row.order_id));
-  const projected = await repository.run(context.nowMs, async (unit) => {
-    const order = await unit.get(key);
-    const current = await context.env.COMMERCE_DB.prepare(`SELECT 1 FROM ethereum_crate_claims
-      WHERE chain_id = ? AND contract_address = ? AND receipt_id = ? AND claim_id = ? AND order_id = ? AND status = 'available'
-        AND transaction_hash IS ? AND block_number IS ? AND block_hash IS ? AND updated_at_ms = ?`)
-      .bind(row.chain_id, row.contract_address, row.receipt_id, row.claim_id, row.order_id,
-        row.transaction_hash, row.block_number, row.block_hash, retiredAtMs).first();
-    if (!current) return false;
-    unit.expectEthereumState({ kind: 'claim', chainId: row.chain_id, contractAddress: row.contract_address,
-      id: row.receipt_id, orderId: row.order_id, claimId: row.claim_id, status: 'available',
-      transactionHash: row.transaction_hash, blockNumber: row.block_number, blockHash: row.block_hash,
-      updatedAtMs: retiredAtMs });
-    if (order && Array.isArray(order.data.irlClaims)) {
-      await unit.update(key, { irlClaims: order.data.irlClaims.map((claim) => claim && typeof claim === 'object' &&
-        !Array.isArray(claim) && claim.boxId === row.crate_id && claim.code === row.code ? { ...claim, status: 'available' } : claim) });
-    }
-    return true;
-  });
-  if (!projected) return false;
+  const updated = await raceWithSignal(update.first<EthereumClaimWithOrder>(), context.signal);
+  if (!retire || !updated || await projectEthereumClaim(context, updated) !== 'applied') return false;
   const acknowledged = await context.env.COMMERCE_DB.prepare(`UPDATE ethereum_crate_claims SET transaction_hash = NULL,
     block_number = NULL, block_hash = NULL WHERE chain_id = ? AND contract_address = ? AND receipt_id = ?
       AND order_id = ? AND claim_id = ? AND status = 'available' AND transaction_hash IS ?
       AND block_number IS ? AND block_hash IS ? AND updated_at_ms = ? AND check_version_ms IS NOT updated_at_ms`)
     .bind(row.chain_id, row.contract_address, row.receipt_id, row.order_id, row.claim_id,
-      row.transaction_hash, row.block_number, row.block_hash, retiredAtMs).run();
+      row.transaction_hash, row.block_number, row.block_hash, updated.updated_at_ms).run();
   return acknowledged.meta.changes === 1;
 }
 
@@ -262,7 +248,10 @@ function recentReceiptPhase(kind: keyof typeof recentReceiptQueries, parent: Eth
         }
         context.signal.throwIfAborted();
         if (budget.exhausted) { recordReconciliationOutcome(summary, 'deferred'); break; }
-        if (step === 'lookup' && error instanceof CommerceWriteConflict) { recordReconciliationOutcome(summary, 'deferred'); continue; }
+        if (step === 'lookup' && (error instanceof CommerceWriteConflict || reportOrderConflict(error))) {
+          recordReconciliationOutcome(summary, 'deferred');
+          continue;
+        }
         recordReconciliationOutcome(summary, 'failed');
         failures.push(error);
         if (step !== 'lookup') break;
@@ -292,7 +281,7 @@ async function reconcileCheckoutAttempts(context: EthereumContext, summary: Reco
     } catch (error) {
       context.signal.throwIfAborted();
       if (budget.exhausted) { recordReconciliationOutcome(summary, 'deferred'); break; }
-      if (error instanceof CommerceWriteConflict || error instanceof EthereumApiError && error.code === 'failed-precondition') {
+      if (error instanceof CommerceWriteConflict || reportOrderConflict(error) || error instanceof EthereumApiError && error.code === 'failed-precondition') {
         recordReconciliationOutcome(summary, 'deferred');
         continue;
       }
@@ -308,7 +297,7 @@ function eventKey(event: ReconciliationEvent): string {
   return `${event.name}:${event.name === 'DeliveryRedeemed' ? event.orderId : event.claimId}:${event.log.transactionHash}:${event.log.blockHash}`;
 }
 
-async function completedEvents(context: EthereumContext, events: ReconciliationEvent[]): Promise<Set<string>> {
+async function trackedEvents(context: EthereumContext, events: ReconciliationEvent[]): Promise<Set<string>> {
   const statements: D1PreparedStatement[] = [];
   for (const name of ['DeliveryRedeemed', 'CrateReceiptClaimed'] as const) {
     const ids = [...new Set(events.flatMap((event) => event.name === name
@@ -318,17 +307,39 @@ async function completedEvents(context: EthereumContext, events: ReconciliationE
       const placeholders = page.map(() => '?').join(',');
       statements.push(name === 'DeliveryRedeemed'
         ? context.env.COMMERCE_DB.prepare(`SELECT 'DeliveryRedeemed' AS name, order_id AS id, transaction_hash, block_hash
-            FROM ethereum_delivery_quotes WHERE chain_id = ? AND contract_address = ? AND status = 'confirmed'
-              AND published_at_ms IS NOT NULL AND order_id IN (${placeholders})`)
+            FROM ethereum_delivery_quotes AS delivery WHERE chain_id = ? AND contract_address = ? AND status = 'confirmed'
+              AND order_id IN (${placeholders}) AND (published_at_ms IS NOT NULL OR NOT EXISTS (
+                SELECT json_extract(item.value, '$.displayId') FROM json_each(delivery.items_json) AS item
+                WHERE json_extract(item.value, '$.kind') = 'crate'
+                EXCEPT SELECT crate_id FROM ethereum_crate_claims AS claim WHERE claim.chain_id = delivery.chain_id
+                  AND claim.contract_address = delivery.contract_address AND claim.order_id = delivery.order_id))`)
           .bind(context.config.chainId, context.config.contractAddress, ...page)
         : context.env.COMMERCE_DB.prepare(`SELECT 'CrateReceiptClaimed' AS name, claim_id AS id, transaction_hash, block_hash
-            FROM ethereum_crate_claims AS claim WHERE chain_id = ? AND contract_address = ? AND status = 'claimed'
-              AND claim_id IN (${placeholders}) AND EXISTS (
-                SELECT 1 FROM commerce_documents AS document, json_each(document.document_json, '$.irlClaims') AS projected
-                WHERE document.document_path = ? || CAST(claim.order_id AS TEXT)
-                  AND json_extract(projected.value, '$.boxId') = claim.crate_id
-                  AND json_extract(projected.value, '$.code') = claim.code
-                  AND json_extract(projected.value, '$.status') = 'claimed')`)
+            FROM (SELECT ${claimWithOrderColumns} FROM ethereum_crate_claims) AS claim
+            WHERE chain_id = ? AND contract_address = ? AND status = 'claimed'
+              AND claim_id IN (${placeholders}) AND (verified_at_block IS NULL OR (
+                SELECT COUNT(decision) = 1 AND MIN(decision) = 'match' FROM (
+                  SELECT CASE
+                    WHEN item.type <> 'object' THEN 'invalid'
+                    WHEN json_type(item.value, '$.boxId') IS NOT 'integer'
+                      OR json_extract(item.value, '$.boxId') NOT BETWEEN -9007199254740991 AND 9007199254740991
+                      OR json_type(item.value, '$.code') IS NOT 'text'
+                      OR COALESCE(json_type(item.value, '$.receiptTokenId'), 'text') <> 'text'
+                      OR COALESCE(json_extract(item.value, '$.status'), '') NOT IN ('claimed', 'available', 'pending') THEN 'invalid'
+                    WHEN json_extract(item.value, '$.boxId') = claim.crate_id AND json_extract(item.value, '$.code') = claim.code
+                      AND COALESCE(json_extract(item.value, '$.receiptTokenId'), claim.receipt_id) = claim.receipt_id
+                      AND json_extract(item.value, '$.status') = 'claimed' THEN 'match'
+                    WHEN json_extract(item.value, '$.boxId') = claim.crate_id
+                      OR json_extract(item.value, '$.receiptTokenId') = claim.receipt_id THEN 'conflict'
+                  END AS decision
+                  FROM commerce_documents AS document, json_each(document.document_json, '$.irlClaims') AS item
+                  WHERE document.document_path = ? || CAST(claim.order_id AS TEXT)
+                    AND json_extract(document.document_json, '$.source') = 'ethereum'
+                    AND json_type(document.document_json, '$.chainId') = 'integer'
+                    AND json_extract(document.document_json, '$.chainId') = claim.chain_id
+                    AND json_extract(document.document_json, '$.contractAddress') = claim.contract_address
+                    AND document.owner = claim.wallet
+                    AND json_type(document.document_json, '$.irlClaims') = 'array')))`)
           .bind(context.config.chainId, context.config.contractAddress, ...page, `drops/${context.config.dropId}/deliveryOrders/`));
     }
   }
@@ -379,27 +390,37 @@ async function scanEthereumEvents(context: EthereumContext, start: number, finis
       .filter((event): event is ReconciliationEvent => event.name === 'DeliveryRedeemed' || event.name === 'CrateReceiptClaimed')
       .sort((left, right) => rpcInteger(left.log.blockNumber) - rpcInteger(right.log.blockNumber) ||
         rpcInteger(left.log.logIndex) - rpcInteger(right.log.logIndex));
-    const completed = await completedEvents(context, events);
+    const tracked = await trackedEvents(context, events);
+    const replayedReceipts = new Set<string>();
     for (let index = 0; index < events.length; index++) {
       context.signal.throwIfAborted();
       const event = events[index];
       const block = rpcInteger(event.log.blockNumber);
       if (block < range.start || block > range.finish) throw new Error('Ethereum reconciliation event is outside its block range');
-      if (!completed.has(eventKey(event))) {
+      if (!tracked.has(eventKey(event)) || event.name === 'CrateReceiptClaimed' && replayedReceipts.has(event.receiptId)) {
         if (confirmations >= 40) { budget.limited = true; await checkpoint(block); return; }
         const hash = event.log.transactionHash;
         if (!hash) throw new Error('Ethereum reconciliation event is missing its transaction');
         let result;
+        confirmations++;
+        if (event.name === 'DeliveryRedeemed') for (const id of event.receiptIds) replayedReceipts.add(id);
         try {
           result = event.name === 'DeliveryRedeemed' ? await confirmEthereumDelivery(context, event.orderId, hash) :
             await confirmEthereumClaim(context, event.claimId, hash);
         } catch (error) {
           context.signal.throwIfAborted();
+          if (reportOrderConflict(error)) {
+            recordReconciliationOutcome(summary, 'deferred');
+            if (event.name === 'DeliveryRedeemed' && error.orderId !== event.orderId) {
+              await checkpoint(block);
+              return;
+            }
+            continue;
+          }
           if (!budget.exhausted) throw error;
           recordReconciliationOutcome(summary, 'deferred');
           return;
         }
-        confirmations++;
         recordReconciliationOutcome(summary, result.status === 'confirmed' ? 'completed' : 'deferred');
         if (result.status === 'pending' && result.confirmations === 0) { await checkpoint(block); return; }
       }

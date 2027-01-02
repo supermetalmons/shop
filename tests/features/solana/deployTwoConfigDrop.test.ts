@@ -8,7 +8,7 @@ import path from 'node:path';
 import bs58 from 'bs58';
 import {
   AddressLookupTableAccount, AddressLookupTableInstruction, ComputeBudgetProgram, Connection, Keypair, PublicKey,
-  SystemProgram, TransactionMessage, VersionedTransaction, type AccountInfo,
+  SolanaJSONRPCError, SystemProgram, TransactionMessage, VersionedTransaction, type AccountInfo,
 } from '@solana/web3.js';
 import { DEPLOYMENT_DROPS } from '../../../shared/deploymentRegistry.ts';
 import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS } from '../../../shared/preorders.ts';
@@ -16,6 +16,7 @@ import { decodeBoxMinterConfigData } from '../../../shared/boxMinterConfigCodec.
 import { defineNewDropConfig } from '../../../scripts/shared/newDropConfig.ts';
 import { preparePreorderCollectionConfig } from '../../../scripts/shared/preorderCollectionConfig.ts';
 import { parseMiNoteDropManifest, MI_NOTE_CLUSTER_GENESIS } from '../../../scripts/shared/miNoteDropManifest.ts';
+import { inspectFinalizedAttempt } from '../../../scripts/shared/solanaAttempt.ts';
 import { resolveMiNoteCollectionDelegates } from '../../../scripts/shared/miNoteMintResources.ts';
 import { readDeploymentDropRegistry } from '../../../scripts/shared/deploymentRegistry.ts';
 import { deploymentRegistryFixture } from '../../helpers/deploymentRegistryFixture.ts';
@@ -29,7 +30,7 @@ import {
   type TwoConfigDeploymentDependencies,
 } from '../../../scripts/deploy-two-config-drop.ts';
 import {
-  buildTwoConfigDelegateUpdateInstruction, inspectTwoConfigJournalTransaction, validateTwoConfigJournalTransaction,
+  buildTwoConfigDelegateUpdateInstruction, validateTwoConfigJournalTransaction,
   type TwoConfigDeploymentPlan, type TwoConfigJournalTransaction,
 } from '../../../scripts/shared/twoConfigDeployment.ts';
 import {
@@ -126,6 +127,8 @@ async function fixture(t: TestContext, mainnet = false) {
   mockMethod(t, connection, 'getMinimumBalanceForRentExemption', async () => 1_000_000);
   mockMethod(t, connection, 'getSlot', async () => state.slot);
   mockMethod(t, connection, 'getBlockHeight', async () => state.height);
+  mockMethod(t, connection, 'getEpochInfo', async () => ({ absoluteSlot: state.slot, blockHeight: state.height }));
+  mockMethod(t, connection, 'isBlockhashValid', async () => ({ context: { slot: state.slot }, value: state.height <= 200 }));
   mockMethod(t, connection, 'getLatestBlockhash', async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: state.height + 100 }));
   mockMethod(t, connection, 'getFeeForMessage', async () => ({ context: { slot: state.slot }, value: 5000 }));
   mockMethod(t, connection, 'getSignatureStatuses', async values => ({ context: { slot: state.slot }, value: values.map(signature => signatures.has(signature)
@@ -575,6 +578,74 @@ test('simulation failure or a changed binary gate cannot reach signing or broadc
   assert.equal(f.state.prompts, 0); assert.deepEqual(f.state.sends, []);
 });
 
+test('legacy status only resolves a signed two-config step from fresh finalized effects', async t => {
+  const f = await fixture(t);
+  f.state.failSend = 'after';
+  await assert.rejects(f.run(), /transport lost/);
+  const original = readFileSync(f.journalPath, 'utf8');
+  const [attempt] = JSON.parse(original).transactions;
+  const slot = f.state.slot + 1;
+  mockMethod(t, f.connection, 'getEpochInfo', async () => ({ absoluteSlot: slot, blockHeight: f.state.height }));
+  const legacy = { slot: f.state.slot, confirmations: null, err: null };
+  mockMethod(t, f.connection, 'getSignatureStatuses', async () => ({ context: { slot }, value: [legacy] }));
+  await assert.rejects(f.run(), /stale finalized deployment state/);
+  f.state.slot = slot;
+  mockMethod(t, f.connection, 'getSignatureStatuses', async () => {
+    throw new SolanaJSONRPCError({ code: -32011, message: 'History unavailable' });
+  }, { times: 1 });
+  await assert.rejects(f.run(), /History unavailable/);
+  mockMethod(t, f.connection, 'getSignatureStatuses', async () => ({
+    context: { slot }, value: [{ ...legacy, err: 'AccountInUse' }],
+  }), { times: 1 });
+  await assert.rejects(f.run(), /signature history is invalid/);
+  assert.equal(readFileSync(f.journalPath, 'utf8'), original);
+  assert.equal(f.state.sends.length, 1);
+  await f.run();
+  const [recovered] = JSON.parse(readFileSync(f.journalPath, 'utf8')).transactions;
+  assert.deepEqual(recovered, { ...attempt, status: 'state-verified', finalizedSlot: slot });
+  assert.equal(f.state.sends.length, 5);
+});
+
+test('a legacy status without the expected effects cannot authorize a resend or replacement', async t => {
+  const f = await fixture(t);
+  f.state.failSend = 'before';
+  await assert.rejects(f.run(), /transport lost/);
+  const original = readFileSync(f.journalPath, 'utf8');
+  f.state.height += 200;
+  const { slot } = f.state;
+  mockMethod(t, f.connection, 'getSignatureStatuses', async () => ({ context: { slot }, value: [{ slot, confirmations: null, err: null }] }));
+  await assert.rejects(f.run(), /signature history is invalid/);
+  assert.equal(readFileSync(f.journalPath, 'utf8'), original);
+  assert.equal(f.state.sends.length, 1);
+  assert.equal(f.state.prompts, 1);
+});
+
+test('a deployment that lands during approval needs no resend', async t => {
+  const f = await fixture(t);
+  f.state.failSend = 'before';
+  await assert.rejects(f.run(), /transport lost/);
+  f.state.afterConfirmation = () => {
+    const delegates = [f.payer.publicKey, new PublicKey(f.plan.mintConfig.boxMinterConfigPda), new PublicKey(f.plan.operationsConfig.boxMinterConfigPda)];
+    f.accounts.set(f.plan.collection, account(collectionBytes(f.payer.publicKey, delegates, f.collectionConfig), MPL_CORE_PROGRAM_ADDRESS));
+    f.state.afterConfirmation = undefined;
+  };
+  await f.run();
+  assert.equal(f.state.sends.length, 5);
+  assert.equal(JSON.parse(readFileSync(f.journalPath, 'utf8')).transactions[0].status, 'state-verified');
+});
+
+test('two-config recovery never replaces an attempt using account data older than the expiry slot', async t => {
+  const f = await fixture(t);
+  f.state.failSend = 'before';
+  await assert.rejects(f.run(), /transport lost/);
+  const journal = readFileSync(f.journalPath, 'utf8');
+  f.state.height += 200;
+  mockMethod(t, f.connection, 'getEpochInfo', async () => ({ absoluteSlot: f.state.slot + 1, blockHeight: f.state.height }));
+  await assert.rejects(f.run(), /stale/i);
+  assert.equal(readFileSync(f.journalPath, 'utf8'), journal);
+  assert.equal(f.state.sends.length, 1);
+});
+
 test('an expired absent attempt may be replaced only after finalized absence and keeps its public history', async t => {
   const f = await fixture(t); f.state.failSend = 'before';
   await assert.rejects(f.run(), /transport lost/);
@@ -623,13 +694,16 @@ test('journal inspection distinguishes pending, failed, finalized, and definitiv
   assert.ok(validateTwoConfigJournalTransaction(entry, payer.publicKey.toBase58()));
   assert.throws(() => validateTwoConfigJournalTransaction({ ...entry, signature: bs58.encode(new Uint8Array(64)) }, payer.publicKey.toBase58()));
   const connection = new Connection('https://fixture.example.com');
-  mockMethod(t, connection, 'getBlockHeight', async () => 101);
+  mockMethod(t, connection, 'getEpochInfo', async () => ({ blockHeight: 101, absoluteSlot: 1 }));
+  mockMethod(t, connection, 'isBlockhashValid', async () => ({ context: { slot: 1 }, value: false }));
+  const inspect = (ready: boolean) => inspectFinalizedAttempt(connection, entry, async slot => ({ slot, ready }),
+    { slot: 1, ready: false }, state => state.ready, entry.step);
   mockMethod(t, connection, 'getSignatureStatuses', async () => ({ context: { slot: 1 }, value: [null] }));
-  assert.deepEqual(await inspectTwoConfigJournalTransaction(connection, entry), { status: 'expired' });
+  assert.equal((await inspect(false)).status, 'expired');
   for (const [confirmationStatus, err, expected] of [
     ['confirmed', null, 'pending'], ['finalized', null, 'finalized'], ['finalized', { InstructionError: [0, 'Custom'] }, 'failed'],
   ] as const) {
     mockMethod(t, connection, 'getSignatureStatuses', async () => ({ context: { slot: 1 }, value: [{ slot: 1, confirmations: null, confirmationStatus, err }] }));
-    assert.equal((await inspectTwoConfigJournalTransaction(connection, entry)).status, expected);
+    assert.equal((await inspect(expected === 'finalized')).status, expected);
   }
 });

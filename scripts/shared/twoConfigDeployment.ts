@@ -2,7 +2,6 @@ import bs58 from 'bs58';
 import nacl from 'tweetnacl';
 import {
   PublicKey, SystemProgram, TransactionInstruction, VersionedTransaction,
-  type Connection,
 } from '@solana/web3.js';
 import { MPL_CORE_PROGRAM_ADDRESS, SPL_NOOP_PROGRAM_ADDRESS } from '../../shared/solanaProgramAddresses.ts';
 import { IX_MPL_CORE_UPDATE_COLLECTION_PLUGIN_V1, mplCorePluginUpdateDelegate } from './mplCoreCollection.ts';
@@ -69,16 +68,4 @@ export function validateTwoConfigJournalTransaction(entry: TwoConfigJournalTrans
     throw new Error('Journal transaction bytes or signature do not match the expected authority.');
   }
   return transaction;
-}
-
-export async function inspectTwoConfigJournalTransaction(connection: Pick<Connection, 'getSignatureStatuses' | 'getBlockHeight'>,
-  entry: TwoConfigJournalTransaction): Promise<{ status: 'finalized' | 'failed' | 'expired' | 'pending'; slot?: number }> {
-  const read = () => connection.getSignatureStatuses([entry.signature], { searchTransactionHistory: true });
-  let result = (await read()).value[0];
-  if (result?.confirmationStatus === 'finalized') return { status: result.err ? 'failed' : 'finalized', slot: result.slot };
-  if (result) return { status: 'pending' };
-  if (await connection.getBlockHeight('finalized') <= entry.lastValidBlockHeight) return { status: 'pending' };
-  result = (await read()).value[0];
-  if (result?.confirmationStatus === 'finalized') return { status: result.err ? 'failed' : 'finalized', slot: result.slot };
-  return { status: result ? 'pending' : 'expired' };
 }

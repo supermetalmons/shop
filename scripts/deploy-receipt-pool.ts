@@ -14,7 +14,6 @@ import {
   Keypair,
   PublicKey,
   SystemProgram,
-  Transaction,
   TransactionMessage,
   VersionedTransaction,
   type Commitment,
@@ -50,10 +49,12 @@ import {
   type ReceiptPoolSpec,
 } from './shared/receiptPoolConfig.ts';
 import {
+  receiptPoolAccountKeys,
   receiptPoolDeploymentFromSpec,
   validateReceiptPoolDeployment,
 } from './shared/receiptPoolDeployment.ts';
 import type { SolanaCluster } from './shared/newDropConfig.ts';
+import { currentFinalizedSlot, recoverAccountCreation } from './shared/solanaAttempt.ts';
 import { acquireDeploymentLock } from './shared/deploymentLock.ts';
 import { runCheckoutGit } from './shared/checkoutGit.ts';
 import { writeDurableJsonJournal, writeJsonOnce } from './shared/durableJsonJournal.ts';
@@ -62,6 +63,7 @@ import { buildCreateMplCoreCollectionV2Ix } from './shared/mplCoreCollection.ts'
 import {
   buildCreateBubblegumTreeConfigV2Ix,
   getConcurrentMerkleTreeAccountSize,
+  verifyReceiptPoolAccounts,
 } from './shared/receiptTree.ts';
 
 type ReceiptPoolDeployJournal = {
@@ -76,27 +78,8 @@ type ReceiptPoolDeployJournal = {
   createdAt: string;
 };
 
-export type ReceiptPoolJournalRetryState =
-  | 'recover'
-  | 'partial'
-  | 'wait_for_expiry'
-  | 'regenerate';
-
 export const RECEIPT_POOL_FINALIZED_COMMITMENT =
   'finalized' as const satisfies Commitment;
-
-export function classifyReceiptPoolJournalRetry(args: {
-  collectionExists: boolean;
-  treeExists: boolean;
-  currentBlockHeight: number;
-  lastValidBlockHeight: number;
-}): ReceiptPoolJournalRetryState {
-  if (args.collectionExists !== args.treeExists) return 'partial';
-  if (args.collectionExists) return 'recover';
-  return args.currentBlockHeight <= args.lastValidBlockHeight
-    ? 'wait_for_expiry'
-    : 'regenerate';
-}
 
 function requireCluster(
   value: string | undefined,
@@ -197,7 +180,7 @@ function readJournal(filePath: string) {
     !value.collectionMint ||
     !value.receiptsMerkleTree ||
     !value.blockhash ||
-    !Number.isInteger(value.lastValidBlockHeight) ||
+    !Number.isSafeInteger(value.lastValidBlockHeight) || value.lastValidBlockHeight < 0 ||
     !value.transactionSignature
   ) {
     throw new Error(`Invalid receipt pool deployment journal: ${filePath}`);
@@ -386,71 +369,29 @@ async function deployReceiptPool(
       throw new Error(`Receipt pool journal conflicts with the registered deployment: ${journalPath}`);
     }
     await completeReceiptPoolJournal({
-      root, deployment: existing,
-      journalPath,
-      finalize: () =>
-        validateReceiptPoolDeployment({
-          connection,
-          deployment: existing,
-          spec,
-          solanaCluster,
-          commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
-        }),
+      root, deployment: existing, journalPath,
+      finalize: async () => validateReceiptPoolDeployment({
+        connection, deployment: existing, spec, solanaCluster, commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
+        minContextSlot: await currentFinalizedSlot(connection),
+      }),
     });
     console.log(`Receipt pool is already deployed and valid: ${key}`);
     return;
   }
   if (journal) {
-    const collectionMint = new PublicKey(journal.collectionMint);
-    const receiptsMerkleTree = new PublicKey(
-      journal.receiptsMerkleTree,
-    );
-    const currentBlockHeight = await connection.getBlockHeight(
-      RECEIPT_POOL_FINALIZED_COMMITMENT,
-    );
-    const [collectionInfo, treeInfo] =
-      await connection.getMultipleAccountsInfo(
-        [collectionMint, receiptsMerkleTree],
-        { commitment: RECEIPT_POOL_FINALIZED_COMMITMENT },
-      );
-    const retryState = classifyReceiptPoolJournalRetry({
-      collectionExists: Boolean(collectionInfo),
-      treeExists: Boolean(treeInfo),
-      currentBlockHeight,
-      lastValidBlockHeight: journal.lastValidBlockHeight,
+    const deployment = receiptPoolDeploymentFromSpec({
+      spec, solanaCluster, collectionMint: new PublicKey(journal.collectionMint),
+      receiptsMerkleTree: new PublicKey(journal.receiptsMerkleTree),
     });
-    if (retryState === 'partial') {
-      throw new Error(
-        `Receipt pool journal has a partial on-chain deployment: ${journalPath}`,
-      );
-    }
-    if (retryState === 'recover' && collectionInfo && treeInfo) {
-      const deployment = receiptPoolDeploymentFromSpec({
-        spec,
-        solanaCluster,
-        collectionMint,
-        receiptsMerkleTree,
-      });
+    const state = await recoverAccountCreation(connection, receiptPoolAccountKeys(deployment), 'receipt pool', journal);
+    if (state) {
       await completeReceiptPoolJournal({
-        root, deployment,
-        journalPath,
-        finalize: () =>
-          validateReceiptPoolDeployment({
-            connection,
-            deployment,
-            spec,
-            solanaCluster,
-            commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
-          }),
+        root, deployment, journalPath,
+        finalize: async () => verifyReceiptPoolAccounts(deployment, state.accounts),
         commit: () => commitPoolDeployment({ root, deployment }),
       });
       console.log(`Recovered and registered receipt pool: ${key}`);
       return;
-    }
-    if (retryState === 'wait_for_expiry') {
-      throw new Error(
-        `Receipt pool transaction is still live through block height ${journal.lastValidBlockHeight}; current height is ${currentBlockHeight}. Wait for expiry before regenerating addresses: ${journalPath}`,
-      );
     }
   }
 
@@ -502,58 +443,29 @@ async function deployReceiptPool(
     maxBufferSize: spec.receiptsTree.maxBufferSize,
     isPublic: null,
   });
-  const transaction = new Transaction().add(
-    createCollection,
-    createTreeAccount,
-    createTreeConfig,
-  );
-  transaction.feePayer = payer.publicKey;
-  const latestBlockhash =
-    await connection.getLatestBlockhash('confirmed');
-  transaction.recentBlockhash = latestBlockhash.blockhash;
+  const latestBlockhash = await connection.getLatestBlockhash('confirmed');
   const message = new TransactionMessage({
     payerKey: payer.publicKey,
     recentBlockhash: latestBlockhash.blockhash,
-    instructions: transaction.instructions,
+    instructions: [createCollection, createTreeAccount, createTreeConfig],
   }).compileToV0Message();
   const signedTransaction = new VersionedTransaction(message);
   signedTransaction.sign([payer, collection, merkleTree]);
-  const transactionSignature = bs58.encode(
-    signedTransaction.signatures[0],
-  );
-  const simulation = await connection.simulateTransaction(
-    signedTransaction,
-    {
-      commitment: 'confirmed',
-      sigVerify: true,
-      accounts: {
-        encoding: 'base64',
-        addresses: [payer.publicKey.toBase58()],
-      },
-    },
-  );
+  const transactionSignature = bs58.encode(signedTransaction.signatures[0]);
+  const simulation = await connection.simulateTransaction(signedTransaction, {
+    commitment: 'confirmed', sigVerify: true,
+    accounts: { encoding: 'base64', addresses: [payer.publicKey.toBase58()] },
+  });
   if (simulation.value.err) {
     throw new Error(
       `Receipt pool simulation failed: ${JSON.stringify(simulation.value.err)}\n${simulation.value.logs?.join('\n') || ''}`,
     );
   }
-  const fee =
-    (
-      await connection.getFeeForMessage(
-        message,
-        'confirmed',
-      )
-    ).value ?? 0;
-  const payerBalance = await connection.getBalance(
-    payer.publicKey,
-    'confirmed',
-  );
-  const simulatedPayerBalance =
-    simulation.value.accounts?.[0]?.lamports;
-  const totalSpendEstimate =
-    simulatedPayerBalance == null
-      ? null
-      : Math.max(0, payerBalance - simulatedPayerBalance);
+  const { value: fee } = await connection.getFeeForMessage(message, 'confirmed');
+  if (fee == null || !Number.isSafeInteger(fee) || fee < 0) throw new Error('RPC did not return a valid transaction fee.');
+  const simulatedPayerBalance = simulation.value.accounts?.[0]?.lamports;
+  const totalSpendEstimate = simulatedPayerBalance == null ? null
+    : Math.max(0, await connection.getBalance(payer.publicKey, 'confirmed') - simulatedPayerBalance);
 
   console.log('');
   console.log(`cluster: ${solanaCluster}`);
@@ -572,6 +484,9 @@ async function deployReceiptPool(
     throw new Error('Cancelled');
   }
 
+  if (await connection.getBlockHeight('confirmed') > latestBlockhash.lastValidBlockHeight) {
+    throw new Error('Transaction expired during confirmation. Rerun to simulate a fresh transaction.');
+  }
   writeDurableJsonJournal({
     filePath: journalPath,
     expectedSource: snapshot?.source,
@@ -589,13 +504,7 @@ async function deployReceiptPool(
       createdAt: new Date().toISOString(),
     } satisfies ReceiptPoolDeployJournal,
   });
-  const signature = await connection.sendRawTransaction(
-    signedTransaction.serialize(),
-    {
-      skipPreflight: true,
-      maxRetries: 3,
-    },
-  );
+  const signature = await connection.sendRawTransaction(signedTransaction.serialize(), { skipPreflight: true, maxRetries: 3 });
   if (signature !== transactionSignature) {
     throw new Error(
       `RPC returned unexpected transaction signature ${signature}`,
@@ -611,25 +520,15 @@ async function deployReceiptPool(
     root, deployment,
     journalPath,
     finalize: async () => {
-      const confirmation = await connection.confirmTransaction(
-        {
-          signature,
-          blockhash: latestBlockhash.blockhash,
-          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-        },
-        RECEIPT_POOL_FINALIZED_COMMITMENT,
-      );
+      const confirmation = await connection.confirmTransaction({ ...latestBlockhash, signature }, RECEIPT_POOL_FINALIZED_COMMITMENT);
       if (confirmation.value.err) {
         throw new Error(
           `Receipt pool transaction failed: ${JSON.stringify(confirmation.value.err)}`,
         );
       }
       await validateReceiptPoolDeployment({
-        connection,
-        deployment,
-        spec,
-        solanaCluster,
-        commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
+        connection, deployment, spec, solanaCluster, commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
+        minContextSlot: confirmation.context.slot,
       });
     },
     commit: () => commitPoolDeployment({ root, deployment }),

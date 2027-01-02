@@ -18,6 +18,12 @@ export type EthereumClaimRow = {
   verified_at_block: number | null; checked_at_ms: number; check_version_ms: number | null; selection_revision: number;
 };
 
+export type EthereumClaimWithOrder = EthereumClaimRow & { wallet: string | null };
+
+export const claimWithOrderColumns = `*, (SELECT wallet FROM ethereum_delivery_quotes AS delivery
+  WHERE delivery.order_id = ethereum_crate_claims.order_id AND delivery.chain_id = ethereum_crate_claims.chain_id
+    AND delivery.contract_address = ethereum_crate_claims.contract_address) AS wallet`;
+
 type DeliveryQuoteInput = Pick<EthereumDeliveryRow,
   'chain_id' | 'contract_address' | 'order_id' | 'request_id' | 'wallet' | 'address_id' | 'address_json' |
   'token_ids_json' | 'items_json' | 'fee_wei' | 'deadline' | 'created_at_ms' | 'updated_at_ms' | 'checkout_id' | 'config_id'>;
@@ -49,11 +55,18 @@ export function findEthereumDeliveryRequest(db: D1Database, chainId: number, con
 }
 
 export async function retireEthereumDeliveryState(db: D1Database, row: EthereumDeliveryRow,
-  status: 'pending' | 'prepared', nowMs: number): Promise<boolean> {
+  status: 'pending' | 'prepared', nowMs: number, replacement?: EthereumDeliveryRow): Promise<boolean> {
   const snapshot = [row.chain_id, row.contract_address, row.order_id, row.status,
     row.transaction_hash, row.block_hash, row.updated_at_ms, row.checked_at_ms, row.check_version_ms];
-  const matches = `chain_id = ? AND contract_address = ? AND order_id = ? AND status = ?
+  let matches = `chain_id = ? AND contract_address = ? AND order_id = ? AND status = ?
     AND transaction_hash IS ? AND block_hash IS ? AND updated_at_ms = ? AND checked_at_ms = ? AND check_version_ms IS ?`;
+  if (replacement) {
+    matches += ` AND EXISTS (SELECT 1 FROM ethereum_delivery_quotes
+      WHERE chain_id = ? AND contract_address = ? AND order_id = ? AND status = 'confirmed'
+        AND transaction_hash = ? AND block_hash = ? AND updated_at_ms = ?)`;
+    snapshot.push(replacement.chain_id, replacement.contract_address, replacement.order_id,
+      replacement.transaction_hash, replacement.block_hash, replacement.updated_at_ms);
+  }
   const result = await db.prepare(`UPDATE ethereum_delivery_quotes SET status = ?,
     published_at_ms = NULL, verified_at_block = NULL, updated_at_ms = MAX(updated_at_ms + 1, ?)
     WHERE ${matches}`).bind(status, nowMs, ...snapshot).run();
@@ -178,26 +191,25 @@ export function findEthereumClaim(db: D1Database, chainId: number, contractAddre
     .bind(chainId, contractAddress, claimId).first<EthereumClaimRow>();
 }
 
-export async function recordEthereumClaimConfirmation(db: D1Database, previous: EthereumClaimRow,
-  current: EthereumClaimRow): Promise<boolean> {
-  const result = await db.prepare(`UPDATE ethereum_crate_claims SET status = ?, transaction_hash = ?,
+export function recordEthereumClaimConfirmation(db: D1Database, previous: EthereumClaimRow, current: EthereumClaimRow) {
+  return db.prepare(`UPDATE ethereum_crate_claims SET status = ?, transaction_hash = ?,
     block_number = ?, block_hash = ?, verified_at_block = NULL, claim_id = ?, updated_at_ms = ?,
     check_version_ms = CASE WHEN selection_revision = ? THEN ? ELSE ? END
     WHERE chain_id = ? AND contract_address = ? AND claim_id = ? AND order_id = ? AND status = ?
-      AND transaction_hash IS ? AND block_hash IS ? AND updated_at_ms = ? AND checked_at_ms = ? AND check_version_ms IS ?`)
+      AND transaction_hash IS ? AND block_hash IS ? AND updated_at_ms = ? AND checked_at_ms = ? AND check_version_ms IS ?
+    RETURNING ${claimWithOrderColumns}`)
     .bind(current.status, current.transaction_hash, current.block_number, current.block_hash, current.claim_id,
       current.updated_at_ms, previous.selection_revision, current.check_version_ms, current.updated_at_ms,
       previous.chain_id, current.contract_address, previous.claim_id, previous.order_id, previous.status,
-      previous.transaction_hash, previous.block_hash, previous.updated_at_ms, previous.checked_at_ms, previous.check_version_ms).run();
-  return result.meta.changes === 1;
+      previous.transaction_hash, previous.block_hash, previous.updated_at_ms, previous.checked_at_ms, previous.check_version_ms)
+    .first<EthereumClaimWithOrder>();
 }
 
-export async function matchesEthereumClaimState(db: D1Database, row: EthereumClaimRow): Promise<boolean> {
-  return Boolean(await db.prepare(`SELECT 1 FROM ethereum_crate_claims
-    WHERE chain_id = ? AND contract_address = ? AND claim_id = ? AND order_id = ? AND status = ?
-      AND transaction_hash = ? AND block_hash = ? AND updated_at_ms = ?`)
-    .bind(row.chain_id, row.contract_address, row.claim_id, row.order_id, row.status,
-      row.transaction_hash, row.block_hash, row.updated_at_ms).first());
+export async function recheckEthereumClaimOrder(db: D1Database, claim: EthereumClaimRow) {
+  await db.prepare(`UPDATE ethereum_delivery_quotes SET check_version_ms = updated_at_ms, selection_revision = selection_revision + 1
+    WHERE chain_id = ? AND contract_address = ? AND order_id = ? AND status = 'confirmed'
+      AND transaction_hash IS NOT NULL AND check_version_ms IS NOT updated_at_ms`)
+    .bind(claim.chain_id, claim.contract_address, claim.order_id).run();
 }
 
 export async function acknowledgeEthereumClaim(db: D1Database, row: EthereumClaimRow,
