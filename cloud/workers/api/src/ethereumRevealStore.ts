@@ -23,6 +23,7 @@ type CrateReservations = {
   revision: number;
   slots: Map<number, ReservedAsset>;
   eggs: number;
+  eggLimit: number;
   unbackedOrdinary?: number;
 };
 export type RevealCrate = { crateTokenId: string; tokenIds: string[] };
@@ -41,7 +42,7 @@ export type RevealPublicationJob = {
 export type RevealPublicationResult = { job: RevealPublicationJob; status: 'published' | 'conflict' | 'retry' | 'superseded' };
 export type RevealSearchRange = { fromBlock: number; toBlock?: number };
 
-const REVEAL_CRATE_EGG_LIMIT = 6;
+const DEFAULT_CRATE_EGG_LIMIT = 6;
 // Unary + removes column affinity so SQLite can seek both COALESCE keys in the origin index.
 const NORMAL_PUBLICATION = `NOT EXISTS (SELECT 1 FROM reveal_catalog_generations g CROSS JOIN reveal_catalog_mappings m ON g.batch_id=m.batch_id
   WHERE +a.category=COALESCE(m.origin_category,'egg') AND +a.asset_id=COALESCE(m.origin_asset_id,m.egg_id)
@@ -135,7 +136,9 @@ export class EthereumRevealStore {
   }
 
   private crateReservations(crateTokenId: string, rows: ReservationRow[], frozenEggs = 0): CrateReservations {
-    const revision = this.catalogUpdate.reader.settings()!.catalog_revision;
+    const { catalog_revision: revision, deployment_json } = this.catalogUpdate.reader.settings()!;
+    const { chainId, dropId, deploymentId } = JSON.parse(deployment_json) as EthereumRevealDeployment;
+    const eggLimit = chainId === 1 && dropId === '111k' && deploymentId === 'mainnet-v1' ? 0 : DEFAULT_CRATE_EGG_LIMIT;
     const slots = new Map<number, ReservedAsset>();
     let eggs = frozenEggs;
     for (const row of rows) {
@@ -144,7 +147,7 @@ export class EthereumRevealStore {
       slots.set(row.slot, { origin, effective });
       if (effective.category === 'egg') eggs++;
     }
-    return { crateTokenId, revision, slots, eggs };
+    return { crateTokenId, revision, slots, eggs, eggLimit };
   }
 
   private freeReservation(reservation: ReservationRow): void {
@@ -175,7 +178,7 @@ export class EthereumRevealStore {
     const unbacked = crate.unbackedOrdinary ?? 0;
     const protect = nonEggSlots > 0 && nonEggSlots <= unbacked;
     if (protect && pools.some(pool => pool.category === 'egg')) pools = pools.filter(pool => pool.category === 'egg');
-    if (crate.eggs >= REVEAL_CRATE_EGG_LIMIT && pools.some(pool => pool.category !== 'egg')) {
+    if (crate.eggs >= crate.eggLimit && pools.some(pool => pool.category !== 'egg')) {
       pools = pools.filter(pool => pool.category !== 'egg');
     }
     let selection = this.randomInteger(pools.reduce((sum, pool) => sum + pool.total, 0));

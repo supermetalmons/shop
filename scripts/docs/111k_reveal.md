@@ -135,14 +135,15 @@ total of 111,111.
 Each artwork counts once across all its files. Use the returned ratio for
 each item. Videos include 16:9, 427:240 and 54:31 frames.
 
-New assignments use a soft cap of six eggs per crate, including the final
-31-artwork crate. Once the current allocation reaches six eggs, additional
-draws use non-egg categories while any artwork is available to crates. Eggs can
-exceed the cap when the remaining non-egg inventory is reserved for other crates
-or needed to fulfill outstanding ordinary owner hatches. Eligible categories retain their original catalog weights.
-Existing reservations and revealed artwork are preserved, even if they already
-exceed the cap. Historical frozen assignments outside the current unpack's token
-range do not count toward its limit.
+On Ethereum mainnet (`mainnet-v1`), every new crate draw selects artwork
+while any is available to crates. This includes the 31-artwork crate. A draw
+can return an egg only when all remaining artwork has been assigned, reserved
+for other crates or set aside for outstanding ordinary owner hatches.
+
+Other deployments retain a soft cap of six eggs per crate. After six eggs,
+the same mainnet rule applies to the rest of that crate. Only eggs in the
+current unpack count toward the cap. All deployments preserve existing
+reservations, revealed artwork and the original weights of eligible categories.
 
 Cache media by `(chainId, contractAddress, deploymentId, tokenId)` and retain each
 item's `metadataRevision`, using `0` when it is omitted. Replace metadata

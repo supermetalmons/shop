@@ -344,6 +344,51 @@ for (const chainId of [1, 11155111]) for (const reserveFirst of [false, true]) t
   conservation(database, 71);
 });
 
+const mainnetDeployment: EthereumRevealDeployment = { ...deployment, chainId: 1, dropId: '111k', deploymentId: 'mainnet-v1',
+  metadataBaseUri: 'https://cdn.mons.shop/111k/' };
+
+for (const reserveFirst of [false, true]) {
+  const path = reserveFirst ? 'reservation' : 'direct confirmation';
+  test(`mainnet-v1 skips eggs in standard and bonus crates through ${path}`, t => {
+    const { database, rows, reopen } = fixture(t, eggFirstRandom(), true, mainnetDeployment);
+    const crates = [
+      { crateTokenId: crateId(0), tokenIds: ids(1) },
+      { crateTokenId: crateId(5554), tokenIds: ids(21, 31) },
+    ];
+    if (reserveFirst) {
+      reopen().reserve(crates.map(crate => crate.crateTokenId));
+      assert.equal(rows("SELECT slot FROM assignments WHERE category='egg'").length, 0);
+      assert.equal(rows('SELECT slot FROM assignments WHERE token_id IS NULL').length, 51);
+    }
+    const store = reopen();
+    store.freeze(mainnetDeployment, observation(1), crates, 1);
+    const artworks = store.frozen(ids(1, 51));
+    assert.equal(artworks.length, 51);
+    assert.ok(artworks.every(artwork => artwork.category !== 'egg'));
+    conservation(database, 51);
+  });
+
+  test(`mainnet-v1 draws eggs only after the last available artwork through ${path}`, t => {
+    const { database, store } = fixture(t, eggFirstRandom(), true, mainnetDeployment);
+    limitFreePools(database, { painting: 17, egg: 40 });
+    if (reserveFirst) store.reserve([crateId(0)]);
+    store.freeze(mainnetDeployment, observation(1), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], 1);
+    assert.deepEqual(store.frozen(ids(1)).map(artwork => artwork.category), [...Array(17).fill('painting'), 'egg', 'egg', 'egg']);
+  });
+}
+
+test('mainnet-v1 preserves existing egg reservations across restarts without adding more', t => {
+  const { database, rows, reopen } = fixture(t, eggFirstRandom(), true, mainnetDeployment);
+  reserveEggSlots(database, crateId(0), [2, 19]);
+  const eggSlots = () => rows("SELECT slot,asset_id FROM assignments WHERE category='egg' ORDER BY slot");
+  const reserved = eggSlots();
+  reopen().reserve([crateId(0)]);
+  assert.deepEqual(eggSlots(), reserved);
+  reopen().freeze(mainnetDeployment, observation(1), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], 1);
+  assert.deepEqual(eggSlots(), reserved);
+  conservation(database, 20);
+});
+
 test('egg cap preserves original category weights among every eligible non-egg category', t => {
   const choices = [0, 2999, 3000, 3420, 3421, 34410, 34411, 34468];
   const maxima: number[] = [];

@@ -1,7 +1,16 @@
 import { sha256Text } from '../../../../shared/sha256.ts';
 import { REVEAL_ASSET_FAMILIES, revealCatalogCategories, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
-import type { RevealSql } from '../src/ethereumRevealStore.ts';
+import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
+import type { EthereumRevealStore, RevealSql } from '../src/ethereumRevealStore.ts';
+
+export function seedHistoricalReservation(sql: RevealSql, store: EthereumRevealStore, crateTokenId: string,
+  slot: number, category: EthereumArtworkCategory, index = 0) {
+  if (slot === 0) sql.exec('INSERT INTO crates(crate_token_id) VALUES(?)', crateTokenId);
+  const origin = store.catalogUpdate.takeFree(category, index);
+  sql.exec('INSERT INTO assignments(category,asset_id,crate_token_id,slot) VALUES(?,?,?,?)',
+    origin.category, origin.assetId, crateTokenId, slot);
+}
 
 export function seedHistoricalAllocationBase(sql: RevealSql, predecessor: RevealAssetCatalogDescriptor,
   target: RevealAssetCatalogDescriptor, sourceRevision = 0) {

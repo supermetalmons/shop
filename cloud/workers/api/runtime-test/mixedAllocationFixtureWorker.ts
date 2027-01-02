@@ -5,7 +5,7 @@ import { requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerH
 import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
-import { seedHistoricalAllocationBase } from '../test/historicalAllocationBase.ts';
+import { seedHistoricalAllocationBase, seedHistoricalReservation } from '../test/historicalAllocationBase.ts';
 import { mixedAllocationCounts, type MixedAllocationDefinition } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { authorizeOwnerHatch } from '../src/ethereumOwnerHatching.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
@@ -133,15 +133,15 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         const egg = pools.find(pool => pool.category === 'egg');
         if (!egg || egg.available < remaining) throw new Error('Fixture predecessor has insufficient egg inventory.');
         const eggs = Math.min(remaining, 6);
-        const eggOffset = pools.filter(pool => pool.category < 'egg').reduce((sum, pool) => sum + pool.total, 0);
-        const ordinary = pools.find(pool => pool.category !== 'egg');
-        if (!ordinary) throw new Error('Fixture predecessor cannot form a mixed crate.');
+        const crateTokenId = String(111112 + crate);
         for (let slot = 0; slot < 20; slot++) {
-          const offset = slot < eggs ? eggOffset : ordinary.category < 'egg' || eggs === 6 ? 0 : egg.total;
-          this.choices.push(offset, 0);
+          const pool = slot < eggs ? egg : pools.find(p => p.category !== 'egg' && p.available > 0);
+          if (!pool) throw new Error('Fixture predecessor cannot form a mixed crate.');
+          seedHistoricalReservation(this.sql, this.store, crateTokenId, slot, pool.category);
+          pool.available--;
         }
         this.store.freeze(deployment, { ...observation, transactionHash: `0x${(crate + 1).toString(16).padStart(64, '0')}` },
-          [{ crateTokenId: String(111112 + crate), tokenIds: crateTokenIds(1 + 20 * crate) }], 100);
+          [{ crateTokenId, tokenIds: crateTokenIds(1 + 20 * crate) }], 100);
         remaining -= eggs;
       }
       return;
@@ -149,8 +149,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     this.ctx.storage.transactionSync(() => {
       for (let crate = 0; crate < 72; crate++) {
         const crateTokenId = String(111112 + crate);
-        const eggOffset = this.update.reader.pools().filter(pool => pool.category < 'egg').reduce((sum, pool) => sum + pool.total, 0);
-        for (let slot = 0; slot < 20; slot++) this.choices.push(slot < 6 ? eggOffset : 0, 0);
+        for (let slot = 0; slot < 6; slot++) seedHistoricalReservation(this.sql, this.store, crateTokenId, slot, 'egg');
         this.store.freeze(deployment, { ...observation, transactionHash: `0x${(crate + 1).toString(16).padStart(64, '0')}` },
           [{ crateTokenId, tokenIds: crateTokenIds(1 + 20 * crate) }], 100);
       }
@@ -210,8 +209,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     const candidate = this.sql.exec<{ slot: number }>(`SELECT a.slot FROM reveal_catalog_free c JOIN reveal_catalog_free a
       ON a.origin_category=c.origin_category AND a.origin_asset_id=c.origin_asset_id
       WHERE c.generation=? AND c.category='egg' AND a.generation='local-base' AND a.category='egg' ORDER BY c.slot DESC LIMIT 1`, batchId).one();
-    const categoryDraw = this.update.reader.pools().filter(pool => pool.category < 'egg' && pool.available).reduce((sum, pool) => sum + pool.total, 0);
-    this.choices.push(categoryDraw, candidate.slot);
+    seedHistoricalReservation(this.sql, this.store, '116661', 0, 'egg', candidate.slot);
     this.store.reserve(['116661']);
     const slot = this.sql.exec<{ category: 'egg'; asset_id: number }>("SELECT category,asset_id FROM assignments WHERE crate_token_id='116661' AND slot=0").one();
     assert.equal(this.update.reader.resolveUnit({ category: slot.category, assetId: slot.asset_id }).category, 'egg');
@@ -465,8 +463,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
         case 'near-capacity': result = this.leaveNearCapacity(); break;
         case 'capacity-before-begin':
           assert.throws(() => this.ctx.storage.transactionSync(() => {
-            const eggOffset = this.update.reader.pools().filter(pool => pool.category < 'egg').reduce((sum, pool) => sum + pool.total, 0);
-            this.choices.push(eggOffset, 0);
+            seedHistoricalReservation(this.sql, this.store, '116660', 0, 'egg');
             this.store.reserve(['116660']);
             mixed.begin({ batchId, definition: this.definition, targetCatalog: getRevealCatalog(this.definition.target.catalogVersion)! });
           }), /free egg/i);
@@ -584,7 +581,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
           const firstNew = this.definition.groups.find(group => group.category === 'painting')!.firstId;
           const free = this.sql.exec<{ slot: number; asset_id: number }>(`SELECT slot,asset_id FROM reveal_catalog_free WHERE generation=?
             AND category='painting' AND asset_id>=? ORDER BY slot LIMIT 1`, batchId, firstNew).one();
-          const pools = this.update.reader.pools().filter(pool => pool.available);
+          const pools = this.update.reader.pools().filter(pool => pool.available && pool.category !== 'egg');
           this.choices.push(pools.slice(0, pools.findIndex(pool => pool.category === 'painting')).reduce((sum, pool) => sum + pool.total, 0), free.slot);
           this.store.reserve(['115992']);
           this.store.freeze(deployment, observation, [{ crateTokenId: '115992', tokenIds: crateTokenIds(2021) }], 1001);

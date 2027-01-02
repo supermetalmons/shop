@@ -24,6 +24,7 @@ import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import { createOpsTestDatabase } from './d1TestDatabase.ts';
+import { seedHistoricalReservation } from './historicalAllocationBase.ts';
 
 const { EthereumRevealMaintenance } = await loadCloudflareWorkersModule(() => import('../src/ethereumRevealMaintenance.ts'));
 const { EthereumRevealObject } = await loadCloudflareWorkersModule(() => import('../src/ethereumRevealObject.ts'));
@@ -521,9 +522,11 @@ async function prepareArtistPackage(t: TestContext, deploymentId = 'mainnet-v1')
       blockHash: '0x' + 'a'.repeat(64) }, [{ crateTokenId: String(111112 + index), tokenIds: ids }], now);
     return store.frozen(ids)[0];
   };
-  const beforeEgg = store.catalogUpdate.reader.pools().filter(pool => pool.category < 'egg').reduce((n, pool) => n + pool.total, 0);
-  choices.push(beforeEgg, 0);
-  const egg = freeze(0);
+  const freezeWithReservedEgg = (index: number) => {
+    seedHistoricalReservation(sql, store, String(111112 + index), 0, 'egg');
+    return freeze(index);
+  };
+  const egg = freezeWithReservedEgg(0);
   assert.equal(egg.category, 'egg');
   const { batchId, packageSha256 } = await service.stageMixedRelease(request(pkg));
   ops.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=?,catalog_update_started_at_ms=1,revision=4').run(batchId);
@@ -547,7 +550,8 @@ async function prepareArtistPackage(t: TestContext, deploymentId = 'mainnet-v1')
     catalogVersion: definition.target.catalogVersion, catalogSha256: definition.target.manifestSha256, mappingSha256: mainnet111kArtists.sha256,
     operationId: 'artist-' + 'b'.repeat(32), packageSha256, frozenThroughMs: 100 };
   const artists = () => store.catalogUpdate.reader.packages.artwork(batchId)!.artists.get(block, 'video', videos.count);
-  return { sql, ledger, ops, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos, choices, freeze, egg };
+  return { sql, ledger, ops, restart, current, store, reader, service, pkg, batchId, stage, successor, scope, artists, block, videos,
+    choices, freeze, freezeWithReservedEgg, egg };
 }
 
 const drifella = 'Drifella V: Alien Triptych Frame Card';
@@ -596,14 +600,14 @@ test('fresh Drifella V hatches and crate reveals keep enriched traits ahead of d
 
 async function htmlPackage(t: TestContext, block: string, legacy = false) {
   const directory = block === drifella && !legacy ? 'clean/' : '';
-  const { sql, ledger, ops, reader, store, stage, successor, service, choices, freeze, egg, current, batchId: predecessor } = await prepareArtistPackage(t);
+  const { sql, ledger, ops, reader, store, stage, successor, service, choices, freeze, freezeWithReservedEgg, egg, current,
+    batchId: predecessor } = await prepareArtistPackage(t);
   const { mixed, ownerHatching } = store.catalogUpdate;
   ops.prepare('UPDATE ethereum_reveal_release_proofs SET checkpoint_sha256=? WHERE batch_id=?')
     .run(mixedAllocationHash(mixed.verify(predecessor)), predecessor);
   const before = reader().pools();
   assert.equal(before.some(pool => pool.category === 'html'), false);
-  choices.push(before.filter(pool => pool.category < 'egg').reduce((sum, pool) => sum + pool.total, 0), 0);
-  const ready = freeze(1);
+  const ready = freezeWithReservedEgg(1);
   assert.equal(ready.category, 'egg');
   const previousEgg = reader().canonicalMetadata([egg.tokenId])[0];
   const catalog = structuredClone(reader().activeCatalog());
@@ -669,7 +673,7 @@ async function htmlPackage(t: TestContext, block: string, legacy = false) {
   };
   if (legacy) hatch();
   const claimed = hatch();
-  choices.push(pools.filter(pool => pool.category < 'html').reduce((sum, pool) => sum + pool.total, 0), 0);
+  choices.push(pools.filter(pool => pool.category !== 'egg' && pool.category < 'html').reduce((sum, pool) => sum + pool.total, 0), 0);
   const revealed = freeze(2);
   assert.notEqual(revealed.image, claimed.image);
   for (const artwork of [claimed, revealed]) {
@@ -870,7 +874,7 @@ test('a verified artist correction survives eviction and governs new reveals, ha
   const claim = ownerHatching.hatch(egg.tokenId);
   assert.equal(claim.kind, 'hatched');
   if (claim.kind !== 'hatched') assert.fail();
-  const pools = store.catalogUpdate.reader.pools();
+  const pools = store.catalogUpdate.reader.pools().filter(pool => pool.category !== 'egg');
   choices.push(pools.reduce((n, pool) => n + pool.total, 0) - 1, pools.find(pool => pool.category === 'video')!.available - 1);
   const revealed = freeze(1);
   for (const artwork of [claim.artwork, revealed]) {
